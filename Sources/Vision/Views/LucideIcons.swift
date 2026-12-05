@@ -66,6 +66,7 @@ public enum LucideIcon {
     case caretsFromAxisDashedVertical
     case ghost
     case snail
+    case share
 }
 
 public final class Lucide {
@@ -232,6 +233,8 @@ public final class Lucide {
             return #"<path d="M15 10v1" /><path d="M7.528 20.472 a1.6 1.6 0 0 1 2.277 0 l1.057 1.056 a1.6 1.6 0 0 0 2.276 0 l1.057 -1.056 a1.6 1.6 0 0 1 2.277 0 l1.114 1.114 a1.4 1.4 0 0 0 2.414 -1 V10 a8 8 0 0 0 -16 0 v10.586 a1.4 1.4 0 0 0 2.414 1 z" /><path d="M9 10v1" />"#
         case .snail:
             return #"<path d="M2 13 a6 6 0 1 0 12 0 a4 4 0 1 0 -8 0 a2 2 0 0 0 4 0" /><circle cx="10" cy="13" r="8" /><path d="M2 21 h12 c4.4 0 8 -3.6 8 -8 V7 a2 2 0 1 0 -4 0 v6" /><path d="M18 3 l1.1 2.2" />"#
+        case .share:
+            return #"<path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8" /><polyline points="16 6 12 2 8 6" /><line x1="12" x2="12" y1="2" y2="15" />"#
         }
     }
 }

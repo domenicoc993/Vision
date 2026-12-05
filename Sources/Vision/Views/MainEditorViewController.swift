@@ -134,6 +134,9 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
             guard let self = self else { return }
             self.exportTimelineToFCPXML(self.timelineModel)
         }
+        timelineVC.onSendToResolve = { [weak self] in
+            self?.sendActiveTimelineToDaVinciResolve()
+        }
         timelineVC.onImportDroppedURLsToTimeline = { [weak self] urls, atTime, trackIdx, isVideo in
             guard let self = self else { return }
             self.mediaPoolVC.importURLsForTimelineDrop(urls) { [weak self] loadedItems in
@@ -177,6 +180,22 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         }
         timelineVC.onRelinkMediaItemRequested = { [weak self] item in
             self?.mediaPoolVC.relinkOrReplaceMediaItems([item], allowSingleFile: true, forceManualReplace: false)
+        }
+        timelineVC.onAlbumModeToggled = { [weak self] isEnabled in
+            guard let self = self else { return }
+            if isEnabled {
+                self.playbackController.pause()
+                let blocks = self.timelineModel.albumFrameBlocks()
+                let active = self.timelineVC.resolvedSelectedAlbumBlock() ?? blocks.first
+                self.playerVC.showAlbumFrame(block: active, totalCount: blocks.count)
+            } else {
+                self.playerVC.hideAlbumFrame(timelineFormatSize: self.timelineModel.format.size)
+            }
+        }
+        timelineVC.onAlbumBlockSelected = { [weak self] block in
+            guard let self = self, self.timelineModel.isAlbumMode else { return }
+            let total = self.timelineModel.albumFrameBlocks().count
+            self.playerVC.showAlbumFrame(block: block, totalCount: total)
         }
 
         print(">>> loadView: setting up splits and views...")
@@ -616,8 +635,14 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
                     return nil
                 }
 
-                // 'M' -> Segna / rimuovi marcatore su clip audio/video under playhead or selected
+                // 'M' -> Segna / rimuovi marcatore su clip audio/video under playhead or selected (in Album rimuove solo quel marcatore M)
                 if !isCommand && !isControl && !isOption && (chars == "m" || event.keyCode == 46) {
+                    if self.timelineModel.isAlbumMode {
+                        if self.timelineVC.deleteSelectedAlbumMarker() {
+                            self.commitTimelineEdit(title: "Rimuovi Marcatore Album (M)", rebuild: false)
+                        }
+                        return nil
+                    }
                     let markTime = self.playbackController.accurateCurrentTime
                     let res = self.timelineModel.toggleClipMarker(at: markTime)
                     if res.added > 0 || res.removed > 0 {
@@ -652,8 +677,11 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
             }
 
             switch event.keyCode {
-            case 49: // Spacebar -> Play / Pause (o Source Preview se aperta)
+            case 49: // Spacebar -> Play / Pause (o Source Preview se aperta; disabilitato in Modalità Album)
                 guard !isCommand && !isControl && !isOption else { break }
+                if self.timelineModel.isAlbumMode || self.playerVC.isAlbumPreviewActive {
+                    return nil
+                }
                 if self.playerVC.isSourcePreviewActive {
                     self.playerVC.toggleSourcePlayPause()
                 } else {
@@ -819,6 +847,10 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
                 }
 
             case 123: // Left Arrow
+                if self.timelineModel.isAlbumMode && !isCommand && !isControl && !isOption && !self.isMediaPoolTableFocused() {
+                    self.timelineVC.stepAlbumBlock(direction: -1)
+                    return nil
+                }
                 if isShift && !isControl && !isOption {
                     self.selectAdjacentClipFromKeyboard(direction: -1)
                     return nil
@@ -846,6 +878,10 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
                 }
 
             case 124: // Right Arrow
+                if self.timelineModel.isAlbumMode && !isCommand && !isControl && !isOption && !self.isMediaPoolTableFocused() {
+                    self.timelineVC.stepAlbumBlock(direction: +1)
+                    return nil
+                }
                 if isShift && !isControl && !isOption {
                     self.selectAdjacentClipFromKeyboard(direction: +1)
                     return nil
@@ -901,6 +937,12 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
                         return nil
                     }
                     return event
+                }
+                if self.timelineModel.isAlbumMode {
+                    if self.timelineVC.deleteSelectedAlbumMarker() {
+                        self.commitTimelineEdit(title: "Rimuovi Marcatore Album", rebuild: false)
+                    }
+                    return nil
                 }
                 if self.performBackspaceOrRippleDelete(forceRipple: nil) {
                     return nil
@@ -1505,6 +1547,13 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         self.timelineVC.switchModel(timeline)
         self.mediaPoolVC.timelineModel = timeline
         self.playerVC.updateAspectRatio(formatSize: timeline.format.size)
+        if timeline.isAlbumMode {
+            let blocks = timeline.albumFrameBlocks()
+            let active = self.timelineVC.resolvedSelectedAlbumBlock() ?? blocks.first
+            self.playerVC.showAlbumFrame(block: active, totalCount: blocks.count)
+        } else {
+            self.playerVC.hideAlbumFrame(timelineFormatSize: timeline.format.size)
+        }
         self.mediaPoolVC.refreshTimelineGrid()
         self.updateActiveTimelinePill()
         self.rebuildComposition(preserveVisualSnapshot: false, explicitSeekTime: restoredTime)
@@ -1784,7 +1833,8 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         savePanel.prompt = "Esporta"
         savePanel.canCreateDirectories = true
         savePanel.allowsOtherFileTypes = true
-        let safeBaseName = timeline.name
+        let exportModel = timeline.materializedForExport()
+        let safeBaseName = exportModel.name
             .replacingOccurrences(of: "/", with: "-")
             .replacingOccurrences(of: ":", with: "-")
         savePanel.nameFieldStringValue = "\(safeBaseName).fcpxmld"
@@ -1855,6 +1905,52 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
             savePanel.beginSheetModal(for: win, completionHandler: runSave)
         } else {
             runSave(savePanel.runModal())
+        }
+    }
+
+    public func sendActiveTimelineToDaVinciResolve() {
+        let targetTimeline = self.timelineModel
+        let modeDesc = targetTimeline.isAlbumMode
+            ? "Modalità Album (1 frame per scatto)"
+            : (targetTimeline.isSmartFilterActive ? "Selezione filtrata" : (targetTimeline.isSelection ? "Selezione" : "Timeline"))
+        DebugLogger.shared.log("Invio '\(targetTimeline.name)' (\(modeDesc)) a DaVinci Resolve...", level: .info)
+
+        Task {
+            do {
+                let result = try await DaVinciResolveBridge.sendTimelineToResolve(targetTimeline)
+                await MainActor.run {
+                    let kindNote = result.isAlbumMode
+                        ? "\(result.clipCount) scatti (1 frame ciascuno)"
+                        : "\(result.clipCount) clip"
+                    DebugLogger.shared.log(
+                        "Timeline '\(result.timelineName)' creata nel progetto DaVinci Resolve '\(result.projectName)' (\(kindNote)).",
+                        level: .info
+                    )
+                    let alert = NSAlert()
+                    alert.messageText = "Inviato a DaVinci Resolve"
+                    alert.informativeText = "Nuova timeline creata nel progetto aperto:\n\n• Progetto Resolve: \(result.projectName)\n• Timeline: \(result.timelineName)\n• Elementi: \(kindNote)\n• Metodo: \(result.methodUsed)"
+                    alert.addButton(withTitle: "Apri DaVinci Resolve")
+                    alert.addButton(withTitle: "OK")
+                    let resp = alert.runModal()
+                    if resp == .alertFirstButtonReturn {
+                        if let resolveApp = NSRunningApplication.runningApplications(withBundleIdentifier: "com.blackmagic-design.DaVinciResolve").first {
+                            resolveApp.activate(options: [.activateAllWindows])
+                        } else {
+                            let appURL = URL(fileURLWithPath: "/Applications/DaVinci Resolve/DaVinci Resolve.app")
+                            NSWorkspace.shared.openApplication(at: appURL, configuration: NSWorkspace.OpenConfiguration())
+                        }
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    DebugLogger.shared.log("Errore invio a DaVinci Resolve: \(error.localizedDescription)", level: .error)
+                    let errAlert = NSAlert()
+                    errAlert.alertStyle = .warning
+                    errAlert.messageText = "Invio a DaVinci Resolve non riuscito"
+                    errAlert.informativeText = error.localizedDescription
+                    errAlert.runModal()
+                }
+            }
         }
     }
 

@@ -31,6 +31,13 @@ public final class PlayerViewController: NSViewController {
     private let videoFrameBox = NSView()
     private let zoomHostView = NSView()
     private let freezeFrameOverlay = NSView()
+    private let albumFrameOverlay = NSImageView()
+    private let albumEmptyLabel = NSTextField(labelWithString: "Nessun marcatore video (M) per l'Album")
+    private let albumBadgeLabel = NSTextField(labelWithString: "")
+    public private(set) var isAlbumPreviewActive: Bool = false
+    private var albumRenderTask: Task<Void, Never>?
+    private var currentAlbumBlock: TimelineModel.AlbumFrameBlock?
+    private var currentAlbumTotalCount: Int = 0
     private let interactionOverlay = ViewerZoomInteractionView()
     private let zoomButton = FlatButton(title: "Adatta ▾")
     private var zoomMenu: VisionMenu?
@@ -138,6 +145,33 @@ public final class PlayerViewController: NSViewController {
         freezeFrameOverlay.isHidden = true
         zoomHostView.addSubview(freezeFrameOverlay)
 
+        // Full-Resolution Album Frame Overlay (zoom/pan + native aspect ratio + LUT, no playback)
+        albumFrameOverlay.translatesAutoresizingMaskIntoConstraints = false
+        albumFrameOverlay.wantsLayer = true
+        albumFrameOverlay.layer?.backgroundColor = NSColor.black.cgColor
+        albumFrameOverlay.imageScaling = .scaleProportionallyUpOrDown
+        albumFrameOverlay.isHidden = true
+        zoomHostView.addSubview(albumFrameOverlay)
+
+        albumEmptyLabel.translatesAutoresizingMaskIntoConstraints = false
+        albumEmptyLabel.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+        albumEmptyLabel.textColor = .secondaryLabelColor
+        albumEmptyLabel.alignment = .center
+        albumEmptyLabel.isHidden = true
+        zoomHostView.addSubview(albumEmptyLabel)
+
+        albumBadgeLabel.translatesAutoresizingMaskIntoConstraints = false
+        albumBadgeLabel.wantsLayer = true
+        albumBadgeLabel.layer?.backgroundColor = NSColor(calibratedRed: 0.08, green: 0.14, blue: 0.18, alpha: 0.92).cgColor
+        albumBadgeLabel.layer?.borderColor = NSColor.systemCyan.withAlphaComponent(0.5).cgColor
+        albumBadgeLabel.layer?.borderWidth = 1.0
+        albumBadgeLabel.layer?.cornerRadius = 4
+        albumBadgeLabel.textColor = .systemCyan
+        albumBadgeLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
+        albumBadgeLabel.alignment = .center
+        albumBadgeLabel.isHidden = true
+        workspaceView.addSubview(albumBadgeLabel)
+
         // Interactive overlay across entire workspace for mouse scroll zoom & canvas grab pan
         interactionOverlay.translatesAutoresizingMaskIntoConstraints = false
         interactionOverlay.onScrollZoom = { [weak self] deltaY, pointInView, isPrecise in
@@ -208,6 +242,19 @@ public final class PlayerViewController: NSViewController {
             freezeFrameOverlay.leadingAnchor.constraint(equalTo: zoomHostView.leadingAnchor),
             freezeFrameOverlay.trailingAnchor.constraint(equalTo: zoomHostView.trailingAnchor),
             freezeFrameOverlay.bottomAnchor.constraint(equalTo: zoomHostView.bottomAnchor),
+
+            albumFrameOverlay.topAnchor.constraint(equalTo: zoomHostView.topAnchor),
+            albumFrameOverlay.leadingAnchor.constraint(equalTo: zoomHostView.leadingAnchor),
+            albumFrameOverlay.trailingAnchor.constraint(equalTo: zoomHostView.trailingAnchor),
+            albumFrameOverlay.bottomAnchor.constraint(equalTo: zoomHostView.bottomAnchor),
+
+            albumEmptyLabel.centerXAnchor.constraint(equalTo: zoomHostView.centerXAnchor),
+            albumEmptyLabel.centerYAnchor.constraint(equalTo: zoomHostView.centerYAnchor),
+
+            albumBadgeLabel.topAnchor.constraint(equalTo: workspaceView.topAnchor, constant: 10),
+            albumBadgeLabel.trailingAnchor.constraint(equalTo: workspaceView.trailingAnchor, constant: -10),
+            albumBadgeLabel.heightAnchor.constraint(equalToConstant: 22),
+            albumBadgeLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 110),
 
             interactionOverlay.topAnchor.constraint(equalTo: workspaceView.topAnchor),
             interactionOverlay.leadingAnchor.constraint(equalTo: workspaceView.leadingAnchor),
@@ -601,6 +648,9 @@ public final class PlayerViewController: NSViewController {
         if isSourcePreviewActive, let srcItem = sourcePlayer?.currentItem {
             applyLUTToPlayerItemIfNeeded(srcItem, hasVideo: !sourcePlayerView.isHidden)
         }
+        if isAlbumPreviewActive {
+            showAlbumFrame(block: currentAlbumBlock, totalCount: currentAlbumTotalCount)
+        }
     }
 
     @objc private func onLUTToggleClicked() {
@@ -687,23 +737,146 @@ public final class PlayerViewController: NSViewController {
     }
 
     public func updateTimeDisplay() {
+        guard !isAlbumPreviewActive else { return }
         timecodeLabel.stringValue = playbackController.formattedCurrentTime
         durationLabel.stringValue = "/ \(playbackController.formattedDuration)"
     }
 
     @objc private func onPlayPauseClicked() {
+        guard !isAlbumPreviewActive else { return }
         hideSourcePreview()
         playbackController.togglePlayPause()
     }
 
     @objc private func onStepBackClicked() {
+        guard !isAlbumPreviewActive else { return }
         hideSourcePreview()
         playbackController.step(by: -1)
     }
 
     @objc private func onStepForwardClicked() {
+        guard !isAlbumPreviewActive else { return }
         hideSourcePreview()
         playbackController.step(by: 1)
+    }
+
+    public func showAlbumFrame(block: TimelineModel.AlbumFrameBlock?, totalCount: Int) {
+        albumRenderTask?.cancel()
+        albumRenderTask = nil
+        if isSourcePreviewActive {
+            hideSourcePreview()
+        }
+
+        isAlbumPreviewActive = true
+        currentAlbumBlock = block
+        currentAlbumTotalCount = totalCount
+
+        playPauseButton.isEnabled = false
+        playPauseButton.alphaValue = 0.3
+        stepBackButton.isEnabled = false
+        stepBackButton.alphaValue = 0.3
+        stepForwardButton.isEnabled = false
+        stepForwardButton.alphaValue = 0.3
+
+        albumFrameOverlay.isHidden = false
+        updateProxyUI()
+
+        guard let block = block else {
+            albumFrameOverlay.image = nil
+            albumEmptyLabel.isHidden = false
+            albumBadgeLabel.isHidden = true
+            timecodeLabel.stringValue = "ALBUM 0/0"
+            durationLabel.stringValue = "Nessun marcatore M"
+            return
+        }
+
+        albumEmptyLabel.isHidden = true
+        timecodeLabel.stringValue = "#\(block.index + 1) / \(max(1, totalCount))"
+        durationLabel.stringValue = block.clip.mediaItem.name
+
+        // Risolvi prima URL originale alla massima risoluzione (non proxy)
+        let originalURL = block.clip.mediaItem.url
+        let targetURL = FileManager.default.fileExists(atPath: originalURL.path) ? originalURL : block.clip.mediaItem.effectiveURL
+        let seekSec = max(0.0, block.markerSourceSeconds)
+        let lutParams = LUTEngine.shared.currentLUTParameters()
+        let ciContext = Self.lutCIContext
+        let colorSpace = Self.renderColorSpace
+
+        albumRenderTask = Task.detached(priority: .userInitiated) { [weak self] in
+            let asset = AVURLAsset(url: targetURL)
+            let gen = AVAssetImageGenerator(asset: asset)
+            gen.maximumSize = .zero
+            gen.appliesPreferredTrackTransform = true
+            gen.requestedTimeToleranceBefore = .zero
+            gen.requestedTimeToleranceAfter = .zero
+
+            let cmTime = CMTime(seconds: seekSec, preferredTimescale: 600)
+            var rawCG: CGImage?
+            if let cg = try? gen.copyCGImage(at: cmTime, actualTime: nil) {
+                rawCG = cg
+            } else {
+                gen.requestedTimeToleranceBefore = .positiveInfinity
+                gen.requestedTimeToleranceAfter = .positiveInfinity
+                rawCG = try? gen.copyCGImage(at: cmTime, actualTime: nil)
+            }
+
+            if Task.isCancelled { return }
+
+            let resolvedCG: CGImage? = {
+                guard let cg = rawCG, let params = lutParams else { return rawCG }
+                let ciInput = CIImage(cgImage: cg)
+                let ciFiltered = LUTEngine.apply(params, to: ciInput.clampedToExtent()).cropped(to: ciInput.extent)
+                return ciContext.createCGImage(
+                    ciFiltered,
+                    from: ciInput.extent,
+                    format: .RGBA8,
+                    colorSpace: colorSpace
+                ) ?? cg
+            }()
+
+            await MainActor.run { [weak self] in
+                guard let self = self, !Task.isCancelled, self.isAlbumPreviewActive, self.currentAlbumBlock?.id == block.id else { return }
+                guard let cg = resolvedCG else {
+                    self.albumBadgeLabel.stringValue = " 📷 Errore frame "
+                    self.albumBadgeLabel.isHidden = false
+                    return
+                }
+                let size = NSSize(width: cg.width, height: cg.height)
+                self.albumFrameOverlay.image = NSImage(cgImage: cg, size: size)
+                self.updateAspectRatio(formatSize: CGSize(width: cg.width, height: cg.height))
+                self.setViewerZoomFit()
+                self.albumBadgeLabel.stringValue = " 📷 \(cg.width)×\(cg.height) • #\(block.index + 1)/\(max(1, totalCount)) "
+                self.albumBadgeLabel.isHidden = false
+                self.durationLabel.stringValue = "\(cg.width)×\(cg.height) • \(block.clip.mediaItem.name)"
+            }
+        }
+    }
+
+    public func hideAlbumFrame(timelineFormatSize: CGSize?) {
+        albumRenderTask?.cancel()
+        albumRenderTask = nil
+        isAlbumPreviewActive = false
+        currentAlbumBlock = nil
+        currentAlbumTotalCount = 0
+
+        albumFrameOverlay.isHidden = true
+        albumFrameOverlay.image = nil
+        albumEmptyLabel.isHidden = true
+        albumBadgeLabel.isHidden = true
+
+        playPauseButton.isEnabled = true
+        playPauseButton.alphaValue = 1.0
+        stepBackButton.isEnabled = true
+        stepBackButton.alphaValue = 1.0
+        stepForwardButton.isEnabled = true
+        stepForwardButton.alphaValue = 1.0
+
+        updateProxyUI()
+        if let size = timelineFormatSize {
+            updateAspectRatio(formatSize: size)
+            setViewerZoomFit()
+        }
+        updateTimeDisplay()
     }
 
     public func updateProxyUI() {
@@ -711,7 +884,7 @@ public final class PlayerViewController: NSViewController {
         proxyToggleButton.isHidden = !hasAnyProxy
         let isEnabled = hasAnyProxy && EditorProject.shared.isProxyPlaybackEnabled
         proxyToggleButton.isToggleActive = EditorProject.shared.isProxyPlaybackEnabled
-        proxyBadgeLabel.isHidden = !isEnabled || isSourcePreviewActive
+        proxyBadgeLabel.isHidden = !isEnabled || isSourcePreviewActive || isAlbumPreviewActive
     }
 
     private func setupSlipPreviewOverlay() {

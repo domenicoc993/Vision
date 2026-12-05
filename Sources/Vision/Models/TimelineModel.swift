@@ -76,6 +76,19 @@ public struct SelectionSmartFilter: Equatable {
 public enum AutoFillOrderMode: String, CaseIterable {
     case chronological = "Cronologia Elastica (ordine Selezione)"
     case random = "Casuale (Random)"
+    case chronologicalRandom = "Random Cronologico (1ª…ultima)"
+}
+
+public enum AutoFillTargetScope: Int, CaseIterable {
+    case emptyCagesOnly = 0
+    case replaceUnlocked = 1
+
+    public var title: String {
+        switch self {
+        case .emptyCagesOnly: return "Solo gabbie vuote"
+        case .replaceUnlocked: return "Rigenera non spuntate"
+        }
+    }
 }
 
 public enum AutoFillStartMode: Int, CaseIterable {
@@ -273,7 +286,68 @@ public final class TimelineModel {
     public var beatIntervalMode: BeatIntervalMode = .dynamicTransients
     public var peakSensitivity: Double = 0.45
     public var isRhythmicGridVisible: Bool = true
+    public var isAlbumMode: Bool = false
     public var smartFilter = SelectionSmartFilter()
+
+    public struct AlbumFrameBlock: Equatable {
+        public let id: String
+        public let clip: TimelineClip
+        public let trackIndex: Int
+        public let markerSourceSeconds: Double
+        public let index: Int
+
+        public init(id: String, clip: TimelineClip, trackIndex: Int, markerSourceSeconds: Double, index: Int) {
+            self.id = id
+            self.clip = clip
+            self.trackIndex = trackIndex
+            self.markerSourceSeconds = markerSourceSeconds
+            self.index = index
+        }
+    }
+
+    /// Blocchi ordinati per la Modalità Album: 1 blocco per ogni marcatore manuale (M) su clip video visibili.
+    public func albumFrameBlocks() -> [AlbumFrameBlock] {
+        var orderedClips: [(trackIndex: Int, clip: TimelineClip, sortTime: Double)] = []
+        for track in videoTracks {
+            for (clip, dStart) in displayedClips(isVideo: true, trackIndex: track.id) {
+                let sIn = max(0.0, CMTimeGetSeconds(clip.sourceIn))
+                let sOut = max(sIn, CMTimeGetSeconds(clip.sourceOut))
+                let validMarkers = clip.markers.filter { $0 >= sIn - 0.005 && $0 <= sOut + 0.005 }
+                guard !validMarkers.isEmpty else { continue }
+                orderedClips.append((track.id, clip, CMTimeGetSeconds(dStart)))
+            }
+        }
+        orderedClips.sort {
+            if abs($0.sortTime - $1.sortTime) > 0.001 {
+                return $0.sortTime < $1.sortTime
+            }
+            if $0.trackIndex != $1.trackIndex {
+                return $0.trackIndex < $1.trackIndex
+            }
+            return $0.clip.id.uuidString < $1.clip.id.uuidString
+        }
+        var blocks: [AlbumFrameBlock] = []
+        for entry in orderedClips {
+            let clip = entry.clip
+            let sIn = max(0.0, CMTimeGetSeconds(clip.sourceIn))
+            let sOut = max(sIn, CMTimeGetSeconds(clip.sourceOut))
+            let sortedMarkers = clip.markers
+                .filter { $0 >= sIn - 0.005 && $0 <= sOut + 0.005 }
+                .sorted()
+            for mSec in sortedMarkers {
+                let msKey = Int((mSec * 1000.0).rounded())
+                let blockId = "\(clip.id.uuidString)@\(msKey)"
+                blocks.append(AlbumFrameBlock(
+                    id: blockId,
+                    clip: clip,
+                    trackIndex: entry.trackIndex,
+                    markerSourceSeconds: mSec,
+                    index: blocks.count
+                ))
+            }
+        }
+        return blocks
+    }
     public var isSmartFilterActive: Bool { isSelection && smartFilter.isActive }
     public var videoTrackHeights: [Int: Double] = [:]
     public var audioTrackHeights: [Int: Double] = [:]
@@ -281,7 +355,7 @@ public final class TimelineModel {
 
     public var onModelChanged: (() -> Void)?
 
-    public let maxTracks: Int = 5
+    public let maxTracks: Int = 8
     public var maxVideoTracks: Int { isSelection ? 1 : maxTracks }
     public var maxAudioTracks: Int { isSelection ? 1 : maxTracks }
 
@@ -1414,17 +1488,19 @@ public final class TimelineModel {
     }
 
     public func overwriteAndInsert(incoming: TimelineClip, trackIndex: Int, isVideo: Bool) {
+        var normalized = incoming
+        normalized.trackIndex = trackIndex
         if isVideo {
             ensureVideoTrack(id: trackIndex)
             guard !videoTracks[trackIndex].isLocked else { return }
             var currentClips = videoTracks[trackIndex].clips
-            currentClips = performOverwriteAlgorithm(existing: currentClips, incoming: incoming)
+            currentClips = performOverwriteAlgorithm(existing: currentClips, incoming: normalized)
             videoTracks[trackIndex].clips = currentClips
         } else {
             ensureAudioTrack(id: trackIndex)
             guard !audioTracks[trackIndex].isLocked else { return }
             var currentClips = audioTracks[trackIndex].clips
-            currentClips = performOverwriteAlgorithm(existing: currentClips, incoming: incoming)
+            currentClips = performOverwriteAlgorithm(existing: currentClips, incoming: normalized)
             audioTracks[trackIndex].clips = currentClips
         }
     }
@@ -1756,8 +1832,15 @@ public final class TimelineModel {
                     guard !hasLockedClipOverlap(start: clampedStart, end: CMTimeAdd(clampedStart, dur), trackIndex: targetTrack, isVideo: true, excludingClipIds: [id]) else {
                         return
                     }
-                    videoTracks[trackIdx].clips[clipIdx].timelineStart = clampedStart
-                    videoTracks[trackIdx].clips[clipIdx].trackIndex = targetTrack
+                    if trackIdx == targetTrack {
+                        videoTracks[trackIdx].clips[clipIdx].timelineStart = clampedStart
+                        videoTracks[trackIdx].clips[clipIdx].trackIndex = targetTrack
+                    } else {
+                        var moved = videoTracks[trackIdx].clips.remove(at: clipIdx)
+                        moved.timelineStart = clampedStart
+                        moved.trackIndex = targetTrack
+                        videoTracks[targetTrack].clips.append(moved)
+                    }
                     return
                 }
             }
@@ -1769,8 +1852,15 @@ public final class TimelineModel {
                     guard !hasLockedClipOverlap(start: clampedStart, end: CMTimeAdd(clampedStart, dur), trackIndex: targetTrack, isVideo: false, excludingClipIds: [id]) else {
                         return
                     }
-                    audioTracks[trackIdx].clips[clipIdx].timelineStart = clampedStart
-                    audioTracks[trackIdx].clips[clipIdx].trackIndex = targetTrack
+                    if trackIdx == targetTrack {
+                        audioTracks[trackIdx].clips[clipIdx].timelineStart = clampedStart
+                        audioTracks[trackIdx].clips[clipIdx].trackIndex = targetTrack
+                    } else {
+                        var moved = audioTracks[trackIdx].clips.remove(at: clipIdx)
+                        moved.timelineStart = clampedStart
+                        moved.trackIndex = targetTrack
+                        audioTracks[targetTrack].clips.append(moved)
+                    }
                     return
                 }
             }
@@ -2170,38 +2260,48 @@ public final class TimelineModel {
 
     public func cleanEmptyTracks() {
         var newVideo: [TimelineTrack] = []
-        for track in videoTracks {
-            if !track.clips.isEmpty || track.id == 0 {
-                var t = track
-                t.id = newVideo.count
-                t.name = "V\(newVideo.count + 1)"
-                for i in 0..<t.clips.count {
-                    t.clips[i].trackIndex = t.id
-                }
-                newVideo.append(t)
+        var newVideoHeights: [Int: Double] = [:]
+        for track in videoTracks where !track.clips.isEmpty {
+            let oldId = track.id
+            let newId = newVideo.count
+            var t = track
+            t.id = newId
+            t.name = "V\(newId + 1)"
+            for i in 0..<t.clips.count {
+                t.clips[i].trackIndex = newId
             }
+            if let h = videoTrackHeights[oldId] {
+                newVideoHeights[newId] = h
+            }
+            newVideo.append(t)
         }
         if newVideo.isEmpty {
             newVideo = [TimelineTrack(id: 0, name: "V1", mediaType: .video)]
         }
         self.videoTracks = newVideo
+        self.videoTrackHeights = newVideoHeights
 
         var newAudio: [TimelineTrack] = []
-        for track in audioTracks {
-            if !track.clips.isEmpty || track.id == 0 {
-                var t = track
-                t.id = newAudio.count
-                t.name = "A\(newAudio.count + 1)"
-                for i in 0..<t.clips.count {
-                    t.clips[i].trackIndex = t.id
-                }
-                newAudio.append(t)
+        var newAudioHeights: [Int: Double] = [:]
+        for track in audioTracks where !track.clips.isEmpty {
+            let oldId = track.id
+            let newId = newAudio.count
+            var t = track
+            t.id = newId
+            t.name = "A\(newId + 1)"
+            for i in 0..<t.clips.count {
+                t.clips[i].trackIndex = newId
             }
+            if let h = audioTrackHeights[oldId] {
+                newAudioHeights[newId] = h
+            }
+            newAudio.append(t)
         }
         if newAudio.isEmpty {
             newAudio = [TimelineTrack(id: 0, name: "A1", mediaType: .audio)]
         }
         self.audioTracks = newAudio
+        self.audioTrackHeights = newAudioHeights
 
         onModelChanged?()
         DebugLogger.shared.log("Pulizia completata: rimaste \(videoTracks.count) tracce video e \(audioTracks.count) tracce audio.", level: .info)
@@ -4086,7 +4186,9 @@ public final class TimelineModel {
         return cages
     }
 
-    /// Costruisce dinamicamente tutte le gabbie dai clip audio editati (beat + marcatori M personalizzati) in ordine di timeline.
+    /// Costruisce dinamicamente tutte le gabbie unificando tutte le tracce audio attive:
+    /// ogni beat/marcatore M concorre alle sbarre, eventuali sovrapposizioni sotto 3 frame si fondono,
+    /// e i tagli interni coperti da un'altra clip audio con beat non generano buchi.
     public func cagesFromAllAudioClips() -> [RhythmicCage] {
         let candidateClips = audioTracks
             .filter { $0.isEnabled }
@@ -4096,18 +4198,67 @@ public final class TimelineModel {
 
         guard !candidateClips.isEmpty else { return [] }
 
+        // 1. Unione degli intervalli audio coperti per rispettare i bordi esterni ma ignorare tagli interni coperti
+        let rawSpans: [(start: Double, end: Double)] = candidateClips.compactMap { clip in
+            let s = max(0.0, CMTimeGetSeconds(clip.timelineStart))
+            let e = max(s, CMTimeGetSeconds(clip.timelineEnd))
+            return (e - s) > 0.05 ? (s, e) : nil
+        }.sorted { $0.start < $1.start }
+
+        var coveredSpans: [(start: Double, end: Double)] = []
+        for span in rawSpans {
+            if let last = coveredSpans.last, span.start <= last.end + 0.02 {
+                coveredSpans[coveredSpans.count - 1].end = max(last.end, span.end)
+            } else {
+                coveredSpans.append(span)
+            }
+        }
+
+        let fps = Double(max(1.0, format.fps))
+        // Sovrapposizioni sotto 3 frame vengono fuse in un'unica sbarra
+        let frameMergeThreshold = max(0.02, (3.0 - 0.05) / fps)
+        let minCageDur: Double = 0.08
+
         var result: [RhythmicCage] = []
-        for clip in candidateClips {
-            let clipCages = cagesFromAudioClip(clip)
-            for cage in clipCages {
-                if let prev = result.last, cage.startSeconds < prev.endSeconds - 0.05 {
+        for span in coveredSpans {
+            var points: [Double] = [span.start, span.end]
+            for clip in candidateClips {
+                let cStart = CMTimeGetSeconds(clip.timelineStart)
+                let cEnd = CMTimeGetSeconds(clip.timelineEnd)
+                guard cEnd >= span.start - 0.01 && cStart <= span.end + 0.01 else { continue }
+                for t in clip.visibleBeatTimelineTimes() + clip.visibleMarkersTimelineTimes() {
+                    if t >= span.start - 0.005 && t <= span.end + 0.005 {
+                        points.append(min(span.end, max(span.start, t)))
+                    }
+                }
+            }
+            points.sort()
+
+            var cleaned: [Double] = []
+            for t in points {
+                if let last = cleaned.last, (t - last) < frameMergeThreshold {
                     continue
                 }
-                result.append(RhythmicCage(
-                    index: result.count,
-                    startSeconds: cage.startSeconds,
-                    durationSeconds: cage.durationSeconds
-                ))
+                cleaned.append(t)
+            }
+            if let last = cleaned.last {
+                if (span.end - last) >= max(minCageDur, frameMergeThreshold) {
+                    cleaned.append(span.end)
+                } else if cleaned.count >= 2 && (span.end - cleaned[cleaned.count - 2]) >= minCageDur {
+                    cleaned[cleaned.count - 1] = span.end
+                }
+            }
+
+            guard cleaned.count >= 2 else { continue }
+            for i in 0..<(cleaned.count - 1) {
+                let dur = cleaned[i + 1] - cleaned[i]
+                if dur >= minCageDur {
+                    result.append(RhythmicCage(
+                        index: result.count,
+                        startSeconds: cleaned[i],
+                        durationSeconds: dur
+                    ))
+                }
             }
         }
         return result
@@ -4292,7 +4443,8 @@ public final class TimelineModel {
         targetTrackIndex: Int = 0,
         overrideCages: [RhythmicCage]? = nil,
         orderMode: AutoFillOrderMode = .chronological,
-        startFromPlayhead: Double? = nil
+        startFromPlayhead: Double? = nil,
+        fillScope: AutoFillTargetScope = .emptyCagesOnly
     ) -> AutoFillResult {
         let clips = (selTimeline.videoTracks.first?.clips ?? []).sorted {
             CMTimeCompare($0.timelineStart, $1.timelineStart) < 0
@@ -4304,7 +4456,8 @@ public final class TimelineModel {
             targetTrackIndex: targetTrackIndex,
             overrideCages: overrideCages,
             orderMode: orderMode,
-            startFromPlayhead: startFromPlayhead
+            startFromPlayhead: startFromPlayhead,
+            fillScope: fillScope
         )
     }
 
@@ -4314,7 +4467,8 @@ public final class TimelineModel {
         targetTrackIndex: Int = 0,
         overrideCages: [RhythmicCage]? = nil,
         orderMode: AutoFillOrderMode = .chronological,
-        startFromPlayhead: Double? = nil
+        startFromPlayhead: Double? = nil,
+        fillScope: AutoFillTargetScope = .emptyCagesOnly
     ) -> AutoFillForecast {
         let selectionClips = (selTimeline.videoTracks.first?.clips ?? []).sorted {
             CMTimeCompare($0.timelineStart, $1.timelineStart) < 0
@@ -4328,6 +4482,7 @@ public final class TimelineModel {
             targetTrackIndex: targetTrackIndex,
             orderMode: orderMode,
             startFromPlayhead: startFromPlayhead,
+            fillScope: fillScope,
             deterministicPreview: true
         )
         let p4 = selectionClips.filter { $0.priority == 4 }.count
@@ -4365,7 +4520,8 @@ public final class TimelineModel {
             targetTrackIndex: targetTrackIndex,
             overrideCages: overrideCages,
             orderMode: orderMode,
-            startFromPlayhead: startFromPlayhead
+            startFromPlayhead: startFromPlayhead,
+            fillScope: .emptyCagesOnly
         ).filledCount
     }
 
@@ -4461,6 +4617,7 @@ public final class TimelineModel {
         targetTrackIndex: Int,
         orderMode: AutoFillOrderMode,
         startFromPlayhead: Double?,
+        fillScope: AutoFillTargetScope,
         deterministicPreview: Bool
     ) -> AutoFillPlan {
         // Scegli gabbie bersaglio (dalla prima oppure dalla gabbia sotto la testina inclusa)
@@ -4479,7 +4636,8 @@ public final class TimelineModel {
         for clip in existingClips {
             let cEnd = CMTimeGetSeconds(clip.timelineEnd)
             let isBeforeWindow = (startFromPlayhead != nil) && (cEnd <= startAnchorSec + 0.02)
-            if clip.isEffectivelyLocked || isBeforeWindow {
+            let keepClip = (fillScope == .emptyCagesOnly) || clip.isEffectivelyLocked || isBeforeWindow
+            if keepClip {
                 preservedClips.append(clip)
             } else {
                 replacedClips.append(clip)
@@ -4502,7 +4660,14 @@ public final class TimelineModel {
             }
         }
 
-        // Costruisci pool dalle clip della Selezione, sottraendo gli spezzoni già presenti/bloccati su timeline
+        // Considera anche tutte le clip presenti sulle altre tracce video: nessuno spezzone già in timeline deve essere riutilizzato
+        var otherTrackClips: [TimelineClip] = []
+        for (tIdx, track) in videoTracks.enumerated() where tIdx != targetTrackIndex {
+            otherTrackClips.append(contentsOf: track.clips)
+        }
+        let allExistingTimelineClips = preservedClips + otherTrackClips
+
+        // Costruisci pool dalle clip della Selezione, sottraendo gli spezzoni già presenti su qualsiasi traccia video
         var pool: [AutoFillPoolEntry] = []
         for sClip in selectionClips {
             let maxDur = CMTimeGetSeconds(sClip.mediaItem.duration)
@@ -4513,9 +4678,9 @@ public final class TimelineModel {
 
             var freeRanges: [(start: Double, end: Double)] = [(origIn, origOut)]
             var usedBeforeOrLockedCount = 0
-            for preserved in preservedClips where preserved.mediaItem.id == sClip.mediaItem.id {
-                let pIn = CMTimeGetSeconds(preserved.sourceIn)
-                let pOut = CMTimeGetSeconds(preserved.sourceOut)
+            for existing in allExistingTimelineClips where existing.mediaItem.id == sClip.mediaItem.id {
+                let pIn = CMTimeGetSeconds(existing.sourceIn)
+                let pOut = CMTimeGetSeconds(existing.sourceOut)
                 if min(pOut, origOut) - max(pIn, origIn) > 0.02 {
                     usedBeforeOrLockedCount += 1
                 }
@@ -4565,7 +4730,7 @@ public final class TimelineModel {
 
         let workingOrder: [Int]
         switch (orderMode, deterministicPreview) {
-        case (.chronological, _), (.random, true):
+        case (.chronological, _), (.random, true), (.chronologicalRandom, _):
             workingOrder = Array(0..<pool.count)
         case (.random, false):
             let p4 = (0..<pool.count).filter { pool[$0].effectivePriority == 4 }.shuffled()
@@ -4587,6 +4752,10 @@ public final class TimelineModel {
                 guard (r.end - r.start) >= neededDur - 0.02 else { return false }
                 return entry.clip.markers.contains { $0 >= r.start - 0.01 && $0 <= r.end + 0.01 }
             }
+        }
+
+        func maxAvailableDuration(in entry: AutoFillPoolEntry) -> Double {
+            entry.freeRanges.map { $0.end - $0.start }.max() ?? 0.0
         }
 
         // PASS 0 (Priorità 4 — Dialogo / Intera): inserita intera dall'inizio della prima gabbia libera che la contiene senza tagli e senza colpire clip bloccate; eventuale coda dell'ultima gabbia resta vuota.
@@ -4631,32 +4800,134 @@ public final class TimelineModel {
         }
 
         // PASS 1: 1 spezzone per clip (nessuna ripetizione), priorità 1 -> 2 -> 3 + marcatori
-        for (slotIdx, cage) in unlockedCages.enumerated() where !occupiedSlots.contains(slotIdx) {
-            let neededDur = cage.durationSeconds
-            var matched = false
+        if orderMode == .chronologicalRandom {
+            let remainingSlots = unlockedCages.indices.filter { !occupiedSlots.contains($0) }
+            let remainingCount = remainingSlots.count
+            if remainingCount > 0 {
+                let eligible = (0..<pool.count).filter { idx in
+                    pool[idx].effectivePriority != 4 &&
+                    !pool[idx].pass1Used &&
+                    maxAvailableDuration(in: pool[idx]) >= 0.05
+                }
 
-            for tier in 1...3 {
-                for requireMarker in [true, false] {
-                    for idx in workingOrder {
-                        guard pool[idx].effectivePriority == tier, !pool[idx].pass1Used else { continue }
-                        if requireMarker && !hasFittingMarker(in: pool[idx], neededDur: neededDur) { continue }
-                        if let slice = consumeBestSlice(in: &pool[idx], neededDur: neededDur) {
-                            pool[idx].pass1Used = true
-                            pool[idx].slicesTaken += 1
+                let firstCageDur = unlockedCages[remainingSlots.first!].durationSeconds
+                let lastCageDur = unlockedCages[remainingSlots.last!].durationSeconds
+                let minCageDur = remainingSlots.map { unlockedCages[$0].durationSeconds }.min() ?? 0.1
+
+                let sampledOrder: [Int]
+                if eligible.count <= remainingCount {
+                    sampledOrder = eligible
+                } else {
+                    var chosenSet: Set<Int> = []
+                    let firstAnchor = eligible.first(where: { maxAvailableDuration(in: pool[$0]) >= firstCageDur - 0.02 }) ?? eligible.first
+                    let lastAnchor = eligible.last(where: { $0 != firstAnchor && maxAvailableDuration(in: pool[$0]) >= lastCageDur - 0.02 }) ?? eligible.last(where: { $0 != firstAnchor })
+
+                    if remainingCount >= 1, let f = firstAnchor {
+                        chosenSet.insert(f)
+                    }
+                    if remainingCount >= 2, let l = lastAnchor {
+                        chosenSet.insert(l)
+                    }
+
+                    var needed = remainingCount - chosenSet.count
+                    for tier in 1...3 where needed > 0 {
+                        for requireMarker in [true, false] where needed > 0 {
+                            let bucket = eligible.filter { idx in
+                                guard !chosenSet.contains(idx), pool[idx].effectivePriority == tier else { return false }
+                                return hasFittingMarker(in: pool[idx], neededDur: minCageDur) == requireMarker
+                            }
+                            guard !bucket.isEmpty else { continue }
+                            if bucket.count <= needed {
+                                chosenSet.formUnion(bucket)
+                                needed -= bucket.count
+                            } else {
+                                // Campionamento stratificato su tutta la lunghezza del bucket per mantenere spaziatura casuale ma distribuita 1..N
+                                for i in 0..<needed {
+                                    let lo = (i * bucket.count) / needed
+                                    let hi = max(lo + 1, ((i + 1) * bucket.count) / needed)
+                                    let pickPos = deterministicPreview ? (lo + (hi - 1 - lo) / 2) : Int.random(in: lo..<hi)
+                                    chosenSet.insert(bucket[pickPos])
+                                }
+                                needed = 0
+                            }
+                        }
+                    }
+
+                    sampledOrder = chosenSet.sorted()
+                }
+
+                var sampleCursor = 0
+                var deferredSampleIndices: [Int] = []
+                for slotIdx in remainingSlots {
+                    let cage = unlockedCages[slotIdx]
+                    let neededDur = cage.durationSeconds
+                    var matched = false
+
+                    while sampleCursor < sampledOrder.count {
+                        let candidateIdx = sampledOrder[sampleCursor]
+                        sampleCursor += 1
+                        if !pool[candidateIdx].pass1Used,
+                           let slice = consumeBestSlice(in: &pool[candidateIdx], neededDur: neededDur) {
+                            pool[candidateIdx].pass1Used = true
+                            pool[candidateIdx].slicesTaken += 1
                             occupiedSlots.insert(slotIdx)
-                            assignedPerCage[slotIdx] = (idx, slice.effIn, slice.effOut, 1)
+                            assignedPerCage[slotIdx] = (candidateIdx, slice.effIn, slice.effOut, 1)
                             primaryUniqueCount += 1
                             matched = true
                             break
+                        } else if !pool[candidateIdx].pass1Used {
+                            deferredSampleIndices.append(candidateIdx)
                         }
+                    }
+
+                    if !matched {
+                        // Prova eventuali clip differite o altre clip cronologiche compatibili con questa gabbia
+                        for candidateIdx in deferredSampleIndices where !pool[candidateIdx].pass1Used {
+                            if let slice = consumeBestSlice(in: &pool[candidateIdx], neededDur: neededDur) {
+                                pool[candidateIdx].pass1Used = true
+                                pool[candidateIdx].slicesTaken += 1
+                                occupiedSlots.insert(slotIdx)
+                                assignedPerCage[slotIdx] = (candidateIdx, slice.effIn, slice.effOut, 1)
+                                primaryUniqueCount += 1
+                                matched = true
+                                break
+                            }
+                        }
+                    }
+
+                    if !matched {
+                        unfilledSlotIndices.append(slotIdx)
+                    }
+                }
+            }
+        } else {
+            for (slotIdx, cage) in unlockedCages.enumerated() where !occupiedSlots.contains(slotIdx) {
+                let neededDur = cage.durationSeconds
+                var matched = false
+
+                for tier in 1...3 {
+                    for requireMarker in [true, false] {
+                        for idx in workingOrder {
+                            guard pool[idx].effectivePriority == tier, !pool[idx].pass1Used else { continue }
+                            if requireMarker && !hasFittingMarker(in: pool[idx], neededDur: neededDur) { continue }
+                            if let slice = consumeBestSlice(in: &pool[idx], neededDur: neededDur) {
+                                pool[idx].pass1Used = true
+                                pool[idx].slicesTaken += 1
+                                occupiedSlots.insert(slotIdx)
+                                assignedPerCage[slotIdx] = (idx, slice.effIn, slice.effOut, 1)
+                                primaryUniqueCount += 1
+                                matched = true
+                                break
+                            }
+                        }
+                        if matched { break }
                     }
                     if matched { break }
                 }
-                if matched { break }
-            }
 
-            if !matched {
-                unfilledSlotIndices.append(slotIdx)
+                if !matched {
+                    unfilledSlotIndices.append(slotIdx)
+                }
             }
         }
 
@@ -4671,6 +4942,11 @@ public final class TimelineModel {
                     let candidates = workingOrder
                         .filter { pool[$0].effectivePriority == tier }
                         .sorted { lhs, rhs in
+                            let lhsUnused = !pool[lhs].pass1Used
+                            let rhsUnused = !pool[rhs].pass1Used
+                            if lhsUnused != rhsUnused {
+                                return lhsUnused && !rhsUnused
+                            }
                             let lhsHasMarker = hasFittingMarker(in: pool[lhs], neededDur: neededDur)
                             let rhsHasMarker = hasFittingMarker(in: pool[rhs], neededDur: neededDur)
                             if lhsHasMarker != rhsHasMarker {
@@ -4722,7 +4998,8 @@ public final class TimelineModel {
         targetTrackIndex: Int,
         overrideCages: [RhythmicCage]?,
         orderMode: AutoFillOrderMode,
-        startFromPlayhead: Double?
+        startFromPlayhead: Double?,
+        fillScope: AutoFillTargetScope
     ) -> AutoFillResult {
         let allCages = overrideCages ?? activeCageIntervals()
         guard !allCages.isEmpty else {
@@ -4744,26 +5021,30 @@ public final class TimelineModel {
             targetTrackIndex: targetTrackIndex,
             orderMode: orderMode,
             startFromPlayhead: startFromPlayhead,
+            fillScope: fillScope,
             deterministicPreview: false
         )
 
-        // Preserva clip bloccate o precedenti alla gabbia di partenza; rimuovi solo le sbloccate nel range
+        // Preserva clip bloccate o precedenti alla gabbia di partenza (o tutte se `emptyCagesOnly`); rimuovi solo le sostituite
         let replacedLinkIds = Set(plan.replacedClips.compactMap { $0.linkGroupId })
         let preservedLinkIds = Set(plan.preservedClips.compactMap { $0.linkGroupId })
 
         videoTracks[targetTrackIndex].clips = plan.preservedClips
 
-        audioTracks[0].clips.removeAll { aClip in
-            guard !aClip.isEffectivelyLocked else { return false }
-            if let lId = aClip.linkGroupId, replacedLinkIds.contains(lId) {
-                return true
+        if !replacedLinkIds.isEmpty {
+            audioTracks[0].clips.removeAll { aClip in
+                guard !aClip.isEffectivelyLocked else { return false }
+                if let lId = aClip.linkGroupId, replacedLinkIds.contains(lId) {
+                    return true
+                }
+                return false
             }
-            return false
         }
 
-        // Sposta su A2 le tracce audio indipendenti (es. la musica) così A1 resta libera per audio video
+        // Sposta tutte le tracce audio esistenti di 1 gradino verso il basso (A2->A3, A3->A4...) e poi sposta A1 -> A2
         var movedAudioToA2 = false
-        if targetTrackIndex == 0 {
+        let incomingHasAudio = plan.assignments.contains { targetTrackIndex == 0 && plan.pool[$0.entryIdx].hasAudio }
+        if targetTrackIndex == 0 && (fillScope == .replaceUnlocked || incomingHasAudio) {
             var remainingA1: [TimelineClip] = []
             var toMoveToA2: [TimelineClip] = []
             for clip in audioTracks[0].clips {
@@ -4775,11 +5056,49 @@ public final class TimelineModel {
                 }
             }
             if !toMoveToA2.isEmpty {
+                let highestExisting = max(0, audioTracks.count - 1)
+                if highestExisting >= 1 {
+                    for srcIdx in stride(from: highestExisting, through: 1, by: -1) {
+                        guard !audioTracks[srcIdx].clips.isEmpty else { continue }
+                        let destIdx = srcIdx + 1
+                        guard destIdx < maxAudioTracks else { continue }
+                        ensureAudioTrack(id: destIdx)
+                        let movingDown = audioTracks[srcIdx].clips.map { c -> TimelineClip in
+                            var updated = c
+                            updated.trackIndex = destIdx
+                            return updated
+                        }
+                        if audioTracks[destIdx].clips.isEmpty {
+                            audioTracks[destIdx].clips = movingDown
+                        } else {
+                            for m in movingDown {
+                                overwriteAndInsert(incoming: m, trackIndex: destIdx, isVideo: false)
+                            }
+                        }
+                        audioTracks[destIdx].clips.sort { CMTimeCompare($0.timelineStart, $1.timelineStart) < 0 }
+                        audioTracks[destIdx].isLocked = audioTracks[srcIdx].isLocked
+                        audioTracks[destIdx].isEnabled = audioTracks[srcIdx].isEnabled
+                        if let h = audioTrackHeights[srcIdx] {
+                            audioTrackHeights[destIdx] = h
+                        }
+                        audioTracks[srcIdx].clips = []
+                        audioTracks[srcIdx].isLocked = false
+                        audioTracks[srcIdx].isEnabled = true
+                    }
+                }
                 ensureAudioTrack(id: 1)
                 audioTracks[0].clips = remainingA1
-                for var moved in toMoveToA2 {
-                    moved.trackIndex = 1
-                    overwriteAndInsert(incoming: moved, trackIndex: 1, isVideo: false)
+                let movedA2Clips = toMoveToA2.map { c -> TimelineClip in
+                    var updated = c
+                    updated.trackIndex = 1
+                    return updated
+                }
+                if audioTracks[1].clips.isEmpty {
+                    audioTracks[1].clips = movedA2Clips
+                } else {
+                    for moved in movedA2Clips {
+                        overwriteAndInsert(incoming: moved, trackIndex: 1, isVideo: false)
+                    }
                 }
                 audioTracks[1].clips.sort { CMTimeCompare($0.timelineStart, $1.timelineStart) < 0 }
                 movedAudioToA2 = true
@@ -4861,8 +5180,15 @@ public final class TimelineModel {
 
         let filledCount = plan.filledCagesCount
         let remainingEmpty = max(0, plan.unlockedCages.count - filledCount)
+        let modeLabel: String
+        switch orderMode {
+        case .chronological: modeLabel = "Cronologia"
+        case .random: modeLabel = "Random"
+        case .chronologicalRandom: modeLabel = "Random Cronologico"
+        }
+        let scopeLabel = (fillScope == .emptyCagesOnly) ? "solo vuote" : "rigenera non spuntate"
         DebugLogger.shared.log(
-            "Auto-Fill (\(orderMode == .chronological ? "Cronologia" : "Random")): \(filledCount)/\(plan.unlockedCages.count) gabbie riempite (\(plan.primaryUniqueCount) uniche, \(plan.subsegmentCount) sottospezzoni, \(plan.lockedCagesCount) bloccate\(movedAudioToA2 ? ", audio spostato su A2" : "")). Modalità Gabbie ATTIVA.",
+            "Auto-Fill (\(modeLabel), \(scopeLabel)): \(filledCount)/\(plan.unlockedCages.count) gabbie riempite (\(plan.primaryUniqueCount) uniche, \(plan.subsegmentCount) sottospezzoni, \(plan.lockedCagesCount) preservate\(movedAudioToA2 ? ", tracce audio scalate di 1 gradino" : "")). Modalità Gabbie ATTIVA.",
             level: .info
         )
         onModelChanged?()
@@ -6588,5 +6914,51 @@ public final class TimelineModel {
         selectedClipIds = resolveSelectionCompanionClipIds(for: expandedIds)
         onModelChanged?()
         return true
+    }
+
+    /// Restituisce uno snapshot coerente con ciò che è attualmente visibile in Vision
+    /// (vista Album: clip da 1 frame per ciascun marcatore visibile; Selezione filtrata: solo clip filtrate compattate; altrimenti la timeline così com'è).
+    public func materializedForExport() -> TimelineModel {
+        if isAlbumMode {
+            let exportTL = TimelineModel(name: "\(name) (Album)", isSelection: false)
+            exportTL.format = format
+            let seqFps = max(1.0, Double(format.fps > 0 ? format.fps : 25.0))
+            let timescale = CMTimeScale(60000)
+            let frameDur = CMTime(value: Int64((Double(timescale) / seqFps).rounded()), timescale: timescale)
+
+            var clips: [TimelineClip] = []
+            for (idx, block) in albumFrameBlocks().enumerated() {
+                let itemDurSec = max(0.04, CMTimeGetSeconds(block.clip.mediaItem.duration))
+                let maxInSec = max(0.0, itemDurSec - (1.0 / seqFps))
+                let sInSec = min(maxInSec, max(0.0, block.markerSourceSeconds))
+                let sIn = CMTime(seconds: sInSec, preferredTimescale: timescale)
+                let sOut = CMTimeAdd(sIn, frameDur)
+                let tlStart = CMTimeMultiply(frameDur, multiplier: Int32(idx))
+
+                let singleFrameClip = TimelineClip(
+                    mediaItem: block.clip.mediaItem,
+                    sourceIn: sIn,
+                    sourceOut: sOut,
+                    timelineStart: tlStart,
+                    trackIndex: 0,
+                    mediaType: .video,
+                    orientation: block.clip.orientation,
+                    speed: 1.0,
+                    priority: block.clip.priority,
+                    isLocked: block.clip.isLocked,
+                    isApproved: block.clip.isApproved
+                )
+                clips.append(singleFrameClip)
+            }
+            exportTL.videoTracks = [TimelineTrack(id: 0, name: "V1", mediaType: .video, clips: clips)]
+            exportTL.audioTracks = []
+            return exportTL
+        }
+
+        if isSmartFilterActive {
+            return compactedFilteredModel()
+        }
+
+        return self
     }
 }

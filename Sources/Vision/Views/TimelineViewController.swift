@@ -23,9 +23,16 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
     public var onSlipDualPreviewEnd: (() -> Void)?
     public var onUserPlayheadScrubbed: (() -> Void)?
     public var onShowWarningToast: ((String) -> Void)?
+    public var onAlbumBlockSelected: ((TimelineModel.AlbumFrameBlock?) -> Void)?
     public var onImportDroppedURLsToTimeline: ((_ urls: [URL], _ atTime: CMTime, _ targetTrackIndex: Int, _ isTargetVideo: Bool) -> Void)?
     public var onClipDoubleClicked: ((TimelineClip) -> Void)?
     public var onRelinkMediaItemRequested: ((MediaItem) -> Void)?
+
+    public var selectedAlbumBlockId: String? = nil
+    private let albumBlockWidth: CGFloat = 120.0
+    private let albumBlockHeight: CGFloat = 86.0
+    private let albumBlockSpacing: CGFloat = 8.0
+    private let albumLeftPadding: CGFloat = 14.0
 
     public let headerWidth: CGFloat = 104
     public let rulerHeight: CGFloat = 26
@@ -177,6 +184,12 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
             self,
             selector: #selector(onWaveformReady(_:)),
             name: .waveformReadyNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(onAlbumThumbnailReady(_:)),
+            name: ThumbnailCache.thumbnailReadyNotification,
             object: nil
         )
         NotificationCenter.default.addObserver(
@@ -509,6 +522,9 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
     }
 
     public func calculatedTotalHeight(forViewportHeight viewportH: CGFloat) -> CGFloat {
+        if model.isAlbumMode {
+            return max(viewportH, rulerHeight + albumBlockHeight + 36.0)
+        }
         let desiredOffset = clampedSeparatorOffsetY(forViewportHeight: viewportH)
         let topOverflow = max(0.0, totalVideoTracksHeight - desiredOffset)
         let sepY = rulerHeight + desiredOffset + topOverflow
@@ -523,6 +539,11 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
     }
 
     public var calculatedTotalWidth: CGFloat {
+        if model.isAlbumMode {
+            let count = model.albumFrameBlocks().count
+            let stripW = albumLeftPadding * 2.0 + CGFloat(count) * albumBlockWidth + CGFloat(max(0, count - 1)) * albumBlockSpacing
+            return max(max(360.0, enclosingScrollView?.contentView.bounds.width ?? 640.0), headerWidth + stripW)
+        }
         return headerWidth + CGFloat(totalContentSeconds * pixelsPerSecond)
     }
 
@@ -544,6 +565,10 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
         guard let rootLayer = self.layer else { return }
         if playheadContainerLayer.superlayer !== rootLayer {
             rootLayer.addSublayer(playheadContainerLayer)
+        }
+        if model.isAlbumMode {
+            playheadContainerLayer.isHidden = true
+            return
         }
         let sec = CMTimeGetSeconds(playbackController.currentTime)
         let safeSec = (sec.isFinite && sec >= 0) ? sec : 0
@@ -579,6 +604,10 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
     }
 
     private func drawCanvasContent(dirtyRect: NSRect, ctx: CGContext) {
+        if model.isAlbumMode {
+            drawAlbumModeContent(dirtyRect: dirtyRect, ctx: ctx)
+            return
+        }
 
         let bounds = self.bounds
         let sepY = separatorY
@@ -826,6 +855,297 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
         ]
         (infoStr as NSString).draw(at: CGPoint(x: hudRect.minX + 10, y: hudRect.minY + 4), withAttributes: infoAttrs)
         ctx.restoreGState()
+    }
+
+    @objc private func onAlbumThumbnailReady(_ note: Notification) {
+        if model.isAlbumMode {
+            needsDisplay = true
+        }
+    }
+
+    // MARK: - Modalità Album (Solo frame marcatori M a dimensione fissa)
+
+    private func albumStripOriginY(forBoundsHeight h: CGFloat) -> CGFloat {
+        let usableH = max(albumBlockHeight + 24.0, h - rulerHeight)
+        return stickyRulerTopY + rulerHeight + (usableH - albumBlockHeight) * 0.5
+    }
+
+    private func albumBlockRect(atIndex idx: Int, stripY: CGFloat) -> CGRect {
+        let x = headerWidth + albumLeftPadding + CGFloat(idx) * (albumBlockWidth + albumBlockSpacing)
+        return CGRect(x: x, y: stripY, width: albumBlockWidth, height: albumBlockHeight)
+    }
+
+    public func resolvedSelectedAlbumBlock(from inputBlocks: [TimelineModel.AlbumFrameBlock]? = nil) -> TimelineModel.AlbumFrameBlock? {
+        let blocks = inputBlocks ?? model.albumFrameBlocks()
+        guard !blocks.isEmpty else {
+            selectedAlbumBlockId = nil
+            return nil
+        }
+        if let selId = selectedAlbumBlockId, let match = blocks.first(where: { $0.id == selId }) {
+            return match
+        }
+        if let matchByClip = blocks.first(where: { model.selectedClipIds.contains($0.clip.id) }) {
+            selectedAlbumBlockId = matchByClip.id
+            return matchByClip
+        }
+        selectedAlbumBlockId = blocks.first?.id
+        return blocks.first
+    }
+
+    @discardableResult
+    public func stepAlbumBlock(direction: Int) -> TimelineModel.AlbumFrameBlock? {
+        let blocks = model.albumFrameBlocks()
+        guard !blocks.isEmpty else {
+            selectedAlbumBlockId = nil
+            onAlbumBlockSelected?(nil)
+            needsDisplay = true
+            return nil
+        }
+        let currentIdx = resolvedSelectedAlbumBlock(from: blocks)?.index ?? 0
+        let nextIdx = max(0, min(blocks.count - 1, currentIdx + direction))
+        let target = blocks[nextIdx]
+        selectedAlbumBlockId = target.id
+        model.selectedClipIds = [target.clip.id]
+        scrollAlbumBlockIntoView(atIndex: nextIdx)
+        onAlbumBlockSelected?(target)
+        needsDisplay = true
+        return target
+    }
+
+    public func scrollAlbumBlockIntoView(atIndex idx: Int) {
+        guard let clipView = enclosingScrollView?.contentView else { return }
+        let stripY = albumStripOriginY(forBoundsHeight: bounds.height)
+        let rect = albumBlockRect(atIndex: idx, stripY: stripY)
+        let vis = clipView.bounds
+        let minVisibleX = vis.minX + headerWidth + 8
+        let maxVisibleX = vis.maxX - 8
+        var targetX = vis.origin.x
+        if rect.minX < minVisibleX {
+            targetX = max(0, rect.minX - headerWidth - 12)
+        } else if rect.maxX > maxVisibleX {
+            let maxOriginX = max(0, frame.width - vis.width)
+            targetX = min(maxOriginX, rect.maxX - vis.width + 12)
+        }
+        if abs(targetX - vis.origin.x) > 0.5 {
+            clipView.scroll(to: NSPoint(x: targetX, y: vis.origin.y))
+            enclosingScrollView?.reflectScrolledClipView(clipView)
+        }
+    }
+
+    public func deleteSelectedAlbumMarker() -> Bool {
+        let blocks = model.albumFrameBlocks()
+        guard let current = resolvedSelectedAlbumBlock(from: blocks) else { return false }
+        let removedIdx = current.index
+        let deleted = model.removeClipMarker(
+            clipId: current.clip.id,
+            isBeatMarker: false,
+            nearSourceSec: current.markerSourceSeconds
+        )
+        guard deleted else { return false }
+        let remaining = model.albumFrameBlocks()
+        if remaining.isEmpty {
+            selectedAlbumBlockId = nil
+            onAlbumBlockSelected?(nil)
+        } else {
+            let nextIdx = min(removedIdx, remaining.count - 1)
+            let nextBlock = remaining[nextIdx]
+            selectedAlbumBlockId = nextBlock.id
+            model.selectedClipIds = [nextBlock.clip.id]
+            onAlbumBlockSelected?(nextBlock)
+        }
+        updateWidth()
+        needsDisplay = true
+        return true
+    }
+
+    private func albumBlockHitTest(at localPoint: NSPoint) -> TimelineModel.AlbumFrameBlock? {
+        let stickyHeaderRight = max(0, visibleRect.minX) + headerWidth
+        guard localPoint.x >= stickyHeaderRight else { return nil }
+        let stripY = albumStripOriginY(forBoundsHeight: bounds.height)
+        let blocks = model.albumFrameBlocks()
+        for block in blocks {
+            if albumBlockRect(atIndex: block.index, stripY: stripY).contains(localPoint) {
+                return block
+            }
+        }
+        return nil
+    }
+
+    private func drawAlbumModeContent(dirtyRect: NSRect, ctx: CGContext) {
+        let bounds = self.bounds
+        ctx.setFillColor(NSColor(calibratedWhite: 0.075, alpha: 1.0).cgColor)
+        ctx.fill(dirtyRect)
+
+        let blocks = model.albumFrameBlocks()
+        let activeBlock = resolvedSelectedAlbumBlock(from: blocks)
+        let topY = stickyRulerTopY
+        let tracksTopY = topY + rulerHeight
+        let stripY = albumStripOriginY(forBoundsHeight: bounds.height)
+        let stickyHeaderX = max(0, visibleRect.minX)
+        let visMinX = visibleRect.minX - 40
+        let visMaxX = visibleRect.maxX + 40
+
+        // Album Gallery Cards inside Track Area
+        ctx.saveGState()
+        ctx.clip(to: CGRect(x: stickyHeaderX + headerWidth, y: tracksTopY, width: max(0, bounds.width - headerWidth), height: max(0, bounds.height - tracksTopY)))
+
+        if blocks.isEmpty {
+            let msg = "Nessun marcatore manuale (M) sulle clip video — premi M in timeline su un frame da includere nell'Album"
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 12, weight: .medium),
+                .foregroundColor: NSColor.secondaryLabelColor
+            ]
+            let size = (msg as NSString).size(withAttributes: attrs)
+            let drawX = max(headerWidth + 24, visibleRect.minX + headerWidth + max(0, visibleRect.width - headerWidth - size.width) * 0.5)
+            let drawY = tracksTopY + max(20, (bounds.height - tracksTopY - size.height) * 0.5)
+            (msg as NSString).draw(at: CGPoint(x: drawX, y: drawY), withAttributes: attrs)
+        } else {
+            let nameAttrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 10, weight: .medium),
+                .foregroundColor: NSColor(calibratedWhite: 0.90, alpha: 1.0)
+            ]
+            let indexAttrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .bold),
+                .foregroundColor: NSColor.systemCyan
+            ]
+
+            for block in blocks {
+                let rect = albumBlockRect(atIndex: block.index, stripY: stripY)
+                if rect.maxX < visMinX || rect.minX > visMaxX { continue }
+
+                let isSelected = (activeBlock?.id == block.id) || model.selectedClipIds.contains(block.clip.id) && activeBlock == nil
+                let cardPath = CGPath(roundedRect: rect, cornerWidth: 6, cornerHeight: 6, transform: nil)
+                ctx.setFillColor(NSColor(calibratedWhite: isSelected ? 0.16 : 0.12, alpha: 1.0).cgColor)
+                ctx.addPath(cardPath)
+                ctx.fillPath()
+
+                // Thumbnail del frame exact del marcatore M
+                let thumbRect = CGRect(x: rect.minX + 3, y: rect.minY + 3, width: rect.width - 6, height: rect.height - 27)
+                ctx.saveGState()
+                ctx.addPath(CGPath(roundedRect: thumbRect, cornerWidth: 4, cornerHeight: 4, transform: nil))
+                ctx.clip()
+                ctx.setFillColor(NSColor(calibratedWhite: 0.05, alpha: 1.0).cgColor)
+                ctx.fill(thumbRect)
+
+                let durSec = CMTimeGetSeconds(block.clip.mediaItem.duration)
+                let frameImg = ThumbnailCache.shared.thumbnail(
+                    for: block.clip.mediaItem.effectiveURL,
+                    atSeconds: block.markerSourceSeconds,
+                    durationSeconds: durSec.isFinite && durSec > 0 ? durSec : nil,
+                    fallbackImage: nil
+                ) ?? block.clip.mediaItem.thumbnail
+
+                if let img = frameImg, img.size.width > 0, img.size.height > 0 {
+                    let imgRatio = img.size.width / img.size.height
+                    let boxRatio = thumbRect.width / max(1, thumbRect.height)
+                    var drawRect = thumbRect
+                    if imgRatio > boxRatio {
+                        let scaledW = thumbRect.height * imgRatio
+                        drawRect.origin.x -= (scaledW - thumbRect.width) * 0.5
+                        drawRect.size.width = scaledW
+                    } else {
+                        let scaledH = thumbRect.width / max(0.01, imgRatio)
+                        drawRect.origin.y -= (scaledH - thumbRect.height) * 0.5
+                        drawRect.size.height = scaledH
+                    }
+                    img.draw(in: drawRect, from: .zero, operation: .sourceOver, fraction: 1.0, respectFlipped: true, hints: nil)
+                }
+                ctx.restoreGState()
+
+                // Badges Clip in alto a destra (Priorità, OK, Lock, Slow-Mo)
+                var badgeRightX = rect.maxX - 6
+                let badgeY = rect.minY + 6
+                if let prio = block.clip.priority, (1...4).contains(prio) {
+                    let bw: CGFloat = 15
+                    let bRect = CGRect(x: badgeRightX - bw, y: badgeY, width: bw, height: 13)
+                    let pColor: NSColor = prio == 1 ? .systemRed : (prio == 2 ? .systemOrange : (prio == 3 ? .systemYellow : .systemTeal))
+                    ctx.setFillColor(pColor.withAlphaComponent(0.92).cgColor)
+                    ctx.addPath(CGPath(roundedRect: bRect, cornerWidth: 3, cornerHeight: 3, transform: nil))
+                    ctx.fillPath()
+                    let pAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 8.5, weight: .bold), .foregroundColor: NSColor.black]
+                    ("P\(prio)" as NSString).draw(at: CGPoint(x: bRect.minX + 2, y: bRect.minY + 1), withAttributes: pAttrs)
+                    badgeRightX -= (bw + 3)
+                }
+                if block.clip.isApproved {
+                    let bRect = CGRect(x: badgeRightX - 13, y: badgeY, width: 13, height: 13)
+                    ctx.setFillColor(NSColor.systemGreen.withAlphaComponent(0.92).cgColor)
+                    ctx.addPath(CGPath(roundedRect: bRect, cornerWidth: 3, cornerHeight: 3, transform: nil))
+                    ctx.fillPath()
+                    Self.cachedCheckBadgeImage.draw(in: bRect.insetBy(dx: 2, dy: 2), from: .zero, operation: .sourceOver, fraction: 1.0, respectFlipped: true, hints: nil)
+                    badgeRightX -= 16
+                }
+                if block.clip.isLocked {
+                    let bRect = CGRect(x: badgeRightX - 13, y: badgeY, width: 13, height: 13)
+                    ctx.setFillColor(NSColor.systemOrange.withAlphaComponent(0.92).cgColor)
+                    ctx.addPath(CGPath(roundedRect: bRect, cornerWidth: 3, cornerHeight: 3, transform: nil))
+                    ctx.fillPath()
+                    Self.cachedLockBadgeImage.draw(in: bRect.insetBy(dx: 2, dy: 2), from: .zero, operation: .sourceOver, fraction: 1.0, respectFlipped: true, hints: nil)
+                }
+
+                // Footer indice # e nome clip
+                let idxText = "#\(block.index + 1)"
+                let idxSize = (idxText as NSString).size(withAttributes: indexAttrs)
+                let footerY = rect.maxY - 19
+                (idxText as NSString).draw(at: CGPoint(x: rect.minX + 6, y: footerY), withAttributes: indexAttrs)
+
+                let nameX = rect.minX + 6 + idxSize.width + 5
+                let maxNameW = max(12, rect.maxX - 6 - nameX)
+                let nameStyle = NSMutableParagraphStyle()
+                nameStyle.lineBreakMode = .byTruncatingMiddle
+                var truncatedAttrs = nameAttrs
+                truncatedAttrs[.paragraphStyle] = nameStyle
+                (block.clip.mediaItem.name as NSString).draw(
+                    in: CGRect(x: nameX, y: footerY, width: maxNameW, height: 14),
+                    withAttributes: truncatedAttrs
+                )
+
+                // Bordo card
+                ctx.setStrokeColor(isSelected ? NSColor.systemCyan.cgColor : NSColor(calibratedWhite: 0.28, alpha: 1.0).cgColor)
+                ctx.setLineWidth(isSelected ? 2.0 : 1.0)
+                ctx.addPath(cardPath)
+                ctx.strokePath()
+            }
+        }
+        ctx.restoreGState()
+
+        // Top Album Strip Header (sostituisce righello temporale)
+        let rulerRect = CGRect(x: max(stickyHeaderX + headerWidth, dirtyRect.minX), y: topY, width: max(0, bounds.width - headerWidth), height: rulerHeight)
+        ctx.setFillColor(NSColor(calibratedWhite: 0.095, alpha: 1.0).cgColor)
+        ctx.fill(rulerRect)
+        ctx.setStrokeColor(NSColor(calibratedWhite: 0.18, alpha: 1.0).cgColor)
+        ctx.setLineWidth(1.0)
+        ctx.strokeLineSegments(between: [
+            CGPoint(x: stickyHeaderX + headerWidth, y: tracksTopY - 0.5),
+            CGPoint(x: bounds.width, y: tracksTopY - 0.5)
+        ])
+        let headerTag = "📷 MODALITÀ ALBUM  •  \(blocks.count) scatti (solo frame marcatori M • no play • max risoluzione)"
+        (headerTag as NSString).draw(
+            at: CGPoint(x: stickyHeaderX + headerWidth + 10, y: topY + 6),
+            withAttributes: Self.rulerBpmTagAttrs
+        )
+
+        // Sticky Left Header ("ALBUM FOTO")
+        let leftRect = CGRect(x: stickyHeaderX, y: tracksTopY, width: headerWidth, height: max(0, bounds.height - tracksTopY))
+        ctx.setFillColor(NSColor(calibratedWhite: 0.10, alpha: 1.0).cgColor)
+        ctx.fill(leftRect)
+        ctx.setStrokeColor(NSColor(calibratedWhite: 0.18, alpha: 1.0).cgColor)
+        ctx.strokeLineSegments(between: [
+            CGPoint(x: stickyHeaderX + headerWidth - 0.5, y: tracksTopY),
+            CGPoint(x: stickyHeaderX + headerWidth - 0.5, y: bounds.height)
+        ])
+        let lblAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 11, weight: .bold),
+            .foregroundColor: NSColor.systemCyan
+        ]
+        let subAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 9.5, weight: .regular),
+            .foregroundColor: NSColor.secondaryLabelColor
+        ]
+        let cy = tracksTopY + max(20, (bounds.height - tracksTopY) * 0.5)
+        ("ALBUM" as NSString).draw(at: CGPoint(x: stickyHeaderX + 12, y: cy - 12), withAttributes: lblAttrs)
+        ("Solo Frame M" as NSString).draw(at: CGPoint(x: stickyHeaderX + 12, y: cy + 4), withAttributes: subAttrs)
+
+        updatePlayheadLayer()
     }
 
     private func drawEmptyTimelineGaps(bounds: CGRect, drawMinX: CGFloat, drawMaxX: CGFloat, ctx: CGContext) {
@@ -1805,6 +2125,16 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
     }
 
     public override func mouseMoved(with event: NSEvent) {
+        if model.isAlbumMode {
+            if hoveredClipEdge != nil || hoveredClipId != nil || hoveredMarker != nil {
+                hoveredClipId = nil
+                hoveredClipEdge = nil
+                hoveredMarker = nil
+                needsDisplay = true
+            }
+            NSCursor.arrow.set()
+            return
+        }
         let localPoint = convert(event.locationInWindow, from: nil)
         let sepY = separatorY
         let edgeMargin: CGFloat = 8.0
@@ -1892,6 +2222,10 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
     }
 
     public override func cursorUpdate(with event: NSEvent) {
+        if model.isAlbumMode {
+            NSCursor.arrow.set()
+            return
+        }
         let localPoint = convert(event.locationInWindow, from: nil)
         let sepY = separatorY
         if isDraggingCenterDivider || resizingTrack != nil {
@@ -1919,23 +2253,23 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
         var states: [DraggedClipInitialState] = []
         var addedIds: Set<UUID> = []
 
-        func appendClipIfUnlocked(_ clip: TimelineClip, isVideo: Bool) {
+        func appendClipIfUnlocked(_ clip: TimelineClip, isVideo: Bool, realTrackIndex: Int) {
             guard !clip.isEffectivelyLocked, addedIds.insert(clip.id).inserted else { return }
             states.append(DraggedClipInitialState(
                 id: clip.id,
                 isVideo: isVideo,
                 initialStartTime: clip.timelineStart,
-                initialTrackIndex: clip.trackIndex
+                initialTrackIndex: realTrackIndex
             ))
         }
 
         for vTrack in model.videoTracks where !vTrack.isLocked {
             for clip in vTrack.clips where model.selectedClipIds.contains(clip.id) {
-                appendClipIfUnlocked(clip, isVideo: true)
+                appendClipIfUnlocked(clip, isVideo: true, realTrackIndex: vTrack.id)
                 if model.isLinkActive, let lId = clip.linkGroupId {
                     for aTrack in model.audioTracks where !aTrack.isLocked {
                         if let aClip = aTrack.clips.first(where: { $0.linkGroupId == lId }) {
-                            appendClipIfUnlocked(aClip, isVideo: false)
+                            appendClipIfUnlocked(aClip, isVideo: false, realTrackIndex: aTrack.id)
                         }
                     }
                 }
@@ -1944,11 +2278,11 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
 
         for aTrack in model.audioTracks where !aTrack.isLocked {
             for clip in aTrack.clips where model.selectedClipIds.contains(clip.id) {
-                appendClipIfUnlocked(clip, isVideo: false)
+                appendClipIfUnlocked(clip, isVideo: false, realTrackIndex: aTrack.id)
                 if model.isLinkActive, let lId = clip.linkGroupId {
                     for vTrack in model.videoTracks where !vTrack.isLocked {
                         if let vClip = vTrack.clips.first(where: { $0.linkGroupId == lId }) {
-                            appendClipIfUnlocked(vClip, isVideo: true)
+                            appendClipIfUnlocked(vClip, isVideo: true, realTrackIndex: vTrack.id)
                         }
                     }
                 }
@@ -1973,7 +2307,19 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
         window?.makeFirstResponder(self)
         onSectionActivated?()
         let localPoint = convert(event.locationInWindow, from: nil)
+
+        if model.isAlbumMode {
+            if let hitBlock = albumBlockHitTest(at: localPoint) {
+                selectedAlbumBlockId = hitBlock.id
+                model.selectedClipIds = [hitBlock.clip.id]
+                onAlbumBlockSelected?(hitBlock)
+                needsDisplay = true
+            }
+            return
+        }
+
         let isShift = event.modifierFlags.contains(.shift)
+        let isCommand = event.modifierFlags.contains(.command)
         let sepY = separatorY
 
         let stickyMinX = max(0, visibleRect.minX)
@@ -2107,7 +2453,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
                     let clipW = CGFloat(CMTimeGetSeconds(clip.duration) * pixelsPerSecond)
                     if localPoint.x >= clipX && localPoint.x <= clipX + clipW {
                         if !track.isLocked {
-                            if isShift {
+                            if isShift || isCommand {
                                 if model.selectedClipIds.contains(clip.id) {
                                     model.selectedClipIds.remove(clip.id)
                                 } else {
@@ -2236,7 +2582,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
                     let clipW = CGFloat(CMTimeGetSeconds(clip.duration) * pixelsPerSecond)
                     if localPoint.x >= clipX && localPoint.x <= clipX + clipW {
                         if !track.isLocked {
-                            if isShift {
+                            if isShift || isCommand {
                                 if model.selectedClipIds.contains(clip.id) {
                                     model.selectedClipIds.remove(clip.id)
                                 } else {
@@ -2405,6 +2751,9 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
     }
 
     public override func mouseDragged(with event: NSEvent) {
+        if model.isAlbumMode {
+            return
+        }
         let localPoint = convert(event.locationInWindow, from: nil)
         let sepY = separatorY
 
@@ -2759,40 +3108,66 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
             let clampedDeltaSec = max(-multiDragMinStartSeconds, rawDeltaSec)
             let effectiveNewTime = CMTime(seconds: max(0.0, CMTimeGetSeconds(dragInitialStartTime) + clampedDeltaSec), preferredTimescale: 600)
 
-            // Compute vertical delta across selected same-media clips safely
+            // Compute vertical delta across selected same-media clips smoothly (clamp step by step toward 0 instead of snapping all the way to 0)
             var trackDelta = targetTrackIndex - dragInitialTrackIndex
             if trackDelta != 0 && multiDragInitialStates.count > 1 {
                 let maxTrackCap = draggedClipIsVideo ? maxVAllowed : maxAAllowed
-                for st in multiDragInitialStates where st.isVideo == draggedClipIsVideo {
-                    let candidateTrack = st.initialTrackIndex + trackDelta
-                    if candidateTrack < 0 || candidateTrack > maxTrackCap {
-                        trackDelta = 0
+                let sameMediaStates = multiDragInitialStates.filter { $0.isVideo == draggedClipIsVideo }
+                let stepSign = trackDelta > 0 ? 1 : -1
+                var bestValidDelta = 0
+                for stepCount in 1...abs(trackDelta) {
+                    let testDelta = stepSign * stepCount
+                    var allOk = true
+                    for st in sameMediaStates {
+                        let cand = st.initialTrackIndex + testDelta
+                        if cand < 0 || cand > maxTrackCap {
+                            allOk = false
+                            break
+                        }
+                        if draggedClipIsVideo {
+                            if cand < model.videoTracks.count && model.videoTracks[cand].isLocked {
+                                allOk = false
+                                break
+                            }
+                        } else {
+                            if cand < model.audioTracks.count && model.audioTracks[cand].isLocked {
+                                allOk = false
+                                break
+                            }
+                        }
+                    }
+                    if allOk {
+                        bestValidDelta = testDelta
+                    } else {
                         break
                     }
-                    if draggedClipIsVideo {
-                        if candidateTrack == model.videoTracks.count && candidateTrack <= maxVAllowed {
-                            model.ensureVideoTrack(id: candidateTrack)
-                        }
-                        if candidateTrack < model.videoTracks.count && model.videoTracks[candidateTrack].isLocked {
-                            trackDelta = 0
-                            break
-                        }
-                    } else {
-                        if candidateTrack == model.audioTracks.count && candidateTrack <= maxAAllowed {
-                            model.ensureAudioTrack(id: candidateTrack)
-                        }
-                        if candidateTrack < model.audioTracks.count && model.audioTracks[candidateTrack].isLocked {
-                            trackDelta = 0
-                            break
+                }
+                trackDelta = bestValidDelta
+                targetTrackIndex = dragInitialTrackIndex + trackDelta
+                if trackDelta != 0 {
+                    var addedTrack = false
+                    for st in sameMediaStates {
+                        let cand = st.initialTrackIndex + trackDelta
+                        if draggedClipIsVideo {
+                            if cand >= model.videoTracks.count && cand <= maxVAllowed {
+                                model.ensureVideoTrack(id: cand)
+                                addedTrack = true
+                            }
+                        } else {
+                            if cand >= model.audioTracks.count && cand <= maxAAllowed {
+                                model.ensureAudioTrack(id: cand)
+                                addedTrack = true
+                            }
                         }
                     }
-                }
-                if trackDelta == 0 {
-                    targetTrackIndex = dragInitialTrackIndex
+                    if addedTrack {
+                        onCanvasWidthChanged?()
+                    }
                 }
             }
 
             if multiDragInitialStates.count > 1 {
+                let draggedSetIds = Set(multiDragInitialStates.map(\.id))
                 var planned: [(id: UUID, toTrack: Int, isVideo: Bool, newStartTime: CMTime)] = []
                 var hasLockedCollision = false
                 for st in multiDragInitialStates {
@@ -2800,7 +3175,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
                     let destTime = CMTime(seconds: max(0.0, CMTimeGetSeconds(st.initialStartTime) + clampedDeltaSec), preferredTimescale: 600)
                     let tracks = st.isVideo ? model.videoTracks : model.audioTracks
                     let dur = tracks.compactMap { $0.clips.first(where: { $0.id == st.id })?.duration }.first ?? CMTime(seconds: 0.1, preferredTimescale: 600)
-                    if model.hasLockedClipOverlap(start: destTime, end: CMTimeAdd(destTime, dur), trackIndex: destTrack, isVideo: st.isVideo, excludingClipIds: [st.id]) {
+                    if model.hasLockedClipOverlap(start: destTime, end: CMTimeAdd(destTime, dur), trackIndex: destTrack, isVideo: st.isVideo, excludingClipIds: draggedSetIds) {
                         hasLockedCollision = true
                         break
                     }
@@ -3087,6 +3462,59 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
         let localPoint = convert(event.locationInWindow, from: nil)
         guard localPoint.y > rulerHeight else { return }
 
+        if model.isAlbumMode {
+            guard let block = albumBlockHitTest(at: localPoint) else { return }
+            selectedAlbumBlockId = block.id
+            model.selectedClipIds = [block.clip.id]
+            onAlbumBlockSelected?(block)
+            needsDisplay = true
+
+            var albumMenuItems: [VisionMenuItem] = [
+                .header("#\(block.index + 1) • \(block.clip.mediaItem.name)"),
+                .action(title: "Rimuovi questo marcatore dall'Album (⌫)", icon: .trash, iconColor: .systemRed) { [weak self] in
+                    guard let self = self else { return }
+                    if self.deleteSelectedAlbumMarker() {
+                        self.notifyModified("Rimuovi Marcatore Album")
+                    }
+                },
+                .separator,
+                .action(title: "Approva OK (\\)", icon: .check, iconColor: .systemGreen, isSelected: block.clip.isApproved) { [weak self] in
+                    guard let self = self else { return }
+                    self.model.toggleClipApproved(clipId: block.clip.id)
+                    self.needsDisplay = true
+                    self.notifyModified("Approva Clip OK")
+                },
+                .action(title: "Blocca clip (L)", icon: .lock, iconColor: .systemOrange, isSelected: block.clip.isLocked) { [weak self] in
+                    guard let self = self else { return }
+                    self.model.toggleClipLock(clipId: block.clip.id)
+                    self.needsDisplay = true
+                    self.notifyModified("Blocca / Sblocca Clip")
+                },
+                .separator
+            ]
+            for prio in 1...4 {
+                albumMenuItems.append(.action(
+                    title: "Priorità P\(prio)",
+                    icon: .flag,
+                    iconColor: prio == 1 ? .systemRed : (prio == 2 ? .systemOrange : (prio == 3 ? .systemYellow : .systemTeal)),
+                    isSelected: block.clip.priority == prio
+                ) { [weak self] in
+                    guard let self = self else { return }
+                    self.model.setClipPriority(clipId: block.clip.id, priority: prio)
+                    self.needsDisplay = true
+                    self.notifyModified("Imposta Priorità P\(prio)")
+                })
+            }
+            albumMenuItems.append(.action(title: "Nessuna priorità (0)", icon: .flag, iconColor: .secondaryLabelColor, isSelected: block.clip.priority == nil) { [weak self] in
+                guard let self = self else { return }
+                self.model.setClipPriority(clipId: block.clip.id, priority: nil)
+                self.needsDisplay = true
+                self.notifyModified("Rimuovi Priorità")
+            })
+            VisionMenu(items: albumMenuItems).show(for: event, in: self)
+            return
+        }
+
         var clickedClip: (clip: TimelineClip, displayStart: CMTime, isVideo: Bool)? = nil
         let sepY = separatorY
         let stickyHeaderRight = max(0, visibleRect.minX) + headerWidth
@@ -3145,8 +3573,8 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
         }
 
         // Context menu for track header / empty track area (and static cage bars)
-        let hasUnusedVideo = model.videoTracks.contains { $0.id > 0 && $0.clips.isEmpty }
-        let hasUnusedAudio = model.audioTracks.contains { $0.id > 0 && $0.clips.isEmpty }
+        let hasUnusedVideo = model.videoTracks.count > 1 && model.videoTracks.contains { $0.clips.isEmpty }
+        let hasUnusedAudio = model.audioTracks.count > 1 && model.audioTracks.contains { $0.clips.isEmpty }
         var trackItems: [VisionMenuItem] = []
         if let mHit = markerHit {
             let deleteTitle: String
@@ -4015,10 +4443,13 @@ public final class TimelineViewController: NSViewController {
     public var onSectionActivated: (() -> Void)?
     public var onSwitchTimeline: ((TimelineModel) -> Void)?
     public var onExportFCPXML: (() -> Void)?
+    public var onSendToResolve: (() -> Void)?
     public var onSlipDualPreviewUpdate: ((_ url: URL, _ inSeconds: Double, _ outSeconds: Double, _ fps: Double, _ clipName: String) -> Void)?
     public var onSlipDualPreviewEnd: (() -> Void)?
     public var onUserPlayheadScrubbed: (() -> Void)?
     public var onShowWarningToast: ((String) -> Void)?
+    public var onAlbumModeToggled: ((Bool) -> Void)?
+    public var onAlbumBlockSelected: ((TimelineModel.AlbumFrameBlock?) -> Void)?
     public var onImportDroppedURLsToTimeline: ((_ urls: [URL], _ atTime: CMTime, _ targetTrackIndex: Int, _ isTargetVideo: Bool) -> Void)?
     public var onSmartFilterChanged: (() -> Void)?
     public var onEnterCompareTimeline: ((TimelineModel) -> Void)?
@@ -4030,6 +4461,8 @@ public final class TimelineViewController: NSViewController {
     private let scrollView = NSScrollView()
     private let timelineScrollbar = TimelineHorizontalScrollbarView()
     private let timelineIndicatorBtn = TimelinePillButton()
+    private let albumModeButton = IconActionButton(toolTip: "Modalità Album (blocchi fotografici dai marcatori M video a max risoluzione, senza play)")
+    private let shareButton = IconActionButton(toolTip: "Condividi / Esporta XML / Invia a DaVinci Resolve", isToggleMode: false)
     private let timecodeLabel = NSTextField(labelWithString: "00:00:00:00")
 
     // Pro NLE Toolbar Controls
@@ -4120,6 +4553,9 @@ public final class TimelineViewController: NSViewController {
         }
         canvasView.onShowWarningToast = { [weak self] msg in
             self?.showWarningToast(msg)
+        }
+        canvasView.onAlbumBlockSelected = { [weak self] block in
+            self?.onAlbumBlockSelected?(block)
         }
         canvasView.onImportDroppedURLsToTimeline = { [weak self] urls, atTime, trackIdx, isVideo in
             self?.onImportDroppedURLsToTimeline?(urls, atTime, trackIdx, isVideo)
@@ -4273,6 +4709,9 @@ public final class TimelineViewController: NSViewController {
             let formatted = self.playbackController.formattedCurrentTime
             if self.timecodeLabel.stringValue != formatted {
                 self.timecodeLabel.stringValue = formatted
+            }
+            if timeMoved && !self.playbackController.isPlaying {
+                BeatAnalysisDialog.refreshAutoFillPanelIfOpen(for: self.model, playheadSeconds: max(0.0, CMTimeGetSeconds(time)))
             }
         }
 
@@ -4436,6 +4875,25 @@ public final class TimelineViewController: NSViewController {
             self?.onTimelineIndicatorClicked()
         }
         leftStack.addArrangedSubview(timelineIndicatorBtn)
+
+        albumModeButton.translatesAutoresizingMaskIntoConstraints = false
+        albumModeButton.image = Lucide.template(.galleryHorizontalEnd, size: 16)
+        albumModeButton.activeTintColor = .systemCyan
+        albumModeButton.target = self
+        albumModeButton.action = #selector(onAlbumModeToggleClicked)
+        albumModeButton.widthAnchor.constraint(equalToConstant: 24).isActive = true
+        albumModeButton.heightAnchor.constraint(equalToConstant: 24).isActive = true
+        albumModeButton.isToggleActive = model.isAlbumMode
+        leftStack.addArrangedSubview(albumModeButton)
+
+        shareButton.translatesAutoresizingMaskIntoConstraints = false
+        shareButton.image = Lucide.template(.share, size: 16)
+        shareButton.activeTintColor = .systemCyan
+        shareButton.target = self
+        shareButton.action = #selector(onShareButtonClicked)
+        shareButton.widthAnchor.constraint(equalToConstant: 24).isActive = true
+        shareButton.heightAnchor.constraint(equalToConstant: 24).isActive = true
+        leftStack.addArrangedSubview(shareButton)
 
         compareExitButton.toolTip = "Chiudi timeline di confronto temporanea"
         compareExitButton.target = self
@@ -4668,6 +5126,7 @@ public final class TimelineViewController: NSViewController {
         filterButton.isToggleActive = model.isSmartFilterActive
         compareButton.isToggleActive = model.isTemporaryCompare
         compareExitButton.isHidden = !model.isTemporaryCompare
+        albumModeButton.isToggleActive = model.isAlbumMode
         updateEditModeButtons()
         updateLinkButtonTitle()
         updateMagnetButtonTitle()
@@ -4679,6 +5138,10 @@ public final class TimelineViewController: NSViewController {
         syncAdaptiveZoomBounds()
         canvasView.updateWidth()
         canvasView.needsDisplay = true
+        BeatAnalysisDialog.refreshAutoFillPanelIfOpen(
+            for: model,
+            playheadSeconds: max(0.0, CMTimeGetSeconds(playbackController.accurateCurrentTime))
+        )
     }
 
     public func updateFPSWarningButton() {
@@ -4724,8 +5187,61 @@ public final class TimelineViewController: NSViewController {
     public func switchModel(_ newModel: TimelineModel) {
         self.model = newModel
         self.canvasView.model = newModel
+        self.canvasView.selectedAlbumBlockId = nil
         self.lastObservedPlayheadTime = .invalid
         reloadTimelineUI()
+    }
+
+    @objc private func onAlbumModeToggleClicked() {
+        model.isAlbumMode.toggle()
+        albumModeButton.isToggleActive = model.isAlbumMode
+        if model.isAlbumMode {
+            let block = canvasView.resolvedSelectedAlbumBlock()
+            if let b = block {
+                model.selectedClipIds = [b.clip.id]
+            }
+            reloadTimelineUI()
+            if let b = block {
+                canvasView.scrollAlbumBlockIntoView(atIndex: b.index)
+            }
+        } else {
+            reloadTimelineUI()
+        }
+        onAlbumModeToggled?(model.isAlbumMode)
+    }
+
+    @objc private func onShareButtonClicked() {
+        let items: [VisionMenuItem] = [
+            .header(model.isAlbumMode ? "Condividi Vista Album" : (model.isSelection ? "Condividi Selezione" : "Condividi Timeline")),
+            .action(
+                title: "Converti in XML (FCPXML)...",
+                icon: .fileCode2,
+                iconColor: .systemCyan
+            ) { [weak self] in
+                self?.onExportFCPXML?()
+            },
+            .action(
+                title: "Invia a progetto DaVinci Resolve",
+                icon: .clapperboard,
+                iconColor: .systemOrange
+            ) { [weak self] in
+                self?.onSendToResolve?()
+            }
+        ]
+        VisionMenu(items: items).show(below: shareButton, minWidth: 225)
+    }
+
+    public func resolvedSelectedAlbumBlock() -> TimelineModel.AlbumFrameBlock? {
+        canvasView.resolvedSelectedAlbumBlock()
+    }
+
+    @discardableResult
+    public func stepAlbumBlock(direction: Int) -> TimelineModel.AlbumFrameBlock? {
+        canvasView.stepAlbumBlock(direction: direction)
+    }
+
+    public func deleteSelectedAlbumMarker() -> Bool {
+        canvasView.deleteSelectedAlbumMarker()
     }
 
     public func deleteSelectedMarker() -> Bool {

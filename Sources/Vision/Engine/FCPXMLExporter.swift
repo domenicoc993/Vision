@@ -4,10 +4,27 @@ import AVFoundation
 
 /// Esporta qualsiasi `TimelineModel` (Timeline o Selezione) nel formato nativo Final Cut Pro / DaVinci Resolve (`FCPXML 1.14` / `.fcpxmld`).
 public final class FCPXMLExporter {
+    public struct AlignedClipTiming {
+        public let clip: TimelineClip
+        public let startSeconds: Double
+        public let durationSeconds: Double
+        public let startFrame: Int64
+        public let durationFrames: Int64
+    }
+
+    public struct AudioChannelLayoutInfo {
+        public let trackSpan: Int
+        public let totalChannels: Int
+        public let audioSources: Int
+    }
+
     private struct ConnectedEntry {
         let clip: TimelineClip
+        let startSeconds: Double
+        let durationSeconds: Double
         let lane: Int
         let isEnabled: Bool
+        let srcChSpec: String
         let role: String?
     }
 
@@ -15,9 +32,11 @@ public final class FCPXMLExporter {
         let timelineStartSec: Double
         let durationSec: Double
         let localStartSec: Double
+        let assetStartTC: Double
         let clip: TimelineClip? // nil = <gap>
         let linkedAudio: TimelineClip?
         let isVideoEnabled: Bool
+        let linkedAudioSrcCh: String
         var connected: [ConnectedEntry] = []
     }
 
@@ -64,7 +83,158 @@ public final class FCPXMLExporter {
         return bundleURL
     }
 
-    public static func generateXML(for timeline: TimelineModel, eventName: String? = nil) -> String {
+    /// Legge l'eventuale start timecode reale dalla traccia `.timecode` (`tmcd`) del media (necessario a Resolve per .MOV/.MXF di camera).
+    private static func readAssetStartTimecodeSeconds(url: URL, fallbackFps: Double) -> Double {
+        guard FileManager.default.fileExists(atPath: url.path) else { return 0.0 }
+        let asset = AVURLAsset(url: url)
+        let tcTracks = asset.tracks(withMediaType: .timecode)
+        guard let tcTrack = tcTracks.first,
+              let reader = try? AVAssetReader(asset: asset) else {
+            return 0.0
+        }
+        let out = AVAssetReaderTrackOutput(track: tcTrack, outputSettings: nil)
+        out.alwaysCopiesSampleData = false
+        guard reader.canAdd(out) else { return 0.0 }
+        reader.add(out)
+        guard reader.startReading() else { return 0.0 }
+        defer { reader.cancelReading() }
+
+        while let sb = out.copyNextSampleBuffer() {
+            guard let bb = CMSampleBufferGetDataBuffer(sb),
+                  let fDesc = CMSampleBufferGetFormatDescription(sb) else {
+                continue
+            }
+            var totalLen = 0
+            CMBlockBufferGetDataPointer(bb, atOffset: 0, lengthAtOffsetOut: nil, totalLengthOut: &totalLen, dataPointerOut: nil)
+            guard totalLen >= 4 else { continue }
+            var buf = [UInt8](repeating: 0, count: 4)
+            let status = CMBlockBufferCopyDataBytes(bb, atOffset: 0, dataLength: 4, destination: &buf)
+            guard status == kCMBlockBufferNoErr else { continue }
+
+            let frameNum = (UInt32(buf[0]) << 24) | (UInt32(buf[1]) << 16) | (UInt32(buf[2]) << 8) | UInt32(buf[3])
+            // Nei file .MOV 50fps Lumix la traccia tmcd memorizza frameNum a 25 TC-fps (`quanta = 25`) anche se `frameDuration` e' 1/50s
+            let quanta = CMTimeCodeFormatDescriptionGetFrameQuanta(fDesc)
+            if quanta > 0 {
+                return Double(frameNum) / Double(quanta)
+            }
+            let fDur = CMTimeCodeFormatDescriptionGetFrameDuration(fDesc)
+            let frameDurSec = CMTimeGetSeconds(fDur)
+            let resolvedFrameDur = (frameDurSec.isFinite && frameDurSec > 0) ? frameDurSec : (1.0 / max(1.0, fallbackFps))
+            return Double(frameNum) * resolvedFrameDur
+        }
+        return 0.0
+    }
+
+    /// Legge i canali/stream audio reali del file sorgente per dimensionare esattamente le tracce su Resolve (`4ch` MOV = 4 tracce, stereo = 1 traccia).
+    public static func audioChannelInfo(for item: MediaItem) -> AudioChannelLayoutInfo {
+        guard item.hasAudio else {
+            return AudioChannelLayoutInfo(trackSpan: 1, totalChannels: 0, audioSources: 0)
+        }
+        let targetURL = FileManager.default.fileExists(atPath: item.url.path) ? item.url : item.effectiveURL
+        if FileManager.default.fileExists(atPath: targetURL.path) {
+            let asset = AVURLAsset(url: targetURL)
+            let aTracks = asset.tracks(withMediaType: .audio)
+            if !aTracks.isEmpty {
+                var perTrackCh: [Int] = []
+                perTrackCh.reserveCapacity(aTracks.count)
+                for at in aTracks {
+                    var ch = 1
+                    if let fd = at.formatDescriptions.first {
+                        let desc = fd as! CMAudioFormatDescription
+                        if let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(desc)?.pointee {
+                            ch = max(1, Int(asbd.mChannelsPerFrame))
+                        }
+                    }
+                    perTrackCh.append(ch)
+                }
+                let totalCh = max(aTracks.count, perTrackCh.reduce(0, +))
+                let span: Int
+                if aTracks.count > 1 {
+                    span = aTracks.count
+                } else {
+                    span = totalCh > 2 ? totalCh : 1
+                }
+                return AudioChannelLayoutInfo(trackSpan: span, totalChannels: totalCh, audioSources: aTracks.count)
+            }
+        }
+        let fallbackTracks = max(1, item.audioTrackCount)
+        let fallbackCh = fallbackTracks > 1 ? fallbackTracks : 2
+        return AudioChannelLayoutInfo(trackSpan: fallbackTracks, totalChannels: fallbackCh, audioSources: fallbackTracks)
+    }
+
+    /// Calcola l'indice di partenza (1-based) su DaVinci Resolve per ogni traccia audio di Vision moltiplicando per il max numero di canali/stream usati.
+    public static func audioTrackStartOffsets(for tracks: [TimelineTrack]) -> (offsets: [Int: Int], spans: [Int: Int], totalResolveTracks: Int) {
+        let sorted = tracks.sorted { $0.id < $1.id }
+        var offsets: [Int: Int] = [:]
+        var spans: [Int: Int] = [:]
+        var nextResolveTrack = 1
+        for track in sorted {
+            let span: Int
+            if track.clips.isEmpty {
+                span = 1
+            } else {
+                span = max(1, track.clips.map { audioChannelInfo(for: $0.mediaItem).trackSpan }.max() ?? 1)
+            }
+            offsets[track.id] = nextResolveTrack
+            spans[track.id] = span
+            nextResolveTrack += span
+        }
+        return (offsets, spans, max(1, nextResolveTrack - 1))
+    }
+
+    public static func srcChSpecification(for totalChannels: Int) -> String {
+        let count = max(1, totalChannels)
+        return (1...count).map(String.init).joined(separator: ", ")
+    }
+
+    /// Quantizza le clip di una traccia alla griglia `seqFps` eliminando gap/overlap spuri da 1 frame sui tagli continui.
+    public static func alignTrackClipsToFrameGrid(_ clips: [TimelineClip], seqFps: Double) -> [AlignedClipTiming] {
+        let sorted = clips.sorted { CMTimeCompare($0.timelineStart, $1.timelineStart) < 0 }
+        guard !sorted.isEmpty else { return [] }
+
+        let spec = rationalFrameSpec(for: seqFps)
+        let exactFrameSec = Double(spec.frameNum) / Double(spec.frameDen)
+        let toleranceSec = exactFrameSec * 1.5
+
+        var result: [AlignedClipTiming] = []
+        result.reserveCapacity(sorted.count)
+        var minAllowedStartFrame: Int64 = 0
+
+        for i in 0..<sorted.count {
+            let clip = sorted[i]
+            let rawStartSec = max(0.0, CMTimeGetSeconds(clip.timelineStart))
+            let rawDurSec = max(exactFrameSec, CMTimeGetSeconds(clip.duration))
+            let startFrame = max(minAllowedStartFrame, Int64((rawStartSec / exactFrameSec).rounded()))
+
+            let durFrames: Int64
+            if i + 1 < sorted.count {
+                let nextRawStartSec = max(0.0, CMTimeGetSeconds(sorted[i + 1].timelineStart))
+                let rawEndSec = rawStartSec + rawDurSec
+                let nextStartFrame = max(startFrame + 1, Int64((nextRawStartSec / exactFrameSec).rounded()))
+                if abs(nextRawStartSec - rawEndSec) <= toleranceSec {
+                    // Taglio continuo (es. gabbie ritmiche): aggancia il fine-clip esattamente all'inizio della clip successiva
+                    durFrames = max(1, nextStartFrame - startFrame)
+                } else {
+                    durFrames = max(1, Int64((rawDurSec / exactFrameSec).rounded()))
+                }
+            } else {
+                durFrames = max(1, Int64((rawDurSec / exactFrameSec).rounded()))
+            }
+
+            minAllowedStartFrame = startFrame + durFrames
+            result.append(AlignedClipTiming(
+                clip: clip,
+                startSeconds: Double(startFrame) * exactFrameSec,
+                durationSeconds: Double(durFrames) * exactFrameSec,
+                startFrame: startFrame,
+                durationFrames: durFrames
+            ))
+        }
+        return result
+    }
+
+    public static func generateXML(for rawTimeline: TimelineModel, eventName: String? = nil) -> String {
+        let timeline = rawTimeline.materializedForExport()
         let seqFps = Double(timeline.format.fps > 0 ? timeline.format.fps : 25.0)
         let seqRat = rationalFrameSpec(for: seqFps)
         let seqWidth = max(1, Int(timeline.format.size.width.rounded()))
@@ -103,34 +273,47 @@ public final class FCPXMLExporter {
             return newId
         }
 
-        // 2. Raccolta asset unici referenziati in timeline
-        var assetIdByMediaUUID: [UUID: String] = [:]
+        var audioInfoCache: [UUID: AudioChannelLayoutInfo] = [:]
+        func cachedAudioInfo(for item: MediaItem) -> AudioChannelLayoutInfo {
+            if let cached = audioInfoCache[item.id] {
+                return cached
+            }
+            let computed = audioChannelInfo(for: item)
+            audioInfoCache[item.id] = computed
+            return computed
+        }
+
+        // 2. Raccolta asset unici referenziati in timeline + timecode reale di partenza
+        var assetInfoByMediaUUID: [UUID: (assetId: String, fmtId: String, startTC: Double, itemFps: Double, itemDur: Double, totalCh: Int)] = [:]
         var assetBlocks: [String] = []
 
-        func registerAsset(for item: MediaItem) -> (assetId: String, fmtId: String) {
+        func registerAsset(for item: MediaItem) -> (assetId: String, fmtId: String, startTC: Double, itemFps: Double, itemDur: Double, totalCh: Int) {
+            let itemFps = item.frameRate > 1 ? Double(item.frameRate) : seqFps
             let fmtId = formatId(for: item)
-            if let existing = assetIdByMediaUUID[item.id] {
-                return (existing, fmtId)
+            if let existing = assetInfoByMediaUUID[item.id] {
+                return existing
             }
             let aId = allocateResourceId()
-            assetIdByMediaUUID[item.id] = aId
-
-            let itemFps = item.frameRate > 1 ? Double(item.frameRate) : seqFps
             let itemDur = max(0.04, CMTimeGetSeconds(item.duration))
+            let startTC = item.hasVideo ? readAssetStartTimecodeSeconds(url: item.url, fallbackFps: itemFps) : 0.0
+            let startTCStr = formatRationalSeconds(startTC, fps: itemFps)
             let durStr = formatRationalSeconds(itemDur, fps: itemFps)
-            let audioChannels = item.hasAudio ? max(1, item.audioTrackCount) : 0
-            let audioSources = item.hasAudio ? 1 : 0
+            let chInfo = cachedAudioInfo(for: item)
+            let audioChannels = chInfo.totalChannels
+            let audioSources = chInfo.audioSources
+            let formatAttr = item.hasVideo ? " format=\"\(fmtId)\"" : ""
 
             let block = """
-                    <asset id="\(aId)" name="\(xmlEscape(item.name))" start="0/1s" duration="\(durStr)" format="\(fmtId)" hasVideo="\(item.hasVideo ? 1 : 0)" hasAudio="\(item.hasAudio ? 1 : 0)" audioSources="\(audioSources)" audioChannels="\(audioChannels)">
+                    <asset id="\(aId)" name="\(xmlEscape(item.name))" start="\(startTCStr)" duration="\(durStr)"\(formatAttr) hasVideo="\(item.hasVideo ? 1 : 0)" hasAudio="\(item.hasAudio ? 1 : 0)" audioSources="\(audioSources)" audioChannels="\(audioChannels)">
                         <media-rep kind="original-media" src="\(xmlEscape(item.url.absoluteString))"/>
                     </asset>
             """
             assetBlocks.append(block)
-            return (aId, fmtId)
+            let info = (aId, fmtId, startTC, itemFps, itemDur, max(1, audioChannels))
+            assetInfoByMediaUUID[item.id] = info
+            return info
         }
 
-        // Pre-registra tutti i media in ordine di apparizione
         for track in timeline.videoTracks {
             for clip in track.clips { _ = registerAsset(for: clip.mediaItem) }
         }
@@ -138,154 +321,217 @@ public final class FCPXMLExporter {
             for clip in track.clips { _ = registerAsset(for: clip.mediaItem) }
         }
 
-        // 3. Costruisci Spine principale su V1 + abbina audio A1 collegato
+        // 3. Allineamento preciso al frame di V1 e di tutte le tracce audio/video secondarie
         let tcStartSec = 3600.0
         let v1Track = timeline.videoTracks.first
-        let v1Clips = (v1Track?.clips ?? []).sorted { CMTimeCompare($0.timelineStart, $1.timelineStart) < 0 }
+        let alignedV1 = alignTrackClipsToFrameGrid(v1Track?.clips ?? [], seqFps: seqFps)
+
         let a1Track = timeline.audioTracks.first
-        let a1Clips = (a1Track?.clips ?? []).sorted { CMTimeCompare($0.timelineStart, $1.timelineStart) < 0 }
+        let alignedA1 = alignTrackClipsToFrameGrid(a1Track?.clips ?? [], seqFps: seqFps)
+        let a1IsEnabled = a1Track?.isEnabled ?? true
+
+        let audioLayout = audioTrackStartOffsets(for: timeline.audioTracks)
 
         var matchedAudioIds: Set<UUID> = []
         var matchedAudioByVideoId: [UUID: TimelineClip] = [:]
 
-        for vClip in v1Clips {
+        for vAligned in alignedV1 {
+            let vClip = vAligned.clip
             if let lId = vClip.linkGroupId,
-               let aMatch = a1Clips.first(where: {
-                   $0.linkGroupId == lId &&
-                   abs(CMTimeGetSeconds($0.timelineStart) - CMTimeGetSeconds(vClip.timelineStart)) < 0.03
+               let aMatch = alignedA1.first(where: {
+                   $0.clip.linkGroupId == lId &&
+                   abs($0.startSeconds - vAligned.startSeconds) <= (1.5 / seqFps)
                }) {
-                matchedAudioByVideoId[vClip.id] = aMatch
-                matchedAudioIds.insert(aMatch.id)
+                matchedAudioByVideoId[vClip.id] = aMatch.clip
+                matchedAudioIds.insert(aMatch.clip.id)
             }
         }
 
-        let totalTimelineSec = max(0.0, CMTimeGetSeconds(timeline.totalDuration))
+        let spec = rationalFrameSpec(for: seqFps)
+        let exactFrameSec = Double(spec.frameNum) / Double(spec.frameDen)
+
         var spineNodes: [SpineNode] = []
         var cursorSec = 0.0
 
-        for vClip in v1Clips {
-            let cStart = max(0.0, CMTimeGetSeconds(vClip.timelineStart))
-            let cDur = max(0.04, CMTimeGetSeconds(vClip.duration))
-            if cStart - cursorSec > 0.005 {
+        for vAligned in alignedV1 {
+            let vClip = vAligned.clip
+            let cStart = vAligned.startSeconds
+            let cDur = vAligned.durationSeconds
+            if cStart - cursorSec > exactFrameSec * 0.5 {
                 let gapDur = cStart - cursorSec
                 spineNodes.append(SpineNode(
                     timelineStartSec: cursorSec,
                     durationSec: gapDur,
                     localStartSec: tcStartSec,
+                    assetStartTC: 0.0,
                     clip: nil,
                     linkedAudio: nil,
-                    isVideoEnabled: true
+                    isVideoEnabled: true,
+                    linkedAudioSrcCh: "1, 2"
                 ))
             }
 
+            let assetInfo = registerAsset(for: vClip.mediaItem)
             let srcInSec = max(0.0, CMTimeGetSeconds(vClip.sourceIn))
+            let localStartSec = assetInfo.startTC + srcInSec
+            let linkedA = matchedAudioByVideoId[vClip.id]
+            let linkedCh = linkedA.map { srcChSpecification(for: max(1, cachedAudioInfo(for: $0.mediaItem).totalChannels)) } ?? "1, 2"
             spineNodes.append(SpineNode(
                 timelineStartSec: cStart,
                 durationSec: cDur,
-                localStartSec: srcInSec,
+                localStartSec: localStartSec,
+                assetStartTC: assetInfo.startTC,
                 clip: vClip,
-                linkedAudio: matchedAudioByVideoId[vClip.id],
-                isVideoEnabled: v1Track?.isEnabled ?? true
+                linkedAudio: linkedA,
+                isVideoEnabled: v1Track?.isEnabled ?? true,
+                linkedAudioSrcCh: linkedCh
             ))
-            cursorSec = max(cursorSec, cStart + cDur)
+            cursorSec = cStart + cDur
         }
 
-        // Se ci sono clip audio (es. musica) o tracce superiori oltre la fine di V1 (o V1 vuota), aggiungi gap finale
-        if totalTimelineSec - cursorSec > 0.005 || spineNodes.isEmpty {
-            let tailDur = max(0.04, totalTimelineSec - cursorSec)
+        let alignedTracksEndSec: Double = {
+            var maxEnd = cursorSec
+            for track in timeline.videoTracks where track.id >= 1 {
+                if let last = alignTrackClipsToFrameGrid(track.clips, seqFps: seqFps).last {
+                    maxEnd = max(maxEnd, last.startSeconds + last.durationSeconds)
+                }
+            }
+            for track in timeline.audioTracks {
+                if let last = alignTrackClipsToFrameGrid(track.clips, seqFps: seqFps).last {
+                    maxEnd = max(maxEnd, last.startSeconds + last.durationSeconds)
+                }
+            }
+            return maxEnd
+        }()
+
+        if alignedTracksEndSec - cursorSec > exactFrameSec * 0.5 || spineNodes.isEmpty {
+            let tailDur = max(exactFrameSec, alignedTracksEndSec - cursorSec)
             spineNodes.append(SpineNode(
                 timelineStartSec: cursorSec,
                 durationSec: tailDur,
                 localStartSec: tcStartSec,
+                assetStartTC: 0.0,
                 clip: nil,
                 linkedAudio: nil,
-                isVideoEnabled: true
+                isVideoEnabled: true,
+                linkedAudioSrcCh: "1, 2"
             ))
         }
 
         // 4. Raccogli tutti gli elementi connessi (V2.., A1 indipendenti, A2..)
         var connectedItems: [ConnectedEntry] = []
         for track in timeline.videoTracks where track.id >= 1 {
-            for clip in track.clips {
-                connectedItems.append(ConnectedEntry(clip: clip, lane: track.id, isEnabled: track.isEnabled, role: "video"))
+            for aligned in alignTrackClipsToFrameGrid(track.clips, seqFps: seqFps) {
+                connectedItems.append(ConnectedEntry(
+                    clip: aligned.clip,
+                    startSeconds: aligned.startSeconds,
+                    durationSeconds: aligned.durationSeconds,
+                    lane: track.id,
+                    isEnabled: track.isEnabled,
+                    srcChSpec: "",
+                    role: "video"
+                ))
             }
         }
         for track in timeline.audioTracks {
-            let lane = -(track.id + 1) // A1 -> -1, A2 -> -2, ...
+            let resolveTrackStart = audioLayout.offsets[track.id] ?? (track.id + 1)
+            let lane = -resolveTrackStart // Rispetta la moltiplicazione tracce (es. A1 4ch -> A2 su lane -5)
             let role = track.id == 0 ? "dialogue" : "music"
-            for clip in track.clips {
-                if track.id == 0 && matchedAudioIds.contains(clip.id) {
+            for aligned in alignTrackClipsToFrameGrid(track.clips, seqFps: seqFps) {
+                if track.id == 0 && matchedAudioIds.contains(aligned.clip.id) {
                     continue
                 }
-                connectedItems.append(ConnectedEntry(clip: clip, lane: lane, isEnabled: track.isEnabled, role: role))
+                let chSpec = srcChSpecification(for: max(1, cachedAudioInfo(for: aligned.clip.mediaItem).totalChannels))
+                connectedItems.append(ConnectedEntry(
+                    clip: aligned.clip,
+                    startSeconds: aligned.startSeconds,
+                    durationSeconds: aligned.durationSeconds,
+                    lane: lane,
+                    isEnabled: track.isEnabled,
+                    srcChSpec: chSpec,
+                    role: role
+                ))
             }
         }
 
-        connectedItems.sort { CMTimeCompare($0.clip.timelineStart, $1.clip.timelineStart) < 0 }
+        connectedItems.sort { $0.startSeconds < $1.startSeconds }
 
-        // Aggancia ogni clip connessa allo SpineNode che copre il suo start
         for entry in connectedItems {
-            let cStart = max(0.0, CMTimeGetSeconds(entry.clip.timelineStart))
-            if let hostIdx = spineNodes.lastIndex(where: { cStart >= $0.timelineStartSec - 0.005 }) {
+            let cStart = entry.startSeconds
+            if let hostIdx = spineNodes.lastIndex(where: { cStart >= $0.timelineStartSec - 0.002 }) {
                 spineNodes[hostIdx].connected.append(entry)
             } else if !spineNodes.isEmpty {
                 spineNodes[0].connected.append(entry)
             }
         }
 
-        // 5. Renderizza XML della Spine
+        // 5. Renderizza XML della Spine usando <clip><video/></clip> + <clip lane="-N"><audio srcCh="..."/></clip>
         var spineXML = ""
         for node in spineNodes {
             let nodeOffsetStr = formatRationalSeconds(tcStartSec + node.timelineStartSec, fps: seqFps)
             let nodeDurStr = formatRationalSeconds(node.durationSec, fps: seqFps)
 
             if let vClip = node.clip {
-                let (aId, fmtId) = registerAsset(for: vClip.mediaItem)
-                let srcInSec = max(0.0, CMTimeGetSeconds(vClip.sourceIn))
-                let startStr = formatRationalSeconds(srcInSec, fps: seqFps)
+                let info = registerAsset(for: vClip.mediaItem)
+                let localStartSec = node.localStartSec
+                let startStr = formatRationalSeconds(localStartSec, fps: seqFps)
                 let enabledFlag = node.isVideoEnabled ? "1" : "0"
                 let clipName = xmlEscape(vClip.mediaItem.name)
 
+                let assetTCStr = formatRationalSeconds(info.startTC, fps: info.itemFps)
+                let assetDurStr = formatRationalSeconds(info.itemDur, fps: info.itemFps)
+
                 var innerXML = ""
-                if let linkedA = node.linkedAudio {
-                    // Clip video con audio collegato
-                    let aEnabled = (a1Track?.isEnabled ?? true) ? "1" : "0"
-                    if vClip.speed > 0 && abs(vClip.speed - 1.0) > 0.001 {
-                        innerXML += speedTimeMapXML(sourceStartSec: srcInSec, sourceDurationSec: CMTimeGetSeconds(vClip.sourceDuration), timelineDurationSec: node.durationSec, fps: seqFps, indent: "                            ")
-                    }
-                    innerXML += markersXML(for: vClip, parentLocalStart: srcInSec, fps: seqFps, indent: "                            ")
-                    innerXML += priorityKeywordXML(for: vClip, startSec: srcInSec, durSec: CMTimeGetSeconds(vClip.sourceDuration), fps: seqFps, indent: "                            ")
-                    if aEnabled == "0" {
-                        innerXML += "                            <adjust-volume amount=\"-96dB\"/>\n"
-                    }
-                    innerXML += renderConnectedChildren(node.connected, parentTimelineStart: node.timelineStartSec, parentLocalStart: node.localStartSec, seqFps: seqFps, registerAsset: registerAsset, indent: "                            ")
-
-                    let _ = linkedA
-                    if innerXML.isEmpty {
-                        spineXML += "                        <asset-clip tcFormat=\"NDF\" duration=\"\(nodeDurStr)\" enabled=\"\(enabledFlag)\" offset=\"\(nodeOffsetStr)\" format=\"\(fmtId)\" start=\"\(startStr)\" name=\"\(clipName)\" ref=\"\(aId)\"/>\n"
-                    } else {
-                        spineXML += "                        <asset-clip tcFormat=\"NDF\" duration=\"\(nodeDurStr)\" enabled=\"\(enabledFlag)\" offset=\"\(nodeOffsetStr)\" format=\"\(fmtId)\" start=\"\(startStr)\" name=\"\(clipName)\" ref=\"\(aId)\">\n"
-                        spineXML += innerXML
-                        spineXML += "                        </asset-clip>\n"
-                    }
-                } else {
-                    // Clip solo video (senza traccia audio A1) -> <clip> con solo <video ref="...">
-                    let assetDurStr = formatRationalSeconds(max(0.04, CMTimeGetSeconds(vClip.mediaItem.duration)), fps: seqFps)
-                    innerXML += "                            <video ref=\"\(aId)\" offset=\"0/1s\" start=\"0/1s\" duration=\"\(assetDurStr)\"/>\n"
-                    if vClip.speed > 0 && abs(vClip.speed - 1.0) > 0.001 {
-                        innerXML += speedTimeMapXML(sourceStartSec: srcInSec, sourceDurationSec: CMTimeGetSeconds(vClip.sourceDuration), timelineDurationSec: node.durationSec, fps: seqFps, indent: "                            ")
-                    }
-                    innerXML += markersXML(for: vClip, parentLocalStart: srcInSec, fps: seqFps, indent: "                            ")
-                    innerXML += priorityKeywordXML(for: vClip, startSec: srcInSec, durSec: CMTimeGetSeconds(vClip.sourceDuration), fps: seqFps, indent: "                            ")
-                    innerXML += renderConnectedChildren(node.connected, parentTimelineStart: node.timelineStartSec, parentLocalStart: node.localStartSec, seqFps: seqFps, registerAsset: registerAsset, indent: "                            ")
-
-                    spineXML += "                        <clip tcFormat=\"NDF\" duration=\"\(nodeDurStr)\" enabled=\"\(enabledFlag)\" offset=\"\(nodeOffsetStr)\" format=\"\(fmtId)\" start=\"\(startStr)\" name=\"\(clipName)\">\n"
-                    spineXML += innerXML
-                    spineXML += "                        </clip>\n"
+                innerXML += "                            <video ref=\"\(info.assetId)\" offset=\"\(assetTCStr)\" start=\"\(assetTCStr)\" duration=\"\(assetDurStr)\"/>\n"
+                if vClip.speed > 0 && abs(vClip.speed - 1.0) > 0.001 {
+                    innerXML += speedTimeMapXML(
+                        sourceStartSec: localStartSec,
+                        sourceDurationSec: CMTimeGetSeconds(vClip.sourceDuration),
+                        timelineDurationSec: node.durationSec,
+                        fps: seqFps,
+                        indent: "                            "
+                    )
                 }
+                innerXML += markersXML(for: vClip, assetStartTC: info.startTC, fps: seqFps, indent: "                            ")
+                innerXML += priorityKeywordXML(for: vClip, startSec: localStartSec, durSec: CMTimeGetSeconds(vClip.sourceDuration), fps: seqFps, indent: "                            ")
+
+                if let linkedA = node.linkedAudio, a1IsEnabled {
+                    let aInfo = registerAsset(for: linkedA.mediaItem)
+                    let aSrcInSec = max(0.0, CMTimeGetSeconds(linkedA.sourceIn))
+                    let aLocalStartSec = aInfo.startTC + aSrcInSec
+                    let aStartStr = formatRationalSeconds(aLocalStartSec, fps: seqFps)
+                    let aAssetTCStr = formatRationalSeconds(aInfo.startTC, fps: aInfo.itemFps)
+                    let aAssetDurStr = formatRationalSeconds(aInfo.itemDur, fps: aInfo.itemFps)
+                    let srcCh = node.linkedAudioSrcCh
+                    innerXML += """
+                                                <clip lane="-1" name="\(xmlEscape(linkedA.mediaItem.name))" offset="\(startStr)" start="\(aStartStr)" duration="\(nodeDurStr)" enabled="1" tcFormat="NDF">
+                                                    <audio ref="\(aInfo.assetId)" offset="\(aAssetTCStr)" start="\(aAssetTCStr)" duration="\(aAssetDurStr)" srcCh="\(srcCh)" role="dialogue"/>
+                                                </clip>
+
+                    """
+                }
+
+                innerXML += renderConnectedChildren(
+                    node.connected,
+                    parentTimelineStart: node.timelineStartSec,
+                    parentLocalStart: node.localStartSec,
+                    seqFps: seqFps,
+                    registerAsset: registerAsset,
+                    indent: "                            "
+                )
+
+                spineXML += "                        <clip tcFormat=\"NDF\" duration=\"\(nodeDurStr)\" enabled=\"\(enabledFlag)\" offset=\"\(nodeOffsetStr)\" format=\"\(info.fmtId)\" start=\"\(startStr)\" name=\"\(clipName)\">\n"
+                spineXML += innerXML
+                spineXML += "                        </clip>\n"
             } else {
-                // Gap
-                let childXML = renderConnectedChildren(node.connected, parentTimelineStart: node.timelineStartSec, parentLocalStart: node.localStartSec, seqFps: seqFps, registerAsset: registerAsset, indent: "                            ")
+                let childXML = renderConnectedChildren(
+                    node.connected,
+                    parentTimelineStart: node.timelineStartSec,
+                    parentLocalStart: node.localStartSec,
+                    seqFps: seqFps,
+                    registerAsset: registerAsset,
+                    indent: "                            "
+                )
                 let startGapStr = formatRationalSeconds(node.localStartSec, fps: seqFps)
                 if childXML.isEmpty {
                     spineXML += "                        <gap name=\"Gap\" offset=\"\(nodeOffsetStr)\" duration=\"\(nodeDurStr)\" start=\"\(startGapStr)\"/>\n"
@@ -297,7 +543,7 @@ public final class FCPXMLExporter {
             }
         }
 
-        let seqTotalDurStr = formatRationalSeconds(max(0.04, totalTimelineSec), fps: seqFps)
+        let seqTotalDurStr = formatRationalSeconds(max(exactFrameSec, max(cursorSec, alignedTracksEndSec)), fps: seqFps)
         let tcStartStr = formatRationalSeconds(tcStartSec, fps: seqFps)
         let safeProjectName = xmlEscape(timeline.name)
         let safeEventName = xmlEscape(eventName ?? timeline.name)
@@ -329,43 +575,56 @@ public final class FCPXMLExporter {
         parentTimelineStart: Double,
         parentLocalStart: Double,
         seqFps: Double,
-        registerAsset: (MediaItem) -> (assetId: String, fmtId: String),
+        registerAsset: (MediaItem) -> (assetId: String, fmtId: String, startTC: Double, itemFps: Double, itemDur: Double, totalCh: Int),
         indent: String
     ) -> String {
         var out = ""
         for entry in entries {
             let clip = entry.clip
-            let (aId, fmtId) = registerAsset(clip.mediaItem)
-            let cStart = max(0.0, CMTimeGetSeconds(clip.timelineStart))
-            let cDur = max(0.04, CMTimeGetSeconds(clip.duration))
+            let info = registerAsset(clip.mediaItem)
+            let cStart = entry.startSeconds
+            let cDur = entry.durationSeconds
             let srcInSec = max(0.0, CMTimeGetSeconds(clip.sourceIn))
+            let localStartSec = info.startTC + srcInSec
 
             let relOffsetInParent = parentLocalStart + (cStart - parentTimelineStart)
             let offsetStr = formatRationalSeconds(relOffsetInParent, fps: seqFps)
-            let startStr = formatRationalSeconds(srcInSec, fps: seqFps)
+            let startStr = formatRationalSeconds(localStartSec, fps: seqFps)
             let durStr = formatRationalSeconds(cDur, fps: seqFps)
             let enabledFlag = entry.isEnabled ? "1" : "0"
-            let roleAttr = entry.role.map { " audioRole=\"\(xmlEscape($0))\"" } ?? ""
+            let assetTCStr = formatRationalSeconds(info.startTC, fps: info.itemFps)
+            let assetDurStr = formatRationalSeconds(info.itemDur, fps: info.itemFps)
 
             var nested = ""
-            if clip.speed > 0 && abs(clip.speed - 1.0) > 0.001 {
-                nested += speedTimeMapXML(sourceStartSec: srcInSec, sourceDurationSec: CMTimeGetSeconds(clip.sourceDuration), timelineDurationSec: cDur, fps: seqFps, indent: indent + "    ")
-            }
-            nested += markersXML(for: clip, parentLocalStart: srcInSec, fps: seqFps, indent: indent + "    ")
-            nested += priorityKeywordXML(for: clip, startSec: srcInSec, durSec: CMTimeGetSeconds(clip.sourceDuration), fps: seqFps, indent: indent + "    ")
-
-            if nested.isEmpty {
-                out += "\(indent)<asset-clip lane=\"\(entry.lane)\" ref=\"\(aId)\" offset=\"\(offsetStr)\" start=\"\(startStr)\" duration=\"\(durStr)\" enabled=\"\(enabledFlag)\" name=\"\(xmlEscape(clip.mediaItem.name))\" format=\"\(fmtId)\"\(roleAttr) tcFormat=\"NDF\"/>\n"
+            if entry.lane > 0 {
+                nested += "\(indent)    <video ref=\"\(info.assetId)\" offset=\"\(assetTCStr)\" start=\"\(assetTCStr)\" duration=\"\(assetDurStr)\"/>\n"
             } else {
-                out += "\(indent)<asset-clip lane=\"\(entry.lane)\" ref=\"\(aId)\" offset=\"\(offsetStr)\" start=\"\(startStr)\" duration=\"\(durStr)\" enabled=\"\(enabledFlag)\" name=\"\(xmlEscape(clip.mediaItem.name))\" format=\"\(fmtId)\"\(roleAttr) tcFormat=\"NDF\">\n"
-                out += nested
-                out += "\(indent)</asset-clip>\n"
+                let srcCh = entry.srcChSpec
+                let roleAttr = entry.role.map { " role=\"\(xmlEscape($0))\"" } ?? ""
+                nested += "\(indent)    <audio ref=\"\(info.assetId)\" offset=\"\(assetTCStr)\" start=\"\(assetTCStr)\" duration=\"\(assetDurStr)\" srcCh=\"\(srcCh)\"\(roleAttr)/>\n"
             }
+
+            if clip.speed > 0 && abs(clip.speed - 1.0) > 0.001 {
+                nested += speedTimeMapXML(
+                    sourceStartSec: localStartSec,
+                    sourceDurationSec: CMTimeGetSeconds(clip.sourceDuration),
+                    timelineDurationSec: cDur,
+                    fps: seqFps,
+                    indent: indent + "    "
+                )
+            }
+            nested += markersXML(for: clip, assetStartTC: info.startTC, fps: seqFps, indent: indent + "    ")
+            nested += priorityKeywordXML(for: clip, startSec: localStartSec, durSec: CMTimeGetSeconds(clip.sourceDuration), fps: seqFps, indent: indent + "    ")
+
+            let formatAttr = entry.lane > 0 ? " format=\"\(info.fmtId)\"" : ""
+            out += "\(indent)<clip lane=\"\(entry.lane)\" name=\"\(xmlEscape(clip.mediaItem.name))\" offset=\"\(offsetStr)\" start=\"\(startStr)\" duration=\"\(durStr)\" enabled=\"\(enabledFlag)\"\(formatAttr) tcFormat=\"NDF\">\n"
+            out += nested
+            out += "\(indent)</clip>\n"
         }
         return out
     }
 
-    private static func markersXML(for clip: TimelineClip, parentLocalStart: Double, fps: Double, indent: String) -> String {
+    private static func markersXML(for clip: TimelineClip, assetStartTC: Double, fps: Double, indent: String) -> String {
         let sIn = CMTimeGetSeconds(clip.sourceIn)
         let sOut = CMTimeGetSeconds(clip.sourceOut)
         let frameSpec = rationalFrameSpec(for: fps)
@@ -373,7 +632,7 @@ public final class FCPXMLExporter {
         var out = ""
         for m in clip.markers where m >= sIn - 0.05 && m <= sOut + 0.05 {
             let mClamped = max(sIn, min(sOut, m))
-            let startStr = formatRationalSeconds(mClamped, fps: fps)
+            let startStr = formatRationalSeconds(assetStartTC + mClamped, fps: fps)
             out += "\(indent)<marker start=\"\(startStr)\" duration=\"\(markerDurStr)\" value=\"Marker\"/>\n"
         }
         return out

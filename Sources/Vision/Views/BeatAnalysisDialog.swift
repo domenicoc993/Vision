@@ -10,9 +10,9 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
         case autoFillOnly
     }
 
-    private let model: TimelineModel
+    private var model: TimelineModel
     private let studioMode: StudioMode
-    private let currentPlayheadSeconds: Double
+    private var currentPlayheadSeconds: Double
     private let targetAudioClip: TimelineClip?
     private weak var modalPanel: NSPanel?
     private var onModified: (() -> Void)?
@@ -57,6 +57,12 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
         target: nil,
         action: nil
     )
+    private let fillScopeSegmented = NSSegmentedControl(
+        labels: ["Solo gabbie vuote", "Rigenera non spuntate"],
+        trackingMode: .selectOne,
+        target: nil,
+        action: nil
+    )
     private let autoFillStatusLabel = NSTextField(labelWithString: "")
     private let autoFillForecastLabel = NSTextField(labelWithString: "")
     private let autoFillBtn = FlatButton(title: "Esegui Auto-Fill su V1")
@@ -79,22 +85,34 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
         )
     }
 
-    /// Apre Auto-Fill Ritmico (rimane accessibile dalla toolbar timeline / Speed Editor).
+    /// Apre Auto-Fill Ritmico come pannello flottante non bloccante (rimane accessibile mentre lavori/riproduci in timeline).
     public static func showAutoFillModal(
         for model: TimelineModel,
         playheadSeconds: Double = 0.0,
         relativeTo parentWindow: NSWindow? = nil,
         onModified: (() -> Void)? = nil
     ) {
+        if let existingPanel = activeAutoFillPanel,
+           let existingCtrl = activeAutoFillController {
+            existingCtrl.refreshExternalState(model: model, playheadSeconds: playheadSeconds, onModified: onModified)
+            existingPanel.makeKeyAndOrderFront(nil)
+            return
+        }
         presentPanel(
             model: model,
             mode: .autoFillOnly,
             playheadSeconds: playheadSeconds,
             title: "Auto-Fill Ritmico",
-            size: NSSize(width: 525, height: 345),
+            size: NSSize(width: 535, height: 376),
             relativeTo: parentWindow,
             onModified: onModified
         )
+    }
+
+    public static func refreshAutoFillPanelIfOpen(for model: TimelineModel, playheadSeconds: Double) {
+        guard let panel = activeAutoFillPanel, panel.isVisible,
+              let ctrl = activeAutoFillController else { return }
+        ctrl.refreshExternalState(model: model, playheadSeconds: playheadSeconds, onModified: nil)
     }
 
     public static func showModal(
@@ -107,6 +125,8 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
 
     private static var activeBeatFinderPanel: NSPanel?
     private static var activeBeatFinderController: BeatAnalysisDialog?
+    private static var activeAutoFillPanel: NSPanel?
+    private static var activeAutoFillController: BeatAnalysisDialog?
 
     private static func presentPanel(
         model: TimelineModel,
@@ -117,15 +137,16 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
         relativeTo parentWindow: NSWindow?,
         onModified: (() -> Void)?
     ) {
-        let isModalSession: Bool
+        let isModalSession = false
         switch mode {
         case .beatFinder:
-            isModalSession = false
             activeBeatFinderPanel?.close()
             activeBeatFinderPanel = nil
             activeBeatFinderController = nil
         case .autoFillOnly:
-            isModalSession = true
+            activeAutoFillPanel?.close()
+            activeAutoFillPanel = nil
+            activeAutoFillController = nil
         }
 
         let panel = NSPanel(
@@ -162,14 +183,15 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
         panel.delegate = controller
         panel.contentViewController = controller
 
-        if isModalSession {
-            NSApp.runModal(for: panel)
-            panel.orderOut(nil)
-        } else {
+        switch mode {
+        case .beatFinder:
             activeBeatFinderPanel = panel
             activeBeatFinderController = controller
-            panel.makeKeyAndOrderFront(nil)
+        case .autoFillOnly:
+            activeAutoFillPanel = panel
+            activeAutoFillController = controller
         }
+        panel.makeKeyAndOrderFront(nil)
     }
 
     public static func makeBeatFinderController(
@@ -235,7 +257,7 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
         let initialSize: NSSize
         switch studioMode {
         case .beatFinder: initialSize = NSSize(width: 520, height: 304)
-        case .autoFillOnly: initialSize = NSSize(width: 525, height: 345)
+        case .autoFillOnly: initialSize = NSSize(width: 535, height: 376)
         }
         let root = NSView(frame: NSRect(origin: .zero, size: initialSize))
         root.wantsLayer = true
@@ -598,6 +620,18 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
             startModeSegmented.action = #selector(onStartModeChanged)
             autoFillCard.addSubview(startModeSegmented)
 
+            let scopeLabel = NSTextField(labelWithString: "Gabbie:")
+            scopeLabel.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+            scopeLabel.textColor = NSColor(calibratedWhite: 0.72, alpha: 1.0)
+            scopeLabel.translatesAutoresizingMaskIntoConstraints = false
+            autoFillCard.addSubview(scopeLabel)
+
+            fillScopeSegmented.selectedSegment = 0
+            fillScopeSegmented.translatesAutoresizingMaskIntoConstraints = false
+            fillScopeSegmented.target = self
+            fillScopeSegmented.action = #selector(onFillScopeChanged)
+            autoFillCard.addSubview(fillScopeSegmented)
+
             autoFillStatusLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
             autoFillStatusLabel.textColor = NSColor(calibratedWhite: 0.82, alpha: 1.0)
             autoFillStatusLabel.lineBreakMode = .byWordWrapping
@@ -647,7 +681,14 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
                 startModeSegmented.leadingAnchor.constraint(equalTo: selectionPopUp.leadingAnchor),
                 startModeSegmented.trailingAnchor.constraint(equalTo: autoFillCard.trailingAnchor, constant: -14),
 
-                autoFillStatusLabel.topAnchor.constraint(equalTo: startModeSegmented.bottomAnchor, constant: 12),
+                scopeLabel.topAnchor.constraint(equalTo: startModeSegmented.bottomAnchor, constant: 10),
+                scopeLabel.leadingAnchor.constraint(equalTo: autoFillCard.leadingAnchor, constant: 14),
+
+                fillScopeSegmented.centerYAnchor.constraint(equalTo: scopeLabel.centerYAnchor),
+                fillScopeSegmented.leadingAnchor.constraint(equalTo: selectionPopUp.leadingAnchor),
+                fillScopeSegmented.trailingAnchor.constraint(equalTo: autoFillCard.trailingAnchor, constant: -14),
+
+                autoFillStatusLabel.topAnchor.constraint(equalTo: fillScopeSegmented.bottomAnchor, constant: 12),
                 autoFillStatusLabel.leadingAnchor.constraint(equalTo: autoFillCard.leadingAnchor, constant: 14),
                 autoFillStatusLabel.trailingAnchor.constraint(equalTo: autoFillCard.trailingAnchor, constant: -14),
 
@@ -926,7 +967,8 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
         }
     }
 
-    private func populateSelectionPopUp() {
+    private func populateSelectionPopUp(preservingSelection: Bool = false) {
+        let prevTitle = preservingSelection ? selectionPopUp.selectedTitle : nil
         selectionPopUp.removeAllItems()
         let selections = EditorProject.shared.selectionTimelines
         if selections.isEmpty {
@@ -937,11 +979,28 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
             for sel in selections {
                 selectionPopUp.addItem(withTitle: sel.name)
             }
-            let active = EditorProject.shared.activeTimeline
-            if active.isSelection {
-                selectionPopUp.selectItem(withTitle: active.name)
+            if let prevTitle, selections.contains(where: { $0.name == prevTitle }) {
+                selectionPopUp.selectItem(withTitle: prevTitle)
+            } else {
+                let active = EditorProject.shared.activeTimeline
+                if active.isSelection {
+                    selectionPopUp.selectItem(withTitle: active.name)
+                }
             }
         }
+    }
+
+    private func refreshExternalState(model: TimelineModel, playheadSeconds: Double, onModified: (() -> Void)?) {
+        self.model = model
+        self.currentPlayheadSeconds = max(0.0, playheadSeconds)
+        if let onModified {
+            self.onModified = onModified
+        }
+        let mins = Int(currentPlayheadSeconds) / 60
+        let secs = Int(currentPlayheadSeconds) % 60
+        startModeSegmented.setLabel(String(format: "Dalla testina (%02d:%02d)", mins, secs), forSegment: 1)
+        populateSelectionPopUp(preservingSelection: true)
+        updateAutoFillState()
     }
 
     private var selectedSelectionTimeline: TimelineModel? {
@@ -971,6 +1030,10 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
         startModeSegmented.selectedSegment == 1 ? currentPlayheadSeconds : nil
     }
 
+    private var currentFillScope: AutoFillTargetScope {
+        AutoFillTargetScope(rawValue: fillScopeSegmented.selectedSegment) ?? .emptyCagesOnly
+    }
+
     private func updateAutoFillState() {
         let effective = effectiveAutoFillCages()
         guard let sel = selectedSelectionTimeline else {
@@ -996,7 +1059,8 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
             targetTrackIndex: 0,
             overrideCages: effective.cages,
             orderMode: currentOrderMode,
-            startFromPlayhead: activeStartPlayhead
+            startFromPlayhead: activeStartPlayhead,
+            fillScope: currentFillScope
         )
         var parts: [String] = []
         if forecast.p4Count > 0 { parts.append("P4:\(forecast.p4Count)") }
@@ -1005,7 +1069,8 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
         }
         let prioInfo = parts.isEmpty ? "" : " [\(parts.joined(separator: " • "))]"
         let startTag = activeStartPlayhead != nil ? " (da gabbia #\(forecast.startingCageNumber))" : ""
-        let lockTag = forecast.lockedCagesCount > 0 ? ", \(forecast.lockedCagesCount) protette" : ""
+        let lockLabel = currentFillScope == .emptyCagesOnly ? "occupate" : "spuntate/bloccate"
+        let lockTag = forecast.lockedCagesCount > 0 ? ", \(forecast.lockedCagesCount) \(lockLabel)" : ""
 
         autoFillStatusLabel.stringValue = "Gabbie da riempire\(startTag): \(forecast.unlockedCagesCount) libere su \(forecast.totalTargetCages)\(lockTag)  •  Clip Selezione: \(forecast.selectionClipCount)\(prioInfo)"
         autoFillStatusLabel.textColor = .white
@@ -1013,7 +1078,9 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
         if videoClips.isEmpty || forecast.unlockedCagesCount == 0 {
             autoFillForecastLabel.stringValue = videoClips.isEmpty
                 ? "Nessuna clip video nella selezione '\(sel.name)'."
-                : "Nessuna gabbia libera nel range selezionato."
+                : (currentFillScope == .emptyCagesOnly
+                    ? "Tutte le gabbie nel range contengono già clip (usa 'Rigenera non spuntate' per sostituire quelle senza spunta/lock)."
+                    : "Nessuna gabbia non spuntata nel range selezionato.")
             autoFillForecastLabel.textColor = .systemOrange
             autoFillBtn.isEnabled = false
         } else {
@@ -1136,6 +1203,10 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
     }
 
     @objc private func onStartModeChanged() {
+        updateAutoFillState()
+    }
+
+    @objc private func onFillScopeChanged() {
         updateAutoFillState()
     }
 
@@ -1318,17 +1389,19 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
             targetTrackIndex: 0,
             overrideCages: effective.cages,
             orderMode: currentOrderMode,
-            startFromPlayhead: activeStartPlayhead
+            startFromPlayhead: activeStartPlayhead,
+            fillScope: currentFillScope
         )
         onModified?()
+        updateAutoFillState()
         var detailParts = ["\(result.primaryUniqueCount) uniche"]
         if result.subsegmentCount > 0 { detailParts.append("\(result.subsegmentCount) sottospezzoni") }
-        if result.lockedCagesCount > 0 { detailParts.append("\(result.lockedCagesCount) bloccate") }
+        if result.lockedCagesCount > 0 { detailParts.append("\(result.lockedCagesCount) preservate") }
         if result.movedAudioToA2 { detailParts.append("traccia audio -> A2") }
         if result.remainingEmptyCages > 0 { detailParts.append("\(result.remainingEmptyCages) vuote") }
         autoFillStatusLabel.stringValue = "Applicato: \(result.filledCount)/\(result.totalUnlockedCages) gabbie (\(detailParts.joined(separator: ", ")))."
         autoFillStatusLabel.textColor = result.filledCount > 0 ? .systemGreen : .systemOrange
-        autoFillForecastLabel.stringValue = "Modalità Montaggio Gabbie ATTIVA in timeline (Riordina, Tab+Drag Slip, R / ⌘R Slow-Mo, E / ⌫ Scarto)."
+        autoFillForecastLabel.stringValue = "Spunta (\\) o blocca (L) in timeline le clip che vuoi tenere, poi clicca Auto-Fill per riempire/rigenerare il resto."
         autoFillForecastLabel.textColor = .systemCyan
     }
 
@@ -1337,15 +1410,25 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
     }
 
     public func windowDidBecomeKey(_ notification: Notification) {
-        if case .beatFinder = studioMode {
+        switch studioMode {
+        case .beatFinder:
             refreshUIState()
+        case .autoFillOnly:
+            populateSelectionPopUp(preservingSelection: true)
+            updateAutoFillState()
         }
     }
 
     public func windowWillClose(_ notification: Notification) {
-        if let closedPanel = notification.object as? NSPanel, closedPanel === BeatAnalysisDialog.activeBeatFinderPanel {
-            BeatAnalysisDialog.activeBeatFinderPanel = nil
-            BeatAnalysisDialog.activeBeatFinderController = nil
+        if let closedPanel = notification.object as? NSPanel {
+            if closedPanel === BeatAnalysisDialog.activeBeatFinderPanel {
+                BeatAnalysisDialog.activeBeatFinderPanel = nil
+                BeatAnalysisDialog.activeBeatFinderController = nil
+            }
+            if closedPanel === BeatAnalysisDialog.activeAutoFillPanel {
+                BeatAnalysisDialog.activeAutoFillPanel = nil
+                BeatAnalysisDialog.activeAutoFillController = nil
+            }
         }
         if isModalSession {
             NSApp.stopModal()
