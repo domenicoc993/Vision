@@ -818,9 +818,22 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
                     return nil
                 }
 
-            case 37: // 'L' key -> Toggle Link / Unlink if Cmd/Opt, otherwise Lock/Unlock selected clip
+            case 37: // 'L' key -> Cmd/Opt: Link/Unlink, Shift+L: 2x->4x->1x, altrimenti Blocca/Sblocca clip
                 if isCommand || isOption {
                     self.timelineVC.onLinkToggleClicked()
+                    return nil
+                }
+                if isShift && !isControl {
+                    if self.timelineModel.isAlbumMode || self.playerVC.isAlbumPreviewActive {
+                        return nil
+                    }
+                    if self.playerVC.isSourcePreviewActive {
+                        let rate = self.playerVC.cycleSourcePlaybackSpeed()
+                        DebugLogger.shared.log(rate > 1.05 ? "Anteprima Sorgente: velocità \(Int(rate))×" : "Anteprima Sorgente: velocità normale (1×)", level: .playback)
+                    } else {
+                        let rate = self.playbackController.cycleFastPlayback()
+                        DebugLogger.shared.log(rate > 1.05 ? "Riproduzione veloce: \(Int(rate))×" : "Riproduzione: velocità normale (1×)", level: .playback)
+                    }
                     return nil
                 }
                 if !isControl {
@@ -926,6 +939,13 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
                 if !isCommand && !isControl && !isOption && !isShift && !self.isMediaPoolTableFocused() {
                     self.stepToAdjacentFocalPoint(direction: +1)
                     return nil
+                }
+
+            case 36, 76: // Return / Numpad Enter -> Rinomina in-place l'elemento selezionato nel Media Pool
+                if !isCommand && !isControl && !isOption && !isShift && self.isMediaPoolFocusedForDeletion() {
+                    if self.mediaPoolVC.renameSelectedPoolItemInPlace() {
+                        return nil
+                    }
                 }
 
             case 51, 117: // Backspace / Delete
@@ -1576,6 +1596,12 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         ProjectDatabase.shared.scheduleRealtimeAutosave(project: EditorProject.shared, mediaItems: mediaPoolVC.mediaItems)
     }
 
+    public func didRenameProject(_ newName: String) {
+        self.view.window?.title = "Vision — \(newName)"
+        HistoryManager.shared.record(title: "Rinomina Progetto", project: EditorProject.shared, mediaItems: mediaPoolVC.mediaItems)
+        ProjectDatabase.shared.scheduleRealtimeAutosave(project: EditorProject.shared, mediaItems: mediaPoolVC.mediaItems)
+    }
+
     public func didRenameMediaItem(_ item: MediaItem) {
         for tl in EditorProject.shared.timelines {
             for tIdx in 0..<tl.videoTracks.count {
@@ -1678,6 +1704,79 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         }
         let ranges = usedSourceRanges(forMediaId: item.id, in: timelineModel)
         playerVC.showSourcePreview(item: item, usedRangesInTimeline: ranges)
+    }
+
+    public func didSelectMusicTrackForSourcePreview(_ track: MusicLibraryTrack) {
+        if playbackController.isPlaying {
+            playbackController.togglePlayPause()
+        }
+        let knownDur = (track.durationSeconds ?? 0) > 0.05 ? track.durationSeconds! : 1.0
+        let cover = ThumbnailCache.shared.artworkThumbnail(for: track.url)
+        let previewItem = MediaItem(
+            id: track.stableUUID,
+            url: track.url,
+            name: track.displayTitle,
+            duration: CMTime(seconds: knownDur, preferredTimescale: 600),
+            resolution: .zero,
+            frameRate: 0,
+            hasVideo: false,
+            hasAudio: true,
+            videoCodec: "Audio",
+            audioTrackCount: 1,
+            thumbnail: cover
+        )
+        var metaParts: [String] = []
+        if let artist = track.artist, !artist.isEmpty { metaParts.append(artist) }
+        if let album = track.album, !album.isEmpty { metaParts.append(album) }
+        let ext = track.url.pathExtension.uppercased()
+        if !ext.isEmpty { metaParts.append(ext) }
+        if (track.durationSeconds ?? 0) > 0.05 { metaParts.append(track.formattedDuration) }
+        let subtitle = metaParts.joined(separator: " • ")
+
+        let ranges = usedSourceRangesForURL(track.url, mediaId: track.stableUUID, in: timelineModel)
+        playerVC.showSourcePreview(
+            item: previewItem,
+            usedRangesInTimeline: ranges,
+            audioSubtitle: subtitle.isEmpty ? track.name : subtitle,
+            isMusicLibrary: true
+        )
+
+        if track.durationSeconds == nil {
+            let trackId = track.stableUUID
+            let url = track.url
+            Task { @MainActor [weak self] in
+                let sec = await Task.detached(priority: .userInitiated) { () -> Double in
+                    let asset = AVURLAsset(url: url)
+                    let cmDur = (try? await asset.load(.duration)) ?? .zero
+                    return CMTimeGetSeconds(cmDur)
+                }.value
+                guard sec.isFinite, sec > 0.05 else { return }
+                self?.playerVC.updateSourcePreviewDuration(sec, forMediaId: trackId)
+            }
+        }
+    }
+
+    private func usedSourceRangesForURL(_ url: URL, mediaId: UUID, in model: TimelineModel) -> [(start: Double, end: Double)] {
+        let targetPath = url.standardizedFileURL.path
+        var raw: [(start: Double, end: Double)] = []
+        for track in model.audioTracks {
+            for clip in track.clips where clip.mediaItem.id == mediaId || clip.mediaItem.url.standardizedFileURL.path == targetPath {
+                let s = CMTimeGetSeconds(clip.sourceIn)
+                let e = CMTimeGetSeconds(clip.sourceOut)
+                if e > s + 0.005 { raw.append((s, e)) }
+            }
+        }
+        guard !raw.isEmpty else { return [] }
+        let sorted = raw.sorted { $0.start < $1.start }
+        var merged: [(start: Double, end: Double)] = []
+        for seg in sorted {
+            if let last = merged.last, seg.start <= last.end + 0.01 {
+                merged[merged.count - 1] = (last.start, max(last.end, seg.end))
+            } else {
+                merged.append(seg)
+            }
+        }
+        return merged
     }
 
     private func refreshSourcePreviewUsedRangesIfNeeded() {
@@ -1804,6 +1903,7 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
 
     public func didUpdateTimelineFormat(_ timeline: TimelineModel) {
         if timeline.id == timelineModel.id {
+            playbackController.fps = Double(timeline.format.fps > 1 ? timeline.format.fps : 25.0)
             playerVC.updateAspectRatio(formatSize: timeline.format.size)
             timelineVC.reloadTimelineUI()
             rebuildComposition()
@@ -1971,13 +2071,14 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
             do {
                 let playerItem = try await CompositionEngine.shared.createPlayerItem(from: playbackModel)
                 if Task.isCancelled { return }
-                let targetFPS = mediaPoolVC.mediaItems.first?.frameRate ?? 30.0
+                let targetFPS = playbackModel.format.fps > 1 ? playbackModel.format.fps : 25.0
 
                 var holdCGImage: CGImage? = nil
                 if preserveVisualSnapshot, let item = playerItem {
                     let asset = item.asset
                     let vComp = item.videoComposition
-                    let clampMax = max(.zero, CMTimeSubtract(totalDur, CMTime(value: 1, timescale: 30)))
+                    let frameDur = CMTime(seconds: 1.0 / Double(max(1.0, targetFPS)), preferredTimescale: 600)
+                    let clampMax = max(.zero, CMTimeSubtract(totalDur, frameDur))
                     let queryTime = CMTimeClampToRange(savedPlayhead, range: CMTimeRange(start: .zero, duration: clampMax))
                     holdCGImage = await Task.detached(priority: .userInitiated) {
                         let gen = AVAssetImageGenerator(asset: asset)

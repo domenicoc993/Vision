@@ -258,6 +258,10 @@ public final class FullScreenPlayerWindowController: NSWindowController {
                 self.playbackController.togglePlayPause()
                 return nil
             }
+            if event.keyCode == 37 && mods.contains(.shift) && !mods.contains(.command) && !mods.contains(.control) && !mods.contains(.option) { // Shift + L
+                _ = self.playbackController.cycleFastPlayback()
+                return nil
+            }
             if mods.contains(.command) && !mods.contains(.control) && !mods.contains(.option) && !mods.contains(.shift) && event.keyCode == 3 { // Cmd + F
                 self.closeFullScreen()
                 return nil

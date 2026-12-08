@@ -85,7 +85,8 @@ public final class KeyboardShortcutsDialog: NSViewController, NSSearchFieldDeleg
         ShortcutSection(
             title: "RIPRODUZIONE",
             entries: [
-                ShortcutEntry(keys: "Spazio", description: "Play / Pausa"),
+                ShortcutEntry(keys: "Spazio", description: "Play / Pausa (riprende sempre a velocità normale 1×)"),
+                ShortcutEntry(keys: "⇧ L", description: "Attiva / alterna velocità riproduzione veloce (2× → 4× → 1×)"),
                 ShortcutEntry(keys: "← / →", description: "Passo indietro / avanti di 1 frame"),
                 ShortcutEntry(keys: "↑ / ↓", description: "Sposta testina al punto focale precedente / successivo (gabbie, tagli, marcatori)")
             ]

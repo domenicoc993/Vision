@@ -12,6 +12,7 @@ public protocol MediaPoolDelegate: AnyObject {
     func didSelectAddClipToTimeline(_ item: MediaItem)
     func didSelectAddClipsToTimeline(_ items: [MediaItem])
     func didSelectMediaItemForSourcePreview(_ item: MediaItem)
+    func didSelectMusicTrackForSourcePreview(_ track: MusicLibraryTrack)
     func didChangeMediaOrientation(_ item: MediaItem)
     func didSelectSeekToClip(_ clip: TimelineClip)
     func didChangeSelectionFromGrid()
@@ -25,6 +26,7 @@ public protocol MediaPoolDelegate: AnyObject {
     func didRequestExportTimelineToFCPXML(_ timeline: TimelineModel)
     func didRenameTimeline(_ timeline: TimelineModel)
     func didRenameMediaItem(_ item: MediaItem)
+    func didRenameProject(_ newName: String)
     func didRelinkMediaItems(_ updatedItems: [MediaItem])
     func didToggleTimelineGridExpanded(_ isExpanded: Bool)
     func didRequestClipContextMenuFromGrid(_ clip: TimelineClip, event: NSEvent, sourceView: NSView, extraItems: [VisionMenuItem])
@@ -69,18 +71,66 @@ final class ContextMenuTableView: NSTableView {
     var onRightClick: ((NSEvent, Int) -> Void)?
     var onMouseDown: (() -> Void)?
     var onSingleClickRow: ((Int) -> Void)?
+    var onSlowClickRowText: ((Int, Int) -> Void)?
+    private var pendingSlowRenameWorkItem: DispatchWorkItem?
+
+    deinit {
+        pendingSlowRenameWorkItem?.cancel()
+    }
+
+    func cancelPendingSlowRename() {
+        pendingSlowRenameWorkItem?.cancel()
+        pendingSlowRenameWorkItem = nil
+    }
 
     override func mouseDown(with event: NSEvent) {
+        cancelPendingSlowRename()
         onMouseDown?()
-        super.mouseDown(with: event)
+
         let pt = convert(event.locationInWindow, from: nil)
         let hitRow = self.row(at: pt)
+        let hitCol = self.column(at: pt)
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let wasAlreadySingleSelected = (event.clickCount == 1 &&
+                                        !mods.contains(.shift) &&
+                                        !mods.contains(.command) &&
+                                        hitRow >= 0 &&
+                                        selectedRowIndexes.count == 1 &&
+                                        selectedRowIndexes.contains(hitRow))
+
+        super.mouseDown(with: event)
+
         if event.clickCount == 1 && hitRow >= 0 && selectedRowIndexes.count == 1 && selectedRowIndexes.contains(hitRow) {
             onSingleClickRow?(hitRow)
+            if wasAlreadySingleSelected, hitCol >= 0 {
+                let endPt = window.map { convert($0.mouseLocationOutsideOfEventStream, from: nil) } ?? pt
+                if hypot(endPt.x - pt.x, endPt.y - pt.y) <= 4.0,
+                   let cell = view(atColumn: hitCol, row: hitRow, makeIfNecessary: false) as? NSTableCellView {
+                    let tfRectInTable = cell.textField.map { convert($0.bounds, from: $0) } ?? NSRect.zero
+                    if !tfRectInTable.isEmpty && pt.x >= tfRectInTable.minX - 4 {
+                        let delay = min(max(0.22, NSEvent.doubleClickInterval), 0.38)
+                        let work = DispatchWorkItem { [weak self] in
+                            guard let self = self,
+                                  self.window != nil,
+                                  self.selectedRowIndexes.count == 1,
+                                  self.selectedRowIndexes.contains(hitRow) else { return }
+                            self.onSlowClickRowText?(hitRow, hitCol)
+                        }
+                        pendingSlowRenameWorkItem = work
+                        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+                    }
+                }
+            }
         }
     }
 
+    override func mouseDragged(with event: NSEvent) {
+        cancelPendingSlowRename()
+        super.mouseDragged(with: event)
+    }
+
     override func rightMouseDown(with event: NSEvent) {
+        cancelPendingSlowRename()
         let point = convert(event.locationInWindow, from: nil)
         let row = self.row(at: point)
         if row >= 0 {
@@ -1123,6 +1173,19 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
         sidebarTableView.onRightClick = { [weak self] event, row in
             self?.showFolderSidebarContextMenu(forRow: row, event: event)
         }
+        sidebarTableView.onSlowClickRowText = { [weak self] row, _ in
+            guard let self = self else { return }
+            let rows = self.folderSidebarRows
+            guard row >= 0 && row < rows.count else { return }
+            switch rows[row] {
+            case .projectRoot:
+                self.showRenameProjectDialog()
+            case .folder(let folder, _):
+                self.showRenameFolderDialog(folder: folder, preferSidebar: true)
+            case .smart, .smartVideoFPS:
+                break
+            }
+        }
 
         // Bottom section: Divider + Smart Folders header + fixed list at bottom of sidebar
         smartSectionView.translatesAutoresizingMaskIntoConstraints = false
@@ -1304,8 +1367,33 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
         contentTableView.onSingleClickRow = { [weak self] row in
             guard let self = self else { return }
             let list = self.currentListItems
-            guard row >= 0 && row < list.count, case .media(let m) = list[row] else { return }
-            self.delegate?.didSelectMediaItemForSourcePreview(m)
+            guard row >= 0 && row < list.count else { return }
+            switch list[row] {
+            case .media(let m):
+                self.delegate?.didSelectMediaItemForSourcePreview(m)
+            case .musicTrack(let tr):
+                self.delegate?.didSelectMusicTrackForSourcePreview(tr)
+            default:
+                break
+            }
+        }
+        contentTableView.onSlowClickRowText = { [weak self] row, col in
+            guard let self = self else { return }
+            guard col >= 0 && col < self.contentTableView.tableColumns.count else { return }
+            let colId = self.contentTableView.tableColumns[col].identifier.rawValue
+            guard colId == "Name" else { return }
+            let list = self.currentListItems
+            guard row >= 0 && row < list.count else { return }
+            switch list[row] {
+            case .timeline(_, let idx):
+                self.showRenameTimelineDialog(timelineIndex: idx)
+            case .folder(let f):
+                self.showRenameFolderDialog(folder: f)
+            case .media(let m):
+                self.renameMediaItemInPlace(media: m)
+            case .musicTrack:
+                break
+            }
         }
         contentTableView.onRightClick = { [weak self] event, row in
             self?.showContentContextMenu(forRow: row, event: event)
@@ -1338,8 +1426,11 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
                 self?.delegate?.didSelectMediaItemForSourcePreview(item)
             }
         }
-        gridView.onMusicTrackSelected = { [weak self] _, _ in
+        gridView.onMusicTrackSelected = { [weak self] track, modifiers in
             self?.delegate?.didActivateSection(.mediaPool)
+            if !modifiers.contains(.command) && !modifiers.contains(.shift) {
+                self?.delegate?.didSelectMusicTrackForSourcePreview(track)
+            }
         }
         gridView.onOrientationChanged = { [weak self] item, orient in
             if let idx = self?.mediaItems.firstIndex(where: { $0.id == item.id }) {
@@ -2140,6 +2231,12 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
             }
         ]
         if isProjectRootMenu || (defaultParentFolderId == nil && isProjectRootSelected && activeSmartFolder == nil) {
+            if isProjectRootMenu {
+                items.append(.separator)
+                items.append(.action(title: "Rinomina progetto...", icon: .pencil) { [weak self] in
+                    self?.showRenameProjectDialog()
+                })
+            }
             items.append(.separator)
             items.append(.action(title: "Ricollega clip...", icon: .link, iconColor: .systemCyan) { [weak self] in
                 self?.relinkAllProjectMedia()
@@ -2486,6 +2583,7 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
     }
 
     @objc private func onSidebarDoubleClicked() {
+        sidebarTableView.cancelPendingSlowRename()
         delegate?.didActivateSection(.mediaPool)
         let row = sidebarTableView.clickedRow
         let rows = folderSidebarRows
@@ -2494,7 +2592,7 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
         case .projectRoot:
             showRenameProjectDialog()
         case .folder(let folder, _):
-            showRenameFolderDialog(folder: folder)
+            showRenameFolderDialog(folder: folder, preferSidebar: true)
         case .smart, .smartVideoFPS:
             break
         }
@@ -2973,12 +3071,94 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
 
     private func showTimelineSettingsDialog(for timeline: TimelineModel) {
         delegate?.didActivateSection(.mediaPool)
+        let oldFps = timeline.format.fps
         if let updatedFormat = TimelineSettingsDialog.runModal(for: timeline, on: view.window) {
-            timeline.format = updatedFormat
+            let conv = timeline.applyFormatConversion(to: updatedFormat)
             delegate?.didUpdateTimelineFormat(timeline)
             refreshMediaPoolDisplay()
-            DebugLogger.shared.log("Impostazioni timeline '\(timeline.name)' aggiornate: \(updatedFormat.name) (\(updatedFormat.fps) fps)", level: .info)
+            if conv.fpsChanged {
+                DebugLogger.shared.log(
+                    "Conversione timeline '\(timeline.name)': \(TimelineModel.formatFPSLabel(oldFps)) -> \(TimelineModel.formatFPSLabel(updatedFormat.fps))fps (\(conv.adjustedClips) clip riallineate) | \(updatedFormat.name).",
+                    level: .info
+                )
+            } else {
+                DebugLogger.shared.log("Impostazioni timeline '\(timeline.name)' aggiornate: \(updatedFormat.name) (\(updatedFormat.fps) fps)", level: .info)
+            }
         }
+    }
+
+    @discardableResult
+    public func renameSelectedPoolItemInPlace() -> Bool {
+        guard timelineGridContainer.isHidden else { return false }
+
+        if view.window?.firstResponder === sidebarTableView,
+           sidebarTableView.selectedRowIndexes.count == 1,
+           let sRow = sidebarTableView.selectedRowIndexes.first,
+           sRow >= 0, sRow < folderSidebarRows.count {
+            switch folderSidebarRows[sRow] {
+            case .projectRoot:
+                showRenameProjectDialog()
+                return true
+            case .folder(let folder, _):
+                showRenameFolderDialog(folder: folder, preferSidebar: true)
+                return true
+            case .smart, .smartVideoFPS:
+                return false
+            }
+        }
+
+        let list = currentListItems
+        if currentViewMode == .grid {
+            if gridView.selectedItemIds.count == 1, let selId = gridView.selectedItemIds.first,
+               let entry = list.first(where: { $0.deletableId == selId }) {
+                switch entry {
+                case .timeline(_, let idx):
+                    showRenameTimelineDialog(timelineIndex: idx)
+                    return true
+                case .folder(let folder):
+                    showRenameFolderDialog(folder: folder)
+                    return true
+                case .media(let media):
+                    renameMediaItemInPlace(media: media)
+                    return true
+                case .musicTrack:
+                    return false
+                }
+            }
+        } else if contentTableView.selectedRowIndexes.count == 1,
+                  let row = contentTableView.selectedRowIndexes.first,
+                  row >= 0, row < list.count {
+            switch list[row] {
+            case .timeline(_, let idx):
+                showRenameTimelineDialog(timelineIndex: idx)
+                return true
+            case .folder(let folder):
+                showRenameFolderDialog(folder: folder)
+                return true
+            case .media(let media):
+                renameMediaItemInPlace(media: media)
+                return true
+            case .musicTrack:
+                return false
+            }
+        }
+
+        if sidebarTableView.selectedRowIndexes.count == 1,
+           let sRow = sidebarTableView.selectedRowIndexes.first,
+           sRow >= 0, sRow < folderSidebarRows.count {
+            switch folderSidebarRows[sRow] {
+            case .projectRoot:
+                showRenameProjectDialog()
+                return true
+            case .folder(let folder, _):
+                showRenameFolderDialog(folder: folder, preferSidebar: true)
+                return true
+            case .smart, .smartVideoFPS:
+                return false
+            }
+        }
+
+        return false
     }
 
     private func showRenameProjectDialog() {
@@ -2987,6 +3167,7 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
         beginInlineRename(in: sidebarTableView, row: rootRow, initialText: EditorProject.shared.projectName) { [weak self] name in
             EditorProject.shared.projectName = name
             self?.refreshMediaPoolDisplay()
+            self?.delegate?.didRenameProject(name)
         }
     }
 
@@ -3745,6 +3926,7 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
     }
 
     @objc private func onTableRowDoubleClicked() {
+        contentTableView.cancelPendingSlowRename()
         delegate?.didActivateSection(.mediaPool)
         let row = contentTableView.clickedRow
         let list = currentListItems
@@ -3810,7 +3992,8 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
                 let cell = makeSidebarCell(for: tableView, indent: 0)
                 cell.imageView?.image = Lucide.image(.layers, size: 14, color: .labelColor)
                 let rootCount = unfiledMediaItems.count
-                cell.textField?.stringValue = "Progetto (\(rootCount))"
+                let projTitle = EditorProject.shared.projectName.trimmingCharacters(in: .whitespacesAndNewlines)
+                cell.textField?.stringValue = "\(projTitle.isEmpty ? "Progetto" : projTitle) (\(rootCount))"
                 cell.textField?.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
                 cell.textField?.textColor = .labelColor
                 return cell

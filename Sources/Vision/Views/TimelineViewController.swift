@@ -108,17 +108,77 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
     private var preDropVideoTrackCount: Int = 1
     private var preDropAudioTrackCount: Int = 1
 
-    // Clip Edge Trimming Gesture state
+    // Clip Edge Trimming & Roll Edit Gesture state
+    private struct RollCutTarget: Equatable {
+        let leftClipId: UUID
+        let rightClipId: UUID
+        let isVideo: Bool
+        let trackIndex: Int
+        let cutSeconds: Double
+    }
     private var trackingArea: NSTrackingArea?
     private var hoveredClipId: UUID? = nil
     private var hoveredClipEdge: ClipEdge? = nil
+    private var hoveredRollCut: RollCutTarget? = nil
     private var isTrimmingEdge: Bool = false
+    private var isRollTrimming: Bool = false
     private var didTrimCurrentEdge: Bool = false
     private var activeTrimClipId: UUID? = nil
+    private var rollCutLeftClipId: UUID? = nil
+    private var rollCutRightClipId: UUID? = nil
     private var activeTrimIsStart: Bool = false
     private var activeTrimIsVideo: Bool = true
     private var trimStartAnchorX: CGFloat = 0
     private var trimInitialEdgeTimeSec: Double = 0
+    private var trimPreDragVideoTracks: [TimelineTrack] = []
+    private var trimPreDragAudioTracks: [TimelineTrack] = []
+    private lazy var rollTrimCursor: NSCursor = Self.makeRollTrimCursor()
+
+    private static func makeRollTrimCursor() -> NSCursor {
+        let size = NSSize(width: 24, height: 24)
+        let image = NSImage(size: size, flipped: false) { rect in
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return true }
+            ctx.setAllowsAntialiasing(true)
+            let midY = rect.midY
+            let midX = rect.midX
+
+            func drawShape(stroke: Bool) {
+                let path = CGMutablePath()
+                // Due barre centrali del taglio (| |)
+                path.move(to: CGPoint(x: midX - 2.0, y: midY - 7.0))
+                path.addLine(to: CGPoint(x: midX - 2.0, y: midY + 7.0))
+                path.move(to: CGPoint(x: midX + 2.0, y: midY - 7.0))
+                path.addLine(to: CGPoint(x: midX + 2.0, y: midY + 7.0))
+                // Freccia sinistra (◀)
+                path.move(to: CGPoint(x: midX - 4.5, y: midY - 4.0))
+                path.addLine(to: CGPoint(x: midX - 9.5, y: midY))
+                path.addLine(to: CGPoint(x: midX - 4.5, y: midY + 4.0))
+                // Freccia destra (▶)
+                path.move(to: CGPoint(x: midX + 4.5, y: midY - 4.0))
+                path.addLine(to: CGPoint(x: midX + 9.5, y: midY))
+                path.addLine(to: CGPoint(x: midX + 4.5, y: midY + 4.0))
+
+                ctx.addPath(path)
+                if stroke {
+                    ctx.setStrokeColor(NSColor.black.withAlphaComponent(0.9).cgColor)
+                    ctx.setLineWidth(3.2)
+                    ctx.setLineCap(.round)
+                    ctx.setLineJoin(.round)
+                    ctx.strokePath()
+                } else {
+                    ctx.setStrokeColor(NSColor.white.cgColor)
+                    ctx.setLineWidth(1.6)
+                    ctx.setLineCap(.round)
+                    ctx.setLineJoin(.round)
+                    ctx.strokePath()
+                }
+            }
+            drawShape(stroke: true)
+            drawShape(stroke: false)
+            return true
+        }
+        return NSCursor(image: image, hotSpot: NSPoint(x: 12, y: 12))
+    }
 
     // Interactive Marker & Bar Drag/Delete state
     fileprivate struct MarkerTarget: Equatable {
@@ -1478,13 +1538,18 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
             }
         }
 
-        // Draw [ or ] edge brackets on hover or active edge trimming
-        let isStartHover = (hoveredClipId == clip.id && hoveredClipEdge == .start) || (isTrimmingEdge && activeTrimClipId == clip.id && activeTrimIsStart)
-        let isEndHover = (hoveredClipId == clip.id && hoveredClipEdge == .end) || (isTrimmingEdge && activeTrimClipId == clip.id && !activeTrimIsStart)
+        // Draw [ or ] edge brackets on hover or active edge / roll trimming
+        let isStartRoll = (hoveredRollCut?.rightClipId == clip.id) || (isTrimmingEdge && isRollTrimming && rollCutRightClipId == clip.id)
+        let isEndRoll = (hoveredRollCut?.leftClipId == clip.id) || (isTrimmingEdge && isRollTrimming && rollCutLeftClipId == clip.id)
+        let isStartHover = isStartRoll || (hoveredClipId == clip.id && hoveredClipEdge == .start) || (isTrimmingEdge && !isRollTrimming && activeTrimClipId == clip.id && activeTrimIsStart)
+        let isEndHover = isEndRoll || (hoveredClipId == clip.id && hoveredClipEdge == .end) || (isTrimmingEdge && !isRollTrimming && activeTrimClipId == clip.id && !activeTrimIsStart)
 
         if isStartHover {
             ctx.saveGState()
-            ctx.setStrokeColor(NSColor(calibratedRed: 0.1, green: 0.95, blue: 1.0, alpha: 1.0).cgColor)
+            let strokeColor = isStartRoll
+                ? NSColor(calibratedRed: 1.0, green: 0.78, blue: 0.16, alpha: 1.0).cgColor
+                : NSColor(calibratedRed: 0.1, green: 0.95, blue: 1.0, alpha: 1.0).cgColor
+            ctx.setStrokeColor(strokeColor)
             ctx.setLineWidth(2.5)
             let bPath = CGMutablePath()
             bPath.move(to: CGPoint(x: x + 8, y: y + 2))
@@ -1498,7 +1563,10 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
 
         if isEndHover {
             ctx.saveGState()
-            ctx.setStrokeColor(NSColor(calibratedRed: 0.1, green: 0.95, blue: 1.0, alpha: 1.0).cgColor)
+            let strokeColor = isEndRoll
+                ? NSColor(calibratedRed: 1.0, green: 0.78, blue: 0.16, alpha: 1.0).cgColor
+                : NSColor(calibratedRed: 0.1, green: 0.95, blue: 1.0, alpha: 1.0).cgColor
+            ctx.setStrokeColor(strokeColor)
             ctx.setLineWidth(2.5)
             let bPath = CGMutablePath()
             bPath.move(to: CGPoint(x: x + w - 8, y: y + 2))
@@ -2124,12 +2192,54 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
         return deleted
     }
 
+    private func rollCutHitTest(at localPoint: CGPoint, sepY: CGFloat) -> RollCutTarget? {
+        guard !model.isAlbumMode, !model.isSmartFilterActive else { return nil }
+        let cutHalfWidth: CGFloat = 5.0
+
+        func checkTracks(_ tracks: [TimelineTrack], isVideo: Bool) -> RollCutTarget? {
+            for track in tracks where !track.isLocked {
+                let trackH = isVideo ? heightForVideoTrack(track.id) : heightForAudioTrack(track.id)
+                let trackY = isVideo ? yForVideoTrack(track.id, sepY: sepY) : yForAudioTrack(track.id, sepY: sepY)
+                guard localPoint.y >= trackY && localPoint.y <= trackY + trackH else { continue }
+
+                let displayed = model.displayedClips(isVideo: isVideo, trackIndex: track.id)
+                    .sorted { CMTimeCompare($0.displayStart, $1.displayStart) < 0 }
+                guard displayed.count >= 2 else { continue }
+
+                for i in 0..<(displayed.count - 1) {
+                    let left = displayed[i]
+                    let right = displayed[i + 1]
+                    guard !left.clip.isEffectivelyLocked && !right.clip.isEffectivelyLocked else { continue }
+
+                    let leftEndSec = CMTimeGetSeconds(CMTimeAdd(left.displayStart, left.clip.duration))
+                    let rightStartSec = CMTimeGetSeconds(right.displayStart)
+                    guard abs(rightStartSec - leftEndSec) <= 0.015 else { continue }
+
+                    let cutX = headerWidth + CGFloat(((leftEndSec + rightStartSec) * 0.5) * pixelsPerSecond)
+                    if abs(localPoint.x - cutX) <= cutHalfWidth {
+                        return RollCutTarget(
+                            leftClipId: left.clip.id,
+                            rightClipId: right.clip.id,
+                            isVideo: isVideo,
+                            trackIndex: track.id,
+                            cutSeconds: rightStartSec
+                        )
+                    }
+                }
+            }
+            return nil
+        }
+
+        return checkTracks(model.videoTracks, isVideo: true) ?? checkTracks(model.audioTracks, isVideo: false)
+    }
+
     public override func mouseMoved(with event: NSEvent) {
         if model.isAlbumMode {
-            if hoveredClipEdge != nil || hoveredClipId != nil || hoveredMarker != nil {
+            if hoveredClipEdge != nil || hoveredClipId != nil || hoveredMarker != nil || hoveredRollCut != nil {
                 hoveredClipId = nil
                 hoveredClipEdge = nil
                 hoveredMarker = nil
+                hoveredRollCut = nil
                 needsDisplay = true
             }
             NSCursor.arrow.set()
@@ -2145,12 +2255,28 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
             needsDisplay = true
         }
         if markerHit != nil {
+            if hoveredClipEdge != nil || hoveredClipId != nil || hoveredRollCut != nil {
+                hoveredClipId = nil
+                hoveredClipEdge = nil
+                hoveredRollCut = nil
+                needsDisplay = true
+            }
+            NSCursor.resizeLeftRight.set()
+            return
+        }
+
+        let rollHit = rollCutHitTest(at: localPoint, sepY: sepY)
+        if rollHit != hoveredRollCut {
+            hoveredRollCut = rollHit
+            needsDisplay = true
+        }
+        if rollHit != nil {
             if hoveredClipEdge != nil || hoveredClipId != nil {
                 hoveredClipId = nil
                 hoveredClipEdge = nil
                 needsDisplay = true
             }
-            NSCursor.resizeLeftRight.set()
+            rollTrimCursor.set()
             return
         }
 
@@ -2232,8 +2358,12 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
             NSCursor.resizeUpDown.set()
         } else if isHandPanning {
             NSCursor.closedHand.set()
+        } else if isTrimmingEdge && isRollTrimming {
+            rollTrimCursor.set()
         } else if markerHitTest(at: localPoint) != nil {
             NSCursor.resizeLeftRight.set()
+        } else if hoveredRollCut != nil {
+            rollTrimCursor.set()
         } else if let edge = hoveredClipEdge {
             switch edge {
             case .start: NSCursor.resizeLeft.set()
@@ -2297,6 +2427,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
     public override func mouseExited(with event: NSEvent) {
         hoveredClipId = nil
         hoveredClipEdge = nil
+        hoveredRollCut = nil
         hoveredMarker = nil
         NSCursor.arrow.set()
         needsDisplay = true
@@ -2443,6 +2574,27 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
             return
         }
 
+        // 2b. Straddling cut between two adjacent clips -> Dual-edge Roll Trim
+        if !isShift && !isCommand && !isTabKeyHeld && event.clickCount == 1,
+           let rollTarget = rollCutHitTest(at: localPoint, sepY: sepY) {
+            isTrimmingEdge = true
+            isRollTrimming = true
+            didTrimCurrentEdge = false
+            activeTrimClipId = nil
+            rollCutLeftClipId = rollTarget.leftClipId
+            rollCutRightClipId = rollTarget.rightClipId
+            activeTrimIsVideo = rollTarget.isVideo
+            trimStartAnchorX = localPoint.x
+            trimInitialEdgeTimeSec = rollTarget.cutSeconds
+            trimPreDragVideoTracks = model.videoTracks
+            trimPreDragAudioTracks = model.audioTracks
+            dragInitialPoint = localPoint
+            model.selectedClipIds = [rollTarget.leftClipId, rollTarget.rightClipId]
+            rollTrimCursor.set()
+            needsDisplay = true
+            return
+        }
+
         // 3. Clicked on a Video Clip
         for track in model.videoTracks {
             let trackH = heightForVideoTrack(track.id)
@@ -2505,23 +2657,29 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
                             let edgeMargin: CGFloat = 8.0
                             if localPoint.x <= clipX + edgeMargin {
                                 isTrimmingEdge = true
+                                isRollTrimming = false
                                 didTrimCurrentEdge = false
                                 activeTrimClipId = clip.id
                                 activeTrimIsStart = true
                                 activeTrimIsVideo = true
                                 trimStartAnchorX = localPoint.x
                                 trimInitialEdgeTimeSec = CMTimeGetSeconds(clip.timelineStart)
+                                trimPreDragVideoTracks = model.videoTracks
+                                trimPreDragAudioTracks = model.audioTracks
                                 dragInitialPoint = localPoint
                                 needsDisplay = true
                                 return
                             } else if localPoint.x >= clipX + clipW - edgeMargin {
                                 isTrimmingEdge = true
+                                isRollTrimming = false
                                 didTrimCurrentEdge = false
                                 activeTrimClipId = clip.id
                                 activeTrimIsStart = false
                                 activeTrimIsVideo = true
                                 trimStartAnchorX = localPoint.x
                                 trimInitialEdgeTimeSec = CMTimeGetSeconds(clip.timelineEnd)
+                                trimPreDragVideoTracks = model.videoTracks
+                                trimPreDragAudioTracks = model.audioTracks
                                 dragInitialPoint = localPoint
                                 needsDisplay = true
                                 return
@@ -2634,23 +2792,29 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
                             let edgeMargin: CGFloat = 8.0
                             if localPoint.x <= clipX + edgeMargin {
                                 isTrimmingEdge = true
+                                isRollTrimming = false
                                 didTrimCurrentEdge = false
                                 activeTrimClipId = clip.id
                                 activeTrimIsStart = true
                                 activeTrimIsVideo = false
                                 trimStartAnchorX = localPoint.x
                                 trimInitialEdgeTimeSec = CMTimeGetSeconds(clip.timelineStart)
+                                trimPreDragVideoTracks = model.videoTracks
+                                trimPreDragAudioTracks = model.audioTracks
                                 dragInitialPoint = localPoint
                                 needsDisplay = true
                                 return
                             } else if localPoint.x >= clipX + clipW - edgeMargin {
                                 isTrimmingEdge = true
+                                isRollTrimming = false
                                 didTrimCurrentEdge = false
                                 activeTrimClipId = clip.id
                                 activeTrimIsStart = false
                                 activeTrimIsVideo = false
                                 trimStartAnchorX = localPoint.x
                                 trimInitialEdgeTimeSec = CMTimeGetSeconds(clip.timelineEnd)
+                                trimPreDragVideoTracks = model.videoTracks
+                                trimPreDragAudioTracks = model.audioTracks
                                 dragInitialPoint = localPoint
                                 needsDisplay = true
                                 return
@@ -2917,84 +3081,117 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
             return
         }
 
-        if isTrimmingEdge, let clipId = activeTrimClipId {
-            if model.isCageLockActive && model.isSnappingActive && activeTrimIsVideo && !model.activeCageIntervals().isEmpty {
-                let targetX = max(headerWidth, localPoint.x)
-                let cursorSec = max(0, Double(targetX - headerWidth) / pixelsPerSecond)
-                let didTrim = model.trimClipEdgeInCages(
-                    clipId: clipId,
-                    isStart: activeTrimIsStart,
-                    targetTimeSeconds: cursorSec
-                )
-                if didTrim {
-                    didTrimCurrentEdge = true
-                    dragInitialPoint = localPoint
-                    updateWidth()
-                    needsDisplay = true
-                }
-            } else if !activeTrimIsVideo && model.isSnappingActive {
-                let rawEdgeSec = max(0.0, trimInitialEdgeTimeSec + Double(localPoint.x - trimStartAnchorX) / pixelsPerSecond)
-                let snapThresholdSec = 10.0 / pixelsPerSecond
-                var focalPts = model.timelineFocalPoints(excludingClipIds: [clipId])
-                let playheadSec = CMTimeGetSeconds(playbackController.currentTime)
-                if playheadSec.isFinite && playheadSec >= 0 {
-                    focalPts.append(playheadSec)
-                }
+        if isTrimmingEdge {
+            // Ripristina SEMPRE lo stato iniziale del grab così eventuali sovrascritture/spostamenti reversibili
+            // nella stessa azione di drag non lasciano vuoti né accumulano micro-derive sui tagli successivi.
+            if !trimPreDragVideoTracks.isEmpty {
+                model.videoTracks = trimPreDragVideoTracks
+            }
+            if !trimPreDragAudioTracks.isEmpty {
+                model.audioTracks = trimPreDragAudioTracks
+            }
 
-                var bestPt: Double? = nil
-                var bestDiff = snapThresholdSec
-                for pt in focalPts {
-                    let diff = abs(rawEdgeSec - pt)
-                    if diff < bestDiff {
-                        bestDiff = diff
-                        bestPt = pt
+            let rawEdgeSec = max(0.0, trimInitialEdgeTimeSec + Double(localPoint.x - trimStartAnchorX) / pixelsPerSecond)
+
+            if isRollTrimming, let leftId = rollCutLeftClipId, let rightId = rollCutRightClipId {
+                var desiredEdgeSec = rawEdgeSec
+                if model.isSnappingActive {
+                    let snapThresholdSec = 10.0 / pixelsPerSecond
+                    var focalPts = model.timelineFocalPoints(excludingClipIds: [leftId, rightId])
+                    if model.isCageLockActive && activeTrimIsVideo {
+                        focalPts.append(contentsOf: model.activeCageBoundaries())
                     }
-                }
-
-                let desiredEdgeSec = bestPt ?? rawEdgeSec
-                activeSnapLineTime = bestPt.map { CMTime(seconds: $0, preferredTimescale: 600) }
-
-                var currentEdgeSec: Double? = nil
-                for track in model.audioTracks {
-                    if let c = track.clips.first(where: { $0.id == clipId }) {
-                        currentEdgeSec = activeTrimIsStart ? CMTimeGetSeconds(c.timelineStart) : CMTimeGetSeconds(c.timelineEnd)
-                        break
+                    let playheadSec = CMTimeGetSeconds(playbackController.currentTime)
+                    if playheadSec.isFinite && playheadSec >= 0 {
+                        focalPts.append(playheadSec)
                     }
-                }
-                if let curEdge = currentEdgeSec {
-                    let deltaSec = desiredEdgeSec - curEdge
-                    if abs(deltaSec) >= 0.0005 {
-                        let didTrim = model.trimClipEdge(
-                            clipId: clipId,
-                            isStart: activeTrimIsStart,
-                            deltaSeconds: deltaSec,
-                            isVideo: false
-                        )
-                        if didTrim {
-                            didTrimCurrentEdge = true
-                            dragInitialPoint = localPoint
-                            updateWidth()
+                    var bestPt: Double? = nil
+                    var bestDiff = snapThresholdSec
+                    for pt in focalPts {
+                        let diff = abs(rawEdgeSec - pt)
+                        if diff < bestDiff {
+                            bestDiff = diff
+                            bestPt = pt
                         }
                     }
+                    if let snapped = bestPt {
+                        desiredEdgeSec = snapped
+                    }
+                    activeSnapLineTime = bestPt.map { CMTime(seconds: $0, preferredTimescale: 600) }
+                } else {
+                    activeSnapLineTime = nil
                 }
+
+                let didRoll = model.rollTrimCut(
+                    leftClipId: leftId,
+                    rightClipId: rightId,
+                    deltaSeconds: desiredEdgeSec - trimInitialEdgeTimeSec,
+                    isVideo: activeTrimIsVideo,
+                    snapToCageBoundaries: false
+                )
+                if didRoll {
+                    didTrimCurrentEdge = true
+                }
+                rollTrimCursor.set()
+                updateWidth()
                 needsDisplay = true
-            } else {
-                activeSnapLineTime = nil
-                let deltaX = localPoint.x - dragInitialPoint.x
-                let deltaSec = Double(deltaX) / pixelsPerSecond
-                if abs(deltaSec) >= 0.001 {
-                    let didTrim = model.trimClipEdge(
+                return
+            }
+
+            if let clipId = activeTrimClipId {
+                if model.isCageLockActive && model.isSnappingActive && activeTrimIsVideo && !model.activeCageIntervals().isEmpty {
+                    let targetX = max(headerWidth, localPoint.x)
+                    let cursorSec = max(0, Double(targetX - headerWidth) / pixelsPerSecond)
+                    let didTrim = model.trimClipEdgeInCages(
                         clipId: clipId,
                         isStart: activeTrimIsStart,
-                        deltaSeconds: deltaSec,
-                        isVideo: activeTrimIsVideo
+                        targetTimeSeconds: cursorSec
                     )
                     if didTrim {
                         didTrimCurrentEdge = true
-                        dragInitialPoint = localPoint
-                        updateWidth()
-                        needsDisplay = true
                     }
+                    updateWidth()
+                    needsDisplay = true
+                } else {
+                    var desiredEdgeSec = rawEdgeSec
+                    if !activeTrimIsVideo && model.isSnappingActive {
+                        let snapThresholdSec = 10.0 / pixelsPerSecond
+                        var focalPts = model.timelineFocalPoints(excludingClipIds: [clipId])
+                        let playheadSec = CMTimeGetSeconds(playbackController.currentTime)
+                        if playheadSec.isFinite && playheadSec >= 0 {
+                            focalPts.append(playheadSec)
+                        }
+                        var bestPt: Double? = nil
+                        var bestDiff = snapThresholdSec
+                        for pt in focalPts {
+                            let diff = abs(rawEdgeSec - pt)
+                            if diff < bestDiff {
+                                bestDiff = diff
+                                bestPt = pt
+                            }
+                        }
+                        if let snapped = bestPt {
+                            desiredEdgeSec = snapped
+                        }
+                        activeSnapLineTime = bestPt.map { CMTime(seconds: $0, preferredTimescale: 600) }
+                    } else {
+                        activeSnapLineTime = nil
+                    }
+
+                    let totalDeltaSec = desiredEdgeSec - trimInitialEdgeTimeSec
+                    if abs(totalDeltaSec) >= 0.0005 {
+                        let didTrim = model.trimClipEdge(
+                            clipId: clipId,
+                            isStart: activeTrimIsStart,
+                            deltaSeconds: totalDeltaSec,
+                            isVideo: activeTrimIsVideo
+                        )
+                        if didTrim {
+                            didTrimCurrentEdge = true
+                        }
+                    }
+                    updateWidth()
+                    needsDisplay = true
                 }
             }
             return
@@ -3325,13 +3522,20 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
         }
 
         if isTrimmingEdge {
+            let wasRoll = isRollTrimming
             isTrimmingEdge = false
+            isRollTrimming = false
             let trimmed = didTrimCurrentEdge
             didTrimCurrentEdge = false
             activeTrimClipId = nil
+            rollCutLeftClipId = nil
+            rollCutRightClipId = nil
+            trimPreDragVideoTracks.removeAll()
+            trimPreDragAudioTracks.removeAll()
             updateWidth()
+            NSCursor.arrow.set()
             if trimmed {
-                notifyModified("Trim Bordo Clip")
+                notifyModified(wasRoll ? "Roll Taglio Simultaneo" : "Trim Bordo Clip")
             }
             needsDisplay = true
             return

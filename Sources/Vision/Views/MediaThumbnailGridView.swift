@@ -184,12 +184,17 @@ public final class MediaThumbnailCardView: NSView, NSDraggingSource {
     }
     public var isSelected: Bool = false {
         didSet {
+            if !isSelected {
+                cancelPendingRename()
+            }
             updateBorder()
         }
     }
 
     public var onDoubleClicked: (() -> Void)?
     public var onSelected: ((NSEvent.ModifierFlags) -> Void)?
+    public var onSlowClickRenameRequested: (() -> Void)?
+    public var canTriggerSlowClickRename: (() -> Bool)?
     public var onOrientationChanged: ((ClipOrientation) -> Void)?
     public var onMoveToFolder: ((UUID?) -> Void)?
     public var getAllSelectedItems: (() -> [MediaItem])?
@@ -227,6 +232,8 @@ public final class MediaThumbnailCardView: NSView, NSDraggingSource {
     private var isFolderDropTarget: Bool = false
     private var mouseDownLocation: NSPoint = .zero
     private var didMouseDownOnAlreadySelected: Bool = false
+    private var didMouseDownOnTitleBand: Bool = false
+    private var pendingRenameWorkItem: DispatchWorkItem?
 
     public init(gridItem: GridCardItem, sequenceNumber: Int = 1) {
         self.gridItem = gridItem
@@ -484,10 +491,31 @@ public final class MediaThumbnailCardView: NSView, NSDraggingSource {
         }
     }
 
+    deinit {
+        pendingRenameWorkItem?.cancel()
+    }
+
+    public func cancelPendingRename() {
+        pendingRenameWorkItem?.cancel()
+        pendingRenameWorkItem = nil
+    }
+
+    private var isRenameableItem: Bool {
+        switch gridItem {
+        case .timeline, .folder, .media:
+            return true
+        case .musicTrack:
+            return false
+        }
+    }
+
     // Drag-out handling (NSDraggingSource)
     public override func mouseDown(with event: NSEvent) {
+        cancelPendingRename()
         mouseDownLocation = event.locationInWindow
-        if event.clickCount == 2 {
+        if event.clickCount >= 2 {
+            didMouseDownOnAlreadySelected = false
+            didMouseDownOnTitleBand = false
             onDoubleClicked?()
             return
         }
@@ -495,25 +523,41 @@ public final class MediaThumbnailCardView: NSView, NSDraggingSource {
         let isMultiMod = event.modifierFlags.contains(.shift) || event.modifierFlags.contains(.command)
         if isSelected && !isMultiMod {
             didMouseDownOnAlreadySelected = true
+            let localPt = convert(event.locationInWindow, from: nil)
+            didMouseDownOnTitleBand = isRenameableItem && (localPt.y <= titleLabel.frame.maxY + 4.0)
         } else {
             didMouseDownOnAlreadySelected = false
+            didMouseDownOnTitleBand = false
             onSelected?(event.modifierFlags)
         }
     }
 
     public override func mouseUp(with event: NSEvent) {
         if didMouseDownOnAlreadySelected {
+            let wasTitleClick = didMouseDownOnTitleBand
             didMouseDownOnAlreadySelected = false
+            didMouseDownOnTitleBand = false
             let upPoint = event.locationInWindow
             let dist = hypot(upPoint.x - mouseDownLocation.x, upPoint.y - mouseDownLocation.y)
             if dist <= 4.0 {
                 onSelected?(event.modifierFlags)
+                if wasTitleClick, canTriggerSlowClickRename?() == true {
+                    let delay = min(max(0.22, NSEvent.doubleClickInterval), 0.38)
+                    let work = DispatchWorkItem { [weak self] in
+                        guard let self = self, self.isSelected, self.window != nil else { return }
+                        self.onSlowClickRenameRequested?()
+                    }
+                    pendingRenameWorkItem = work
+                    DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+                }
             }
         }
     }
 
     public override func mouseDragged(with event: NSEvent) {
+        cancelPendingRename()
         didMouseDownOnAlreadySelected = false
+        didMouseDownOnTitleBand = false
 
         let dragPoint = event.locationInWindow
         let dist = hypot(dragPoint.x - mouseDownLocation.x, dragPoint.y - mouseDownLocation.y)
@@ -643,6 +687,7 @@ public final class MediaThumbnailCardView: NSView, NSDraggingSource {
 
     // Context Menu
     public override func rightMouseDown(with event: NSEvent) {
+        cancelPendingRename()
         if !isSelected {
             onSelected?(event.modifierFlags)
         }
@@ -1076,6 +1121,26 @@ public final class MediaThumbnailGridView: NSView {
             card.getAllSelectedMusicTracks = { [weak self] in
                 guard let self = self else { return [] }
                 return self.musicTracks.filter { self.selectedItemIds.contains($0.stableUUID) }
+            }
+
+            card.canTriggerSlowClickRename = { [weak self, weak card] in
+                guard let self = self, let card = card else { return false }
+                return self.selectedItemIds.count == 1 && self.selectedItemIds.contains(card.gridItem.id)
+            }
+
+            card.onSlowClickRenameRequested = { [weak self, weak card] in
+                guard let self = self, let card = card else { return }
+                guard self.selectedItemIds.count == 1 && self.selectedItemIds.contains(card.gridItem.id) else { return }
+                switch card.gridItem {
+                case .timeline(_, let idx):
+                    self.onRenameTimeline?(idx)
+                case .folder(let f):
+                    self.onRenameFolder?(f)
+                case .media(let m):
+                    self.onRenameMedia?(m)
+                case .musicTrack:
+                    break
+                }
             }
 
             card.onDoubleClicked = { [weak self, weak card] in

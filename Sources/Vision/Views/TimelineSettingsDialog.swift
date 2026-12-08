@@ -16,7 +16,7 @@ public final class TimelineSettingsDialog {
     @discardableResult
     public static func runModal(for timeline: TimelineModel, on parentWindow: NSWindow? = nil) -> TimelineFormat? {
         let panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 420, height: 270),
+            contentRect: NSRect(x: 0, y: 0, width: 440, height: 290),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -49,7 +49,7 @@ public final class TimelineSettingsDialog {
         return controller.resultingFormat
     }
 
-    private final class DialogController: NSViewController {
+    private final class DialogController: NSViewController, NSTextFieldDelegate {
         private let timeline: TimelineModel
         private weak var panel: NSPanel?
         var resultingFormat: TimelineFormat?
@@ -57,7 +57,9 @@ public final class TimelineSettingsDialog {
         private let presetPopUp = VisionDropdownButton()
         private let widthField = NSTextField()
         private let heightField = NSTextField()
+        private let swapDimsBtn = IconActionButton(toolTip: "Scambia larghezza e altezza", isToggleMode: false)
         private let fpsPopUp = VisionDropdownButton()
+        private let conversionHintLbl = NSTextField(labelWithString: "")
         private var isUpdatingFields = false
 
         init(timeline: TimelineModel, panel: NSPanel?) {
@@ -78,7 +80,7 @@ public final class TimelineSettingsDialog {
         required init?(coder: NSCoder) { fatalError() }
 
         override func loadView() {
-            let root = NSView(frame: NSRect(x: 0, y: 0, width: 420, height: 270))
+            let root = NSView(frame: NSRect(x: 0, y: 0, width: 440, height: 290))
             root.wantsLayer = true
             root.layer?.backgroundColor = NSColor(calibratedWhite: 0.085, alpha: 1.0).cgColor
             self.view = root
@@ -110,8 +112,10 @@ public final class TimelineSettingsDialog {
             configureNumberField(heightField, value: Int(timeline.format.size.height))
             widthField.target = self
             widthField.action = #selector(onCustomDimensionEdited)
+            widthField.delegate = self
             heightField.target = self
             heightField.action = #selector(onCustomDimensionEdited)
+            heightField.delegate = self
 
             let timesLbl = NSTextField(labelWithString: "×")
             timesLbl.font = NSFont.systemFont(ofSize: 13, weight: .medium)
@@ -123,7 +127,14 @@ public final class TimelineSettingsDialog {
             pxLbl.textColor = NSColor(calibratedWhite: 0.55, alpha: 1.0)
             pxLbl.translatesAutoresizingMaskIntoConstraints = false
 
-            let resStack = NSStackView(views: [widthField, timesLbl, heightField, pxLbl])
+            swapDimsBtn.image = Lucide.template(.arrowLeftRight, size: 13)
+            swapDimsBtn.activeTintColor = .white
+            swapDimsBtn.inactiveTintColor = NSColor(calibratedWhite: 0.85, alpha: 1.0)
+            swapDimsBtn.target = self
+            swapDimsBtn.action = #selector(onSwapDimensions)
+            swapDimsBtn.translatesAutoresizingMaskIntoConstraints = false
+
+            let resStack = NSStackView(views: [widthField, timesLbl, heightField, pxLbl, swapDimsBtn])
             resStack.orientation = .horizontal
             resStack.spacing = 6
             resStack.translatesAutoresizingMaskIntoConstraints = false
@@ -137,6 +148,10 @@ public final class TimelineSettingsDialog {
             fpsPopUp.onSelectionChanged = { [weak self] _, _ in
                 self?.onFpsChanged()
             }
+
+            conversionHintLbl.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
+            conversionHintLbl.textColor = NSColor(calibratedRed: 0.36, green: 0.78, blue: 1.0, alpha: 1.0)
+            conversionHintLbl.translatesAutoresizingMaskIntoConstraints = false
 
             syncControlsFromFormat(timeline.format)
 
@@ -160,6 +175,7 @@ public final class TimelineSettingsDialog {
             root.addSubview(resStack)
             root.addSubview(fpsLbl)
             root.addSubview(fpsPopUp)
+            root.addSubview(conversionHintLbl)
             root.addSubview(btnStack)
 
             NSLayoutConstraint.activate([
@@ -183,8 +199,10 @@ public final class TimelineSettingsDialog {
 
                 resStack.centerYAnchor.constraint(equalTo: resLbl.centerYAnchor),
                 resStack.leadingAnchor.constraint(equalTo: resLbl.trailingAnchor, constant: 10),
-                widthField.widthAnchor.constraint(equalToConstant: 80),
-                heightField.widthAnchor.constraint(equalToConstant: 80),
+                widthField.widthAnchor.constraint(equalToConstant: 78),
+                heightField.widthAnchor.constraint(equalToConstant: 78),
+                swapDimsBtn.widthAnchor.constraint(equalToConstant: 26),
+                swapDimsBtn.heightAnchor.constraint(equalToConstant: 24),
 
                 fpsLbl.topAnchor.constraint(equalTo: resLbl.bottomAnchor, constant: 20),
                 fpsLbl.leadingAnchor.constraint(equalTo: titleLbl.leadingAnchor),
@@ -193,6 +211,10 @@ public final class TimelineSettingsDialog {
                 fpsPopUp.centerYAnchor.constraint(equalTo: fpsLbl.centerYAnchor),
                 fpsPopUp.leadingAnchor.constraint(equalTo: fpsLbl.trailingAnchor, constant: 10),
                 fpsPopUp.widthAnchor.constraint(equalToConstant: 140),
+
+                conversionHintLbl.topAnchor.constraint(equalTo: fpsPopUp.bottomAnchor, constant: 10),
+                conversionHintLbl.leadingAnchor.constraint(equalTo: fpsPopUp.leadingAnchor),
+                conversionHintLbl.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -22),
 
                 btnStack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -18),
                 btnStack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -22),
@@ -220,6 +242,23 @@ public final class TimelineSettingsDialog {
             field.translatesAutoresizingMaskIntoConstraints = false
         }
 
+        private func syncPresetSelection(width w: Double, height h: Double, fps: Float) {
+            if let idx = TimelineFormat.presets.firstIndex(where: {
+                abs(Double($0.size.width) - w) < 1 &&
+                abs(Double($0.size.height) - h) < 1 &&
+                abs($0.fps - fps) < 0.05
+            }) {
+                presetPopUp.selectItem(at: idx)
+            } else if let idx = TimelineFormat.presets.firstIndex(where: {
+                abs(Double($0.size.width) - w) < 1 &&
+                abs(Double($0.size.height) - h) < 1
+            }) {
+                presetPopUp.selectItem(at: idx)
+            } else {
+                presetPopUp.selectItem(at: TimelineFormat.presets.count)
+            }
+        }
+
         private func syncControlsFromFormat(_ format: TimelineFormat) {
             isUpdatingFields = true
             defer { isUpdatingFields = false }
@@ -227,25 +266,27 @@ public final class TimelineSettingsDialog {
             widthField.stringValue = "\(Int(format.size.width))"
             heightField.stringValue = "\(Int(format.size.height))"
 
-            if let idx = TimelineFormat.presets.firstIndex(where: {
-                abs($0.size.width - format.size.width) < 1 &&
-                abs($0.size.height - format.size.height) < 1 &&
-                abs($0.fps - format.fps) < 0.05
-            }) {
-                presetPopUp.selectItem(at: idx)
-            } else if let idx = TimelineFormat.presets.firstIndex(where: {
-                abs($0.size.width - format.size.width) < 1 &&
-                abs($0.size.height - format.size.height) < 1
-            }) {
-                presetPopUp.selectItem(at: idx)
-            } else {
-                presetPopUp.selectItem(at: TimelineFormat.presets.count)
-            }
+            syncPresetSelection(width: Double(format.size.width), height: Double(format.size.height), fps: format.fps)
 
             if let fpsIdx = TimelineSettingsDialog.fpsChoices.firstIndex(where: { abs($0.value - format.fps) < 0.05 }) {
                 fpsPopUp.selectItem(at: fpsIdx)
             } else {
-                fpsPopUp.selectItem(at: 4) // 30 fps fallback
+                fpsPopUp.selectItem(at: 2) // 25 fps fallback
+            }
+            updateConversionHint()
+        }
+
+        private func updateConversionHint() {
+            let fpsIdx = max(0, min(TimelineSettingsDialog.fpsChoices.count - 1, fpsPopUp.selectedIndex))
+            let targetFps = TimelineSettingsDialog.fpsChoices[fpsIdx].value
+            if abs(targetFps - timeline.format.fps) >= 0.05 {
+                let fromStr = TimelineModel.formatFPSLabel(timeline.format.fps)
+                let toStr = TimelineModel.formatFPSLabel(targetFps)
+                conversionHintLbl.stringValue = "Conversione frame rate: \(fromStr) → \(toStr) fps (riallinea tagli e tracce)"
+                conversionHintLbl.isHidden = false
+            } else {
+                conversionHintLbl.stringValue = ""
+                conversionHintLbl.isHidden = true
             }
         }
 
@@ -257,14 +298,38 @@ public final class TimelineSettingsDialog {
             syncControlsFromFormat(chosen)
         }
 
+        @objc private func onSwapDimensions() {
+            guard !isUpdatingFields else { return }
+            isUpdatingFields = true
+            defer { isUpdatingFields = false }
+            let curW = widthField.stringValue
+            let curH = heightField.stringValue
+            widthField.stringValue = curH
+            heightField.stringValue = curW
+
+            let w = Double(curH) ?? Double(timeline.format.size.width)
+            let h = Double(curW) ?? Double(timeline.format.size.height)
+            let fpsIdx = max(0, min(TimelineSettingsDialog.fpsChoices.count - 1, fpsPopUp.selectedIndex))
+            let fps = TimelineSettingsDialog.fpsChoices[fpsIdx].value
+            syncPresetSelection(width: w, height: h, fps: fps)
+        }
+
+        func controlTextDidChange(_ obj: Notification) {
+            onCustomDimensionEdited()
+        }
+
         @objc private func onCustomDimensionEdited() {
             guard !isUpdatingFields else { return }
-            presetPopUp.selectItem(at: TimelineFormat.presets.count)
+            let w = Double(widthField.stringValue) ?? Double(timeline.format.size.width)
+            let h = Double(heightField.stringValue) ?? Double(timeline.format.size.height)
+            let fpsIdx = max(0, min(TimelineSettingsDialog.fpsChoices.count - 1, fpsPopUp.selectedIndex))
+            let fps = TimelineSettingsDialog.fpsChoices[fpsIdx].value
+            syncPresetSelection(width: w, height: h, fps: fps)
         }
 
         @objc private func onFpsChanged() {
-            // Keep preset if resolution matches, or mark custom if FPS differs from preset
             guard !isUpdatingFields else { return }
+            updateConversionHint()
             let idx = presetPopUp.selectedIndex
             let fpsIdx = fpsPopUp.selectedIndex
             guard idx >= 0 && idx < TimelineFormat.presets.count,

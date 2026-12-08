@@ -535,7 +535,7 @@ public final class ProjectDatabase: @unchecked Sendable {
         let createdTs = doc.createdAt.timeIntervalSince1970
         let updatedTs = doc.updatedAt.timeIntervalSince1970
         let primaryTimeline = doc.timelines.indices.contains(doc.activeTimelineIndex) ? doc.timelines[doc.activeTimelineIndex] : doc.timelines.first
-        let fps = primaryTimeline?.fps ?? 30.0
+        let fps = primaryTimeline?.fps ?? 25.0
         let width = Int(primaryTimeline?.width ?? 1920)
         let height = Int(primaryTimeline?.height ?? 1080)
         let tCount = doc.timelines.filter { !($0.isSelection ?? false) }.count

@@ -19,6 +19,7 @@ public final class PlayerViewController: NSViewController {
     // Proxy Playback Controls
     private let proxyToggleButton = IconActionButton(toolTip: "Riproduzione Proxy")
     private let proxyBadgeLabel = NSTextField(labelWithString: "⚡ PROXY")
+    private let speedBadgeLabel = NSTextField(labelWithString: "")
     public var onProxyToggled: (() -> Void)?
     public var hasAnyProxyProvider: (() -> Bool)?
 
@@ -61,12 +62,18 @@ public final class PlayerViewController: NSViewController {
     public private(set) var sourcePreviewMediaId: UUID? = nil
     private let sourcePreviewContainer = NSView()
     private let sourcePlayerView = AVPlayerView()
-    private let sourceAudioPlaceholder = NSTextField(labelWithString: "♫ Audio Clip")
+    private let sourceAudioPlaceholder = NSView()
+    private let sourceAudioArtworkView = NSImageView()
+    private let sourceAudioTitleLabel = NSTextField(labelWithString: "")
+    private let sourceAudioSubtitleLabel = NSTextField(labelWithString: "")
+    private let sourceAudioPlayButton = FlatButton(title: "▶  Riproduci")
     private let sourceTitlePill = NSView()
     private let sourceTitleLabel = NSTextField(labelWithString: "")
     private let sourceCloseButton = FlatButton(title: "✕")
     private let sourceScrubBar = SourceClipScrubBar()
     private var sourcePlayer: AVPlayer?
+    private var sourcePlaybackRate: Float = 1.0
+    private var sourceDurationSeconds: Double = 1.0
     private var sourceTimeObserver: Any?
     private var sourceEndObserver: Any?
     private var isScrubbingSourceBar: Bool = false
@@ -205,6 +212,17 @@ public final class PlayerViewController: NSViewController {
         proxyBadgeLabel.isHidden = true
         workspaceView.addSubview(proxyBadgeLabel)
 
+        // Floating Fast-Forward Speed Badge (top-center inside workspace for 2x / 4x)
+        speedBadgeLabel.translatesAutoresizingMaskIntoConstraints = false
+        speedBadgeLabel.wantsLayer = true
+        speedBadgeLabel.layer?.backgroundColor = NSColor(calibratedRed: 0.95, green: 0.58, blue: 0.08, alpha: 0.94).cgColor
+        speedBadgeLabel.layer?.cornerRadius = 4
+        speedBadgeLabel.textColor = .black
+        speedBadgeLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .heavy)
+        speedBadgeLabel.alignment = .center
+        speedBadgeLabel.isHidden = true
+        workspaceView.addSubview(speedBadgeLabel)
+
         // Top-left Viewer Zoom Dropdown Button inside workspaceView
         zoomButton.translatesAutoresizingMaskIntoConstraints = false
         zoomButton.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
@@ -290,6 +308,11 @@ public final class PlayerViewController: NSViewController {
             proxyBadgeLabel.trailingAnchor.constraint(equalTo: workspaceView.trailingAnchor, constant: -10),
             proxyBadgeLabel.widthAnchor.constraint(equalToConstant: 72),
             proxyBadgeLabel.heightAnchor.constraint(equalToConstant: 20),
+
+            speedBadgeLabel.topAnchor.constraint(equalTo: workspaceView.topAnchor, constant: 10),
+            speedBadgeLabel.centerXAnchor.constraint(equalTo: workspaceView.centerXAnchor),
+            speedBadgeLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 44),
+            speedBadgeLabel.heightAnchor.constraint(equalToConstant: 20),
 
             zoomButton.topAnchor.constraint(equalTo: workspaceView.topAnchor, constant: 10),
             zoomButton.leadingAnchor.constraint(equalTo: workspaceView.leadingAnchor, constant: 10),
@@ -569,10 +592,16 @@ public final class PlayerViewController: NSViewController {
         playbackController.addPlayStateObserver(self) { [weak self] isPlaying in
             let icon: LucideIcon = isPlaying ? .pause : .play
             self?.playPauseButton.image = Lucide.template(icon, size: 18)
+            self?.updatePlaybackSpeedBadge()
+        }
+
+        playbackController.addPlaybackRateObserver(self) { [weak self] _ in
+            self?.updatePlaybackSpeedBadge()
         }
 
         let icon: LucideIcon = playbackController.isPlaying ? .pause : .play
         playPauseButton.image = Lucide.template(icon, size: 18)
+        updatePlaybackSpeedBadge()
 
         playbackController.addWillReplaceItemObserver(self) { [weak self] cgImage in
             guard let self = self else { return }
@@ -1121,11 +1150,42 @@ public final class PlayerViewController: NSViewController {
         sourcePreviewContainer.addSubview(sourcePlayerView)
 
         sourceAudioPlaceholder.translatesAutoresizingMaskIntoConstraints = false
-        sourceAudioPlaceholder.font = NSFont.systemFont(ofSize: 15, weight: .semibold)
-        sourceAudioPlaceholder.textColor = .systemGreen
-        sourceAudioPlaceholder.alignment = .center
+        sourceAudioPlaceholder.wantsLayer = true
+        sourceAudioPlaceholder.layer?.backgroundColor = NSColor(calibratedWhite: 0.095, alpha: 0.96).cgColor
+        sourceAudioPlaceholder.layer?.cornerRadius = 12
+        sourceAudioPlaceholder.layer?.borderWidth = 1.0
+        sourceAudioPlaceholder.layer?.borderColor = NSColor.systemGreen.withAlphaComponent(0.32).cgColor
         sourceAudioPlaceholder.isHidden = true
         sourcePreviewContainer.addSubview(sourceAudioPlaceholder)
+
+        sourceAudioArtworkView.translatesAutoresizingMaskIntoConstraints = false
+        sourceAudioArtworkView.wantsLayer = true
+        sourceAudioArtworkView.layer?.backgroundColor = NSColor(calibratedWhite: 0.14, alpha: 1.0).cgColor
+        sourceAudioArtworkView.layer?.cornerRadius = 10
+        sourceAudioArtworkView.layer?.masksToBounds = true
+        sourceAudioArtworkView.imageScaling = .scaleProportionallyUpOrDown
+        sourceAudioPlaceholder.addSubview(sourceAudioArtworkView)
+
+        sourceAudioTitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        sourceAudioTitleLabel.font = NSFont.systemFont(ofSize: 15, weight: .semibold)
+        sourceAudioTitleLabel.textColor = .white
+        sourceAudioTitleLabel.alignment = .center
+        sourceAudioTitleLabel.lineBreakMode = .byTruncatingMiddle
+        sourceAudioPlaceholder.addSubview(sourceAudioTitleLabel)
+
+        sourceAudioSubtitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        sourceAudioSubtitleLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
+        sourceAudioSubtitleLabel.textColor = NSColor(calibratedWhite: 0.72, alpha: 1.0)
+        sourceAudioSubtitleLabel.alignment = .center
+        sourceAudioSubtitleLabel.lineBreakMode = .byTruncatingMiddle
+        sourceAudioPlaceholder.addSubview(sourceAudioSubtitleLabel)
+
+        sourceAudioPlayButton.translatesAutoresizingMaskIntoConstraints = false
+        sourceAudioPlayButton.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        sourceAudioPlayButton.toolTip = "Riproduci / Pausa anteprima audio (Spazio, ⇧L per 2×/4×)"
+        sourceAudioPlayButton.target = self
+        sourceAudioPlayButton.action = #selector(onAudioPreviewPlayClicked)
+        sourceAudioPlaceholder.addSubview(sourceAudioPlayButton)
 
         sourceTitlePill.translatesAutoresizingMaskIntoConstraints = false
         sourceTitlePill.wantsLayer = true
@@ -1158,7 +1218,8 @@ public final class PlayerViewController: NSViewController {
             if isStart {
                 self.isScrubbingSourceBar = true
                 player.pause()
-                self.sourceScrubBar.setPlayingState(false)
+                self.sourcePlaybackRate = 1.0
+                self.setSourcePlayingState(false)
             }
             let target = CMTime(seconds: max(0.0, sec), preferredTimescale: 600)
             player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
@@ -1175,6 +1236,27 @@ public final class PlayerViewController: NSViewController {
 
             sourceAudioPlaceholder.centerXAnchor.constraint(equalTo: sourcePreviewContainer.centerXAnchor),
             sourceAudioPlaceholder.centerYAnchor.constraint(equalTo: sourcePreviewContainer.centerYAnchor),
+            sourceAudioPlaceholder.widthAnchor.constraint(lessThanOrEqualTo: sourcePreviewContainer.widthAnchor, constant: -48),
+            sourceAudioPlaceholder.widthAnchor.constraint(greaterThanOrEqualToConstant: 280),
+
+            sourceAudioArtworkView.topAnchor.constraint(equalTo: sourceAudioPlaceholder.topAnchor, constant: 20),
+            sourceAudioArtworkView.centerXAnchor.constraint(equalTo: sourceAudioPlaceholder.centerXAnchor),
+            sourceAudioArtworkView.widthAnchor.constraint(equalToConstant: 84),
+            sourceAudioArtworkView.heightAnchor.constraint(equalToConstant: 84),
+
+            sourceAudioTitleLabel.topAnchor.constraint(equalTo: sourceAudioArtworkView.bottomAnchor, constant: 12),
+            sourceAudioTitleLabel.leadingAnchor.constraint(equalTo: sourceAudioPlaceholder.leadingAnchor, constant: 20),
+            sourceAudioTitleLabel.trailingAnchor.constraint(equalTo: sourceAudioPlaceholder.trailingAnchor, constant: -20),
+
+            sourceAudioSubtitleLabel.topAnchor.constraint(equalTo: sourceAudioTitleLabel.bottomAnchor, constant: 4),
+            sourceAudioSubtitleLabel.leadingAnchor.constraint(equalTo: sourceAudioPlaceholder.leadingAnchor, constant: 20),
+            sourceAudioSubtitleLabel.trailingAnchor.constraint(equalTo: sourceAudioPlaceholder.trailingAnchor, constant: -20),
+
+            sourceAudioPlayButton.topAnchor.constraint(equalTo: sourceAudioSubtitleLabel.bottomAnchor, constant: 14),
+            sourceAudioPlayButton.centerXAnchor.constraint(equalTo: sourceAudioPlaceholder.centerXAnchor),
+            sourceAudioPlayButton.heightAnchor.constraint(equalToConstant: 28),
+            sourceAudioPlayButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 120),
+            sourceAudioPlayButton.bottomAnchor.constraint(equalTo: sourceAudioPlaceholder.bottomAnchor, constant: -20),
 
             sourceTitleLabel.leadingAnchor.constraint(equalTo: sourceTitlePill.leadingAnchor, constant: 8),
             sourceTitleLabel.trailingAnchor.constraint(equalTo: sourceTitlePill.trailingAnchor, constant: -8),
@@ -1186,13 +1268,24 @@ public final class PlayerViewController: NSViewController {
         hideSourcePreview()
     }
 
-    public func showSourcePreview(item: MediaItem, usedRangesInTimeline: [(start: Double, end: Double)]) {
+    @objc private func onAudioPreviewPlayClicked() {
+        toggleSourcePlayPause()
+    }
+
+    public func showSourcePreview(
+        item: MediaItem,
+        usedRangesInTimeline: [(start: Double, end: Double)],
+        audioSubtitle: String? = nil,
+        isMusicLibrary: Bool = false
+    ) {
         if !slipPreviewContainer.isHidden {
             hideSlipDualPreview()
         }
         cleanupSourcePlayerObservers()
 
         let durSec = max(0.05, CMTimeGetSeconds(item.duration))
+        sourceDurationSeconds = durSec
+        sourcePlaybackRate = 1.0
         let playerItem = AVPlayerItem(url: item.effectiveURL)
         applyLUTToPlayerItemIfNeeded(playerItem, hasVideo: item.hasVideo)
         let player = AVPlayer(playerItem: playerItem)
@@ -1210,8 +1303,26 @@ public final class PlayerViewController: NSViewController {
         zoomButton.isHidden = true
         proxyBadgeLabel.isHidden = true
 
-        sourceTitleLabel.stringValue = "Sorgente: \(item.name)"
+        if !item.hasVideo {
+            let accentColor: NSColor = isMusicLibrary ? .systemOrange : .systemGreen
+            sourceAudioPlaceholder.layer?.borderColor = accentColor.withAlphaComponent(0.38).cgColor
+            sourceAudioArtworkView.image = item.thumbnail
+                ?? ThumbnailCache.shared.artworkThumbnail(for: item.effectiveURL)
+                ?? Lucide.image(.music, size: 42, color: accentColor)
+            sourceAudioTitleLabel.stringValue = item.name
+            if let sub = audioSubtitle, !sub.isEmpty {
+                sourceAudioSubtitleLabel.stringValue = sub
+            } else {
+                let ext = item.effectiveURL.pathExtension.uppercased()
+                let fmt = ext.isEmpty ? "Audio" : ext
+                sourceAudioSubtitleLabel.stringValue = "\(fmt) • \(item.formattedDuration)"
+            }
+        }
+
+        sourceTitleLabel.stringValue = isMusicLibrary ? "Libreria Audio: \(item.name)" : "Sorgente: \(item.name)"
         sourceScrubBar.configure(duration: durSec, current: 0.0, usedRanges: usedRangesInTimeline, isPlaying: false)
+        setSourcePlayingState(false)
+        updatePlaybackSpeedBadge()
 
         let interval = CMTime(seconds: 0.03, preferredTimescale: 600)
         sourceTimeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
@@ -1227,9 +1338,17 @@ public final class PlayerViewController: NSViewController {
             guard let self = self, let p = self.sourcePlayer else { return }
             p.pause()
             p.seek(to: .zero)
-            self.sourceScrubBar.setPlayingState(false)
+            self.sourcePlaybackRate = 1.0
+            self.setSourcePlayingState(false)
             self.sourceScrubBar.updateCurrentTime(0.0)
+            self.updatePlaybackSpeedBadge()
         }
+    }
+
+    public func updateSourcePreviewDuration(_ seconds: Double, forMediaId mediaId: UUID) {
+        guard isSourcePreviewActive, sourcePreviewMediaId == mediaId, seconds.isFinite, seconds > 0.05 else { return }
+        sourceDurationSeconds = seconds
+        sourceScrubBar.updateDuration(seconds)
     }
 
     public func updateSourceUsedRanges(_ ranges: [(start: Double, end: Double)], forMediaId mediaId: UUID) {
@@ -1237,14 +1356,61 @@ public final class PlayerViewController: NSViewController {
         sourceScrubBar.updateUsedRanges(ranges)
     }
 
+    private func setSourcePlayingState(_ playing: Bool) {
+        sourceScrubBar.setPlayingState(playing)
+        sourceAudioPlayButton.title = playing ? "❚❚  Pausa" : "▶  Riproduci"
+        sourceAudioPlayButton.isAccentActive = playing
+    }
+
     public func toggleSourcePlayPause() {
         guard isSourcePreviewActive, let player = sourcePlayer else { return }
         if player.rate > 0.01 {
             player.pause()
-            sourceScrubBar.setPlayingState(false)
+            sourcePlaybackRate = 1.0
+            setSourcePlayingState(false)
         } else {
-            player.play()
-            sourceScrubBar.setPlayingState(true)
+            sourcePlaybackRate = 1.0
+            player.rate = 1.0
+            setSourcePlayingState(true)
+        }
+        updatePlaybackSpeedBadge()
+    }
+
+    @discardableResult
+    public func cycleSourcePlaybackSpeed() -> Float {
+        guard isSourcePreviewActive, let player = sourcePlayer else { return 1.0 }
+        let isCurrentlyPlaying = player.rate > 0.01
+        let nextRate: Float
+        if !isCurrentlyPlaying {
+            nextRate = 2.0
+        } else if abs(sourcePlaybackRate - 2.0) < 0.2 {
+            nextRate = 4.0
+        } else if sourcePlaybackRate > 2.5 {
+            nextRate = 1.0
+        } else {
+            nextRate = 2.0
+        }
+        sourcePlaybackRate = nextRate
+        player.rate = nextRate
+        setSourcePlayingState(true)
+        updatePlaybackSpeedBadge()
+        return nextRate
+    }
+
+    private func updatePlaybackSpeedBadge() {
+        let activeRate: Float
+        if isSourcePreviewActive, let sp = sourcePlayer, sp.rate > 0.05 {
+            activeRate = sourcePlaybackRate
+        } else if !isSourcePreviewActive && !isAlbumPreviewActive && playbackController.isPlaying {
+            activeRate = playbackController.currentPlaybackRate
+        } else {
+            activeRate = 1.0
+        }
+        if activeRate > 1.05 {
+            speedBadgeLabel.stringValue = " ⚡ \(Int(activeRate.rounded()))× "
+            speedBadgeLabel.isHidden = false
+        } else {
+            speedBadgeLabel.isHidden = true
         }
     }
 
@@ -1255,6 +1421,7 @@ public final class PlayerViewController: NSViewController {
         sourcePlayer?.replaceCurrentItem(with: nil)
         sourcePlayerView.player = nil
         sourcePlayer = nil
+        sourcePlaybackRate = 1.0
         isSourcePreviewActive = false
         sourcePreviewMediaId = nil
         isScrubbingSourceBar = false
@@ -1264,6 +1431,7 @@ public final class PlayerViewController: NSViewController {
         sourceScrubBar.isHidden = true
         zoomButton.isHidden = false
         updateProxyUI()
+        updatePlaybackSpeedBadge()
     }
 
     private func cleanupSourcePlayerObservers() {
@@ -1345,6 +1513,13 @@ private final class SourceClipScrubBar: NSView {
 
     func updateCurrentTime(_ sec: Double) {
         currentSeconds = max(0.0, min(totalDuration, sec))
+        updateTimeLabel()
+        needsDisplay = true
+    }
+
+    func updateDuration(_ duration: Double) {
+        totalDuration = max(0.05, duration)
+        currentSeconds = max(0.0, min(totalDuration, currentSeconds))
         updateTimeLabel()
         needsDisplay = true
     }

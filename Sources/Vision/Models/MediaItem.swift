@@ -106,7 +106,7 @@ public struct MediaItem: Identifiable, Hashable {
         let tracks = try await asset.load(.tracks)
         
         var videoSize = CGSize.zero
-        var nominalFPS: Float = 24.0
+        var nominalFPS: Float = 25.0
         var hasVideo = false
         var hasAudio = false
         var detectedCodec = "Nessuno"
@@ -156,7 +156,7 @@ public struct MediaItem: Identifiable, Hashable {
             fileSizeBytes: byteSize,
             duration: duration,
             resolution: videoSize,
-            frameRate: nominalFPS > 0 ? nominalFPS : 24.0,
+            frameRate: nominalFPS > 0 ? nominalFPS : 25.0,
             hasVideo: hasVideo,
             hasAudio: hasAudio,
             videoCodec: detectedCodec,

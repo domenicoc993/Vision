@@ -7,11 +7,16 @@ public final class PlaybackController: NSObject {
     public var currentTime: CMTime = .zero
     public var isPlaying: Bool = false {
         didSet {
+            if !isPlaying && currentPlaybackRate != 1.0 {
+                currentPlaybackRate = 1.0
+                notifyPlaybackRateChanged(1.0)
+            }
             notifyPlayStateChanged(isPlaying)
         }
     }
+    public private(set) var currentPlaybackRate: Float = 1.0
     public var duration: CMTime = .zero
-    public var fps: Double = 30.0
+    public var fps: Double = 25.0
 
     public var onTimeChanged: ((CMTime) -> Void)?
     public var onPlayStateChanged: ((Bool) -> Void)?
@@ -39,10 +44,16 @@ public final class PlaybackController: NSObject {
         weak var owner: AnyObject?
         let handler: () -> Void
     }
+    private struct PlaybackRateObserver {
+        let ownerId: ObjectIdentifier
+        weak var owner: AnyObject?
+        let handler: (Float) -> Void
+    }
     private var timeObservers: [TimeObserver] = []
     private var playStateObservers: [PlayStateObserver] = []
     private var willReplaceItemObservers: [WillReplaceItemObserver] = []
     private var readyFrameObservers: [ReadyFrameObserver] = []
+    private var playbackRateObservers: [PlaybackRateObserver] = []
 
     private var timeObserverToken: Any?
     private var itemStatusObservation: NSKeyValueObservation?
@@ -78,6 +89,22 @@ public final class PlaybackController: NSObject {
         let oid = ObjectIdentifier(owner)
         readyFrameObservers.removeAll { $0.owner == nil || $0.ownerId == oid }
         readyFrameObservers.append(ReadyFrameObserver(ownerId: oid, owner: owner, handler: handler))
+    }
+
+    public func addPlaybackRateObserver(_ owner: AnyObject, handler: @escaping (Float) -> Void) {
+        let oid = ObjectIdentifier(owner)
+        playbackRateObservers.removeAll { $0.owner == nil || $0.ownerId == oid }
+        playbackRateObservers.append(PlaybackRateObserver(ownerId: oid, owner: owner, handler: handler))
+    }
+
+    private func notifyPlaybackRateChanged(_ rate: Float) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.playbackRateObservers.removeAll { $0.owner == nil }
+            for obs in self.playbackRateObservers {
+                obs.handler(rate)
+            }
+        }
     }
 
     private func notifyWillReplaceItem(_ image: CGImage?) {
@@ -222,6 +249,8 @@ public final class PlaybackController: NSObject {
         if !preserveCurrentTime {
             self.currentTime = .zero
         }
+        self.currentPlaybackRate = 1.0
+        self.notifyPlaybackRateChanged(1.0)
         self.isPlaying = false
         self.onStatusChanged?("Pronto")
         self.notifyTimeChanged(self.currentTime)
@@ -231,7 +260,7 @@ public final class PlaybackController: NSObject {
     public func load(
         item: AVPlayerItem?,
         duration: CMTime,
-        targetFPS: Double = 30.0,
+        targetFPS: Double = 25.0,
         seekToTime: CMTime? = nil,
         visualHoldImage: CGImage? = nil,
         resumePlaying: Bool = false
@@ -286,7 +315,7 @@ public final class PlaybackController: NSObject {
                             self.currentTime = desiredTime
                             self.notifyTimeChanged(desiredTime)
                             if resumePlaying {
-                                self.player.play()
+                                self.player.rate = self.currentPlaybackRate
                                 self.isPlaying = true
                             }
                             DispatchQueue.main.async { [weak self] in
@@ -345,9 +374,34 @@ public final class PlaybackController: NSObject {
     }
 
     public func play() {
+        play(atRate: 1.0)
+    }
+
+    /// Alterna la velocità di riproduzione con Shift+L: Pausa/1x → 2x → 4x → 1x (Normale).
+    @discardableResult
+    public func cycleFastPlayback() -> Float {
+        let nextRate: Float
+        if !isPlaying {
+            nextRate = 2.0
+        } else if abs(currentPlaybackRate - 2.0) < 0.2 {
+            nextRate = 4.0
+        } else if currentPlaybackRate > 2.5 {
+            nextRate = 1.0
+        } else {
+            nextRate = 2.0
+        }
+        play(atRate: nextRate)
+        return nextRate
+    }
+
+    public func play(atRate rate: Float) {
+        let targetRate: Float = rate > 0.05 ? rate : 1.0
         jogSettleWorkItem?.cancel()
         jogSettleWorkItem = nil
         notifyReadyFrameRendered()
+        currentPlaybackRate = targetRate
+        notifyPlaybackRateChanged(targetRate)
+
         // If at the end of the timeline, automatically rewind to start
         if CMTimeCompare(currentTime, duration) >= 0 {
             DebugLogger.shared.log("Play alla fine della timeline: riavvolgimento automatico a 00:00:00:00", level: .playback)
@@ -363,11 +417,11 @@ public final class PlaybackController: NSObject {
                     guard let self = self, self.seekGeneration == gen else { return }
                     self.isSeekInProgress = false
                     if self.isPlaying {
-                        self.player.play()
+                        self.player.rate = self.currentPlaybackRate
                     }
                 }
             }
-            DebugLogger.shared.log("Riproduzione avviata da \(formattedCurrentTime)", level: .playback)
+            DebugLogger.shared.log("Riproduzione avviata (\(Int(targetRate))x) da \(formattedCurrentTime)", level: .playback)
             return
         }
 
@@ -385,17 +439,17 @@ public final class PlaybackController: NSObject {
                     guard let self = self, self.seekGeneration == gen else { return }
                     self.isSeekInProgress = false
                     if self.isPlaying {
-                        self.player.play()
+                        self.player.rate = self.currentPlaybackRate
                     }
                 }
             }
-            DebugLogger.shared.log("Riproduzione avviata da \(formattedCurrentTime)", level: .playback)
+            DebugLogger.shared.log("Riproduzione avviata (\(Int(targetRate))x) da \(formattedCurrentTime)", level: .playback)
             return
         }
 
-        player.play()
+        player.rate = targetRate
         isPlaying = true
-        DebugLogger.shared.log("Riproduzione avviata da \(formattedCurrentTime)", level: .playback)
+        DebugLogger.shared.log("Riproduzione avviata (\(Int(targetRate))x) da \(formattedCurrentTime)", level: .playback)
     }
 
     public func pause() {
@@ -403,6 +457,8 @@ public final class PlaybackController: NSObject {
         jogSettleWorkItem = nil
         let wasPlaying = isPlaying || (player.rate != 0)
         player.pause()
+        currentPlaybackRate = 1.0
+        notifyPlaybackRateChanged(1.0)
         if wasPlaying {
             isPlaying = false
             if !isSeekInProgress && !isLoadingItem {
