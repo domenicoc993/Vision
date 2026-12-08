@@ -74,6 +74,7 @@ public final class KeyboardShortcutsDialog: NSViewController, NSSearchFieldDeleg
             title: "GENERALE",
             entries: [
                 ShortcutEntry(keys: "⌘ O", description: "Apri Project Manager"),
+                ShortcutEntry(keys: "⇧ ⌘ E", description: "Esporta intero progetto (.visionproj)"),
                 ShortcutEntry(keys: "⌘ E", description: "Esporta timeline attiva in Final Cut XML (.fcpxmld)"),
                 ShortcutEntry(keys: "⌘ Z", description: "Annulla (Undo)"),
                 ShortcutEntry(keys: "⇧ ⌘ Z / ⌘ Y", description: "Ripeti (Redo)"),

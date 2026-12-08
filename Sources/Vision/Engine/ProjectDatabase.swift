@@ -367,6 +367,48 @@ public struct ProjectDocumentData: Codable {
     }
 }
 
+// MARK: - Portable Project Archive (.visionproj)
+public struct ProjectArchiveEnvelope: Codable {
+    public static let magicIdentifier = "VISION_PROJECT_ARCHIVE"
+    public static let currentFormatVersion = 1
+
+    public var magic: String
+    public var formatVersion: Int
+    public var exportedAt: Date
+    public var document: ProjectDocumentData
+
+    public init(document: ProjectDocumentData, exportedAt: Date = Date()) {
+        self.magic = Self.magicIdentifier
+        self.formatVersion = Self.currentFormatVersion
+        self.exportedAt = exportedAt
+        self.document = document
+    }
+}
+
+public enum ProjectArchiveError: LocalizedError {
+    case encodingFailed
+    case invalidArchiveFile
+    case unsupportedFormatVersion(Int)
+
+    public var errorDescription: String? {
+        switch self {
+        case .encodingFailed:
+            return "Impossibile codificare i dati del progetto."
+        case .invalidArchiveFile:
+            return "Il file selezionato non è un archivio progetto Vision (.visionproj) valido."
+        case .unsupportedFormatVersion(let v):
+            return "Versione archivio progetto non supportata (\(v)). Aggiorna Vision per aprirlo."
+        }
+    }
+}
+
+public struct ProjectImportResult {
+    public let record: ProjectRecord
+    public let document: ProjectDocumentData
+    public let didRenameDueToConflict: Bool
+    public let missingMediaCount: Int
+}
+
 // MARK: - Project Record for Listing in Project Manager
 public struct ProjectRecord: Identifiable {
     public let id: UUID
@@ -690,5 +732,106 @@ public final class ProjectDatabase: @unchecked Sendable {
             }
             sqlite3_finalize(stmt)
         }
+    }
+
+    // MARK: - Portable Project Export & Import (.visionproj)
+    public static let projectArchiveExtension = "visionproj"
+
+    public func makeProjectRecord(from doc: ProjectDocumentData) -> ProjectRecord {
+        let primaryTimeline = doc.timelines.indices.contains(doc.activeTimelineIndex)
+            ? doc.timelines[doc.activeTimelineIndex]
+            : doc.timelines.first
+        return ProjectRecord(
+            id: doc.id,
+            name: doc.name,
+            createdAt: doc.createdAt,
+            updatedAt: doc.updatedAt,
+            fps: primaryTimeline?.fps ?? 25.0,
+            width: Int(primaryTimeline?.width ?? 1920),
+            height: Int(primaryTimeline?.height ?? 1080),
+            timelinesCount: doc.timelines.filter { !($0.isSelection ?? false) }.count,
+            mediaCount: doc.mediaItems.count,
+            selectionsCount: doc.timelines.filter { $0.isSelection ?? false }.count
+        )
+    }
+
+    public func exportProjectArchiveData(for document: ProjectDocumentData) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let envelope = ProjectArchiveEnvelope(document: document)
+        guard let data = try? encoder.encode(envelope) else {
+            throw ProjectArchiveError.encodingFailed
+        }
+        return data
+    }
+
+    public func exportProject(document: ProjectDocumentData, to url: URL) throws {
+        let data = try exportProjectArchiveData(for: document)
+        try data.write(to: url, options: .atomic)
+        DebugLogger.shared.log("Progetto '\(document.name)' esportato in '\(url.lastPathComponent)'.", level: .info)
+    }
+
+    public func decodeProjectArchive(from url: URL) throws -> ProjectDocumentData {
+        let rawData = try Data(contentsOf: url)
+        if let decoded = try decodeArchivePayload(rawData) {
+            return decoded
+        }
+        if let decompressed = try? (rawData as NSData).decompressed(using: .lzfse) as Data,
+           let decoded = try decodeArchivePayload(decompressed) {
+            return decoded
+        }
+        throw ProjectArchiveError.invalidArchiveFile
+    }
+
+    private func decodeArchivePayload(_ data: Data) throws -> ProjectDocumentData? {
+        let decoder = JSONDecoder()
+        if let envelope = try? decoder.decode(ProjectArchiveEnvelope.self, from: data),
+           envelope.magic == ProjectArchiveEnvelope.magicIdentifier {
+            if envelope.formatVersion > ProjectArchiveEnvelope.currentFormatVersion {
+                throw ProjectArchiveError.unsupportedFormatVersion(envelope.formatVersion)
+            }
+            return envelope.document
+        }
+        if let legacyDoc = try? decoder.decode(ProjectDocumentData.self, from: data) {
+            return legacyDoc
+        }
+        return nil
+    }
+
+    public func importProject(from url: URL) throws -> ProjectImportResult {
+        var doc = try decodeProjectArchive(from: url)
+        let hasIdConflict = (loadProjectDocument(id: doc.id) != nil)
+        let existingNames = getAllProjects().map { $0.name.lowercased() }
+        var didRename = false
+
+        if hasIdConflict {
+            doc.id = UUID()
+            var candidateName = "\(doc.name) (Importato)"
+            var suffix = 2
+            while existingNames.contains(candidateName.lowercased()) {
+                candidateName = "\(doc.name) (Importato \(suffix))"
+                suffix += 1
+            }
+            doc.name = candidateName
+            didRename = true
+        }
+
+        doc.updatedAt = Date()
+        saveDocumentImmediately(doc)
+
+        let missingMediaCount = doc.mediaItems.reduce(0) { count, item in
+            count + (FileManager.default.fileExists(atPath: item.urlPath) ? 0 : 1)
+        }
+        let record = makeProjectRecord(from: doc)
+        DebugLogger.shared.log(
+            "Progetto '\(doc.name)' importato (\(record.timelinesCount) timeline, \(record.selectionsCount) selezioni, \(record.mediaCount) media, \(missingMediaCount) offline).",
+            level: .info
+        )
+        return ProjectImportResult(
+            record: record,
+            document: doc,
+            didRenameDueToConflict: didRename,
+            missingMediaCount: missingMediaCount
+        )
     }
 }

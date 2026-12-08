@@ -38,7 +38,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let win: NSWindow
         if let existingWin = self.window, let editorVC = existingWin.contentViewController as? MainEditorViewController {
             win = existingWin
-            editorVC.restoreProjectFromSnapshot(doc)
+            editorVC.switchToOpenedProject(doc, historyTitle: "Progetto Aperto")
         } else {
             win = NSWindow(
                 contentRect: visibleFrame,
@@ -86,11 +86,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func application(_ sender: NSApplication, open urls: [URL]) {
+        guard let projURL = urls.first(where: {
+            let ext = $0.pathExtension.lowercased()
+            return ext == ProjectDatabase.projectArchiveExtension || ext == "vbak"
+        }) else { return }
+
+        ProjectTransferCoordinator.importProjectFile(at: projURL, relativeTo: window ?? startupProjectManagerWC?.window) { [weak self] result in
+            guard let self = self else { return }
+            self.startupProjectManagerWC?.window?.orderOut(nil)
+            self.startupProjectManagerWC = nil
+            self.openEditor(with: result.document)
+        }
+    }
+
     @objc func menuOpenProjectManager() {
         if let editor = window?.contentViewController as? MainEditorViewController {
             editor.openProjectManager()
         } else {
             startupProjectManagerWC?.showModal(relativeTo: nil)
+        }
+    }
+
+    @objc func menuImportProject() {
+        if let editor = window?.contentViewController as? MainEditorViewController {
+            editor.importProjectArchiveFromPanel()
+        } else {
+            startupProjectManagerWC?.onImportProjectClicked()
+        }
+    }
+
+    @objc func menuExportProject() {
+        if let editor = window?.contentViewController as? MainEditorViewController {
+            editor.exportCurrentProjectArchive()
+        } else {
+            startupProjectManagerWC?.exportSelectedProject()
         }
     }
 
@@ -177,7 +207,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         mainMenu.addItem(fileMenuItem)
         let fileMenu = NSMenu(title: "File")
         fileMenu.addItem(withTitle: "Project Manager...", action: #selector(menuOpenProjectManager), keyEquivalent: "o")
+        fileMenu.addItem(withTitle: "Importa Progetto (.visionproj)...", action: #selector(menuImportProject), keyEquivalent: "")
         fileMenu.addItem(withTitle: "Salva Progetto", action: #selector(menuSaveProject), keyEquivalent: "s")
+        fileMenu.addItem(NSMenuItem.separator())
+        let exportProjectItem = NSMenuItem(title: "Esporta Progetto (.visionproj)...", action: #selector(menuExportProject), keyEquivalent: "E")
+        exportProjectItem.keyEquivalentModifierMask = [.command, .shift]
+        fileMenu.addItem(exportProjectItem)
         fileMenu.addItem(withTitle: "Esporta Final Cut XML (.fcpxmld)...", action: #selector(menuExportFCPXML), keyEquivalent: "e")
         fileMenu.addItem(NSMenuItem.separator())
         fileMenu.addItem(withTitle: "Chiudi Finestra", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")

@@ -2160,6 +2160,39 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         KeyboardShortcutsDialog.showModal(relativeTo: view.window)
     }
 
+    @objc public func exportCurrentProjectArchive() {
+        timelineModel.playheadSeconds = max(0.0, CMTimeGetSeconds(playbackController.accurateCurrentTime))
+        let currentDoc = ProjectDocumentData(project: EditorProject.shared, mediaItems: mediaPoolVC.mediaItems)
+        ProjectDatabase.shared.saveDocumentImmediately(currentDoc)
+        ProjectTransferCoordinator.presentExportPanel(for: currentDoc, relativeTo: view.window)
+    }
+
+    @objc public func importProjectArchiveFromPanel() {
+        ProjectTransferCoordinator.presentImportPanel(relativeTo: view.window) { [weak self] result in
+            guard let self = self else { return }
+            ProjectTransferCoordinator.presentPostImportDialog(
+                for: result,
+                relativeTo: self.view.window,
+                openButtonTitle: "Apri Progetto",
+                secondaryButtonTitle: "Salva nel Project Manager"
+            ) { [weak self] doc in
+                self?.switchToOpenedProject(doc, historyTitle: "Progetto Importato")
+            }
+        }
+    }
+
+    public func switchToOpenedProject(_ doc: ProjectDocumentData, historyTitle: String = "Progetto Aperto") {
+        if doc.id != EditorProject.shared.projectId {
+            timelineModel.playheadSeconds = max(0.0, CMTimeGetSeconds(playbackController.accurateCurrentTime))
+            let prevDoc = ProjectDocumentData(project: EditorProject.shared, mediaItems: mediaPoolVC.mediaItems)
+            ProjectDatabase.shared.saveDocumentImmediately(prevDoc)
+            ProjectBackupManager.shared.createBackupIfNeeded(document: prevDoc, reason: "Cambio progetto")
+        }
+        restoreProjectFromSnapshot(doc)
+        HistoryManager.shared.reset(withInitialTitle: historyTitle, project: EditorProject.shared, mediaItems: mediaPoolVC.mediaItems)
+        updateHistoryNavButtons()
+    }
+
     @objc public func openProjectManager() {
         timelineModel.playheadSeconds = max(0.0, CMTimeGetSeconds(playbackController.accurateCurrentTime))
         let currentDoc = ProjectDocumentData(project: EditorProject.shared, mediaItems: mediaPoolVC.mediaItems)
@@ -2173,15 +2206,7 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
                 return ProjectDocumentData(project: EditorProject.shared, mediaItems: self.mediaPoolVC.mediaItems)
             }
             projectManagerWC?.onOpenProject = { [weak self] doc in
-                guard let self = self else { return }
-                if doc.id != EditorProject.shared.projectId {
-                    let prevDoc = ProjectDocumentData(project: EditorProject.shared, mediaItems: self.mediaPoolVC.mediaItems)
-                    ProjectDatabase.shared.saveDocumentImmediately(prevDoc)
-                    ProjectBackupManager.shared.createBackupIfNeeded(document: prevDoc, reason: "Cambio progetto")
-                }
-                self.restoreProjectFromSnapshot(doc)
-                HistoryManager.shared.reset(withInitialTitle: "Progetto Aperto", project: EditorProject.shared, mediaItems: self.mediaPoolVC.mediaItems)
-                self.updateHistoryNavButtons()
+                self?.switchToOpenedProject(doc, historyTitle: "Progetto Aperto")
             }
             projectManagerWC?.onCreateNewProject = { [weak self] name in
                 self?.createNewProject(name: name)
@@ -2191,16 +2216,11 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
     }
 
     private func createNewProject(name: String) {
-        let prevDoc = ProjectDocumentData(project: EditorProject.shared, mediaItems: mediaPoolVC.mediaItems)
-        ProjectDatabase.shared.saveDocumentImmediately(prevDoc)
-        ProjectBackupManager.shared.createBackupIfNeeded(document: prevDoc, reason: "Cambio progetto")
         let newProj = EditorProject()
         newProj.projectName = name
         let blankDoc = ProjectDocumentData(project: newProj, mediaItems: [])
         ProjectDatabase.shared.saveDocumentImmediately(blankDoc)
-        restoreProjectFromSnapshot(blankDoc)
-        HistoryManager.shared.reset(withInitialTitle: "Nuovo Progetto", project: EditorProject.shared, mediaItems: [])
-        updateHistoryNavButtons()
+        switchToOpenedProject(blankDoc, historyTitle: "Nuovo Progetto")
         DebugLogger.shared.log("Nuovo progetto creato: '\(name)'.", level: .info)
     }
 

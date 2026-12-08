@@ -1,4 +1,5 @@
 import AppKit
+import UniformTypeIdentifiers
 
 private final class ProjectListTableView: NSTableView {
     var onRightClickRow: ((Int, NSEvent) -> Void)?
@@ -32,6 +33,8 @@ public final class ProjectManagerWindowController: NSWindowController, NSTableVi
     private var searchWidthConstraint: NSLayoutConstraint!
     private var isSearchExpanded: Bool = false
 
+    private let importProjectBtn = IconActionButton(toolTip: "Importa Progetto (.visionproj)...", isToggleMode: false)
+    private let exportProjectBtn = IconActionButton(toolTip: "Esporta Progetto Selezionato (.visionproj)...", isToggleMode: false)
     private let newProjectBtn = IconActionButton(toolTip: "Nuovo Progetto", isToggleMode: false)
     private let tableView = ProjectListTableView()
     private let scrollView = NSScrollView()
@@ -109,6 +112,22 @@ public final class ProjectManagerWindowController: NSWindowController, NSTableVi
         searchField.isHidden = true
         searchField.alphaValue = 0.0
         headerView.addSubview(searchField)
+
+        importProjectBtn.translatesAutoresizingMaskIntoConstraints = false
+        importProjectBtn.image = Lucide.template(.download, size: 15)
+        importProjectBtn.activeTintColor = .systemCyan
+        importProjectBtn.inactiveTintColor = NSColor(calibratedWhite: 0.78, alpha: 1.0)
+        importProjectBtn.target = self
+        importProjectBtn.action = #selector(onImportProjectClicked)
+        headerView.addSubview(importProjectBtn)
+
+        exportProjectBtn.translatesAutoresizingMaskIntoConstraints = false
+        exportProjectBtn.image = Lucide.template(.share, size: 15)
+        exportProjectBtn.activeTintColor = .systemCyan
+        exportProjectBtn.inactiveTintColor = NSColor(calibratedWhite: 0.78, alpha: 1.0)
+        exportProjectBtn.target = self
+        exportProjectBtn.action = #selector(onExportProjectClicked)
+        headerView.addSubview(exportProjectBtn)
 
         newProjectBtn.translatesAutoresizingMaskIntoConstraints = false
         newProjectBtn.image = Lucide.template(.plus, size: 17)
@@ -190,6 +209,16 @@ public final class ProjectManagerWindowController: NSWindowController, NSTableVi
             searchField.leadingAnchor.constraint(equalTo: searchBtn.trailingAnchor, constant: 6),
             searchField.centerYAnchor.constraint(equalTo: headerView.centerYAnchor),
             searchWidthConstraint,
+
+            exportProjectBtn.trailingAnchor.constraint(equalTo: importProjectBtn.leadingAnchor, constant: -6),
+            exportProjectBtn.centerYAnchor.constraint(equalTo: headerView.centerYAnchor),
+            exportProjectBtn.widthAnchor.constraint(equalToConstant: 28),
+            exportProjectBtn.heightAnchor.constraint(equalToConstant: 28),
+
+            importProjectBtn.trailingAnchor.constraint(equalTo: newProjectBtn.leadingAnchor, constant: -6),
+            importProjectBtn.centerYAnchor.constraint(equalTo: headerView.centerYAnchor),
+            importProjectBtn.widthAnchor.constraint(equalToConstant: 28),
+            importProjectBtn.heightAnchor.constraint(equalToConstant: 28),
 
             newProjectBtn.trailingAnchor.constraint(equalTo: headerView.trailingAnchor, constant: -14),
             newProjectBtn.centerYAnchor.constraint(equalTo: headerView.centerYAnchor),
@@ -306,6 +335,7 @@ public final class ProjectManagerWindowController: NSWindowController, NSTableVi
         let valid = selectedRow >= 0 && selectedRow < filteredProjects.count
         openBtn.isEnabled = valid
         backupBtn.isEnabled = valid
+        exportProjectBtn.isEnabled = valid
         if valid {
             let count = ProjectBackupManager.shared.backupCount(for: filteredProjects[selectedRow].id)
             backupBtn.title = count > 0 ? "Backup (\(count))..." : "Backup (3g)..."
@@ -384,6 +414,9 @@ public final class ProjectManagerWindowController: NSWindowController, NSTableVi
             },
             .action(title: "Duplica", icon: .copy) { [weak self] in
                 self?.duplicateProject(at: row)
+            },
+            .action(title: "Esporta Progetto (.visionproj)...", icon: .share, iconColor: .systemCyan) { [weak self] in
+                self?.exportProject(at: row)
             },
             .separator,
             .action(
@@ -478,6 +511,47 @@ public final class ProjectManagerWindowController: NSWindowController, NSTableVi
                     onCreateNewProject?(name)
                     closeModal(didOpenProject: true)
                 }
+            }
+        }
+    }
+
+    @objc private func onExportProjectClicked() {
+        exportProject(at: tableView.selectedRow)
+    }
+
+    @objc public func exportSelectedProject() {
+        exportProject(at: tableView.selectedRow)
+    }
+
+    private func exportProject(at row: Int) {
+        guard row >= 0 && row < filteredProjects.count else { return }
+        let p = filteredProjects[row]
+        let doc: ProjectDocumentData?
+        if let liveDoc = activeLiveDocumentProvider?(), liveDoc.id == p.id {
+            doc = liveDoc
+        } else {
+            doc = ProjectDatabase.shared.loadProjectDocument(id: p.id)
+        }
+        guard let resolvedDoc = doc else { return }
+        ProjectTransferCoordinator.presentExportPanel(for: resolvedDoc, relativeTo: self.window)
+    }
+
+    @objc public func onImportProjectClicked() {
+        ProjectTransferCoordinator.presentImportPanel(relativeTo: self.window) { [weak self] result in
+            guard let self = self else { return }
+            self.reloadProjects()
+            if let idx = self.filteredProjects.firstIndex(where: { $0.id == result.record.id }) {
+                self.tableView.selectRowIndexes(IndexSet(integer: idx), byExtendingSelection: false)
+                self.tableView.scrollRowToVisible(idx)
+            }
+            ProjectTransferCoordinator.presentPostImportDialog(
+                for: result,
+                relativeTo: self.window,
+                openButtonTitle: "Apri Ora",
+                secondaryButtonTitle: "Resta qui"
+            ) { [weak self] doc in
+                self?.onOpenProject?(doc)
+                self?.closeModal(didOpenProject: true)
             }
         }
     }
@@ -676,5 +750,153 @@ public final class ProjectManagerWindowController: NSWindowController, NSTableVi
         }
 
         return cell
+    }
+}
+
+// MARK: - Shared Export / Import UI Coordinator (.visionproj)
+@MainActor
+public enum ProjectTransferCoordinator {
+    public static func sanitizedFilename(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let base = trimmed.isEmpty ? "Progetto Vision" : trimmed
+        let invalid = CharacterSet(charactersIn: "/:\\?%*|\"<>")
+        return base.components(separatedBy: invalid).joined(separator: "_")
+    }
+
+    public static func presentExportPanel(for document: ProjectDocumentData, relativeTo window: NSWindow?) {
+        let panel = NSSavePanel()
+        panel.title = "Esporta Progetto Vision"
+        panel.message = "Esporta '\(document.name)' (timeline, selezioni, cartelle, LUT e riferimenti media) in un file .\(ProjectDatabase.projectArchiveExtension):"
+        panel.nameFieldStringValue = "\(sanitizedFilename(document.name)).\(ProjectDatabase.projectArchiveExtension)"
+        panel.canCreateDirectories = true
+        if let ut = UTType(filenameExtension: ProjectDatabase.projectArchiveExtension) {
+            panel.allowedContentTypes = [ut]
+        } else {
+            panel.allowedContentTypes = [.json]
+        }
+
+        let handleSave: (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .OK, let rawURL = panel.url else { return }
+            let targetURL: URL
+            if rawURL.pathExtension.lowercased() == ProjectDatabase.projectArchiveExtension {
+                targetURL = rawURL
+            } else {
+                targetURL = rawURL.appendingPathExtension(ProjectDatabase.projectArchiveExtension)
+            }
+            do {
+                try ProjectDatabase.shared.exportProject(document: document, to: targetURL)
+            } catch {
+                presentErrorAlert(
+                    title: "Errore Esportazione Progetto",
+                    message: error.localizedDescription,
+                    relativeTo: window
+                )
+            }
+        }
+
+        if let win = window {
+            panel.beginSheetModal(for: win, completionHandler: handleSave)
+        } else {
+            handleSave(panel.runModal())
+        }
+    }
+
+    public static func presentImportPanel(
+        relativeTo window: NSWindow?,
+        onImported: @escaping (ProjectImportResult) -> Void
+    ) {
+        let panel = NSOpenPanel()
+        panel.title = "Importa Progetto Vision"
+        panel.message = "Seleziona un file .\(ProjectDatabase.projectArchiveExtension) o un backup .vbak da importare:"
+        panel.allowsMultipleSelection = false
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+
+        var types: [UTType] = [.json]
+        if let projType = UTType(filenameExtension: ProjectDatabase.projectArchiveExtension) {
+            types.insert(projType, at: 0)
+        }
+        if let bakType = UTType(filenameExtension: "vbak") {
+            types.append(bakType)
+        }
+        panel.allowedContentTypes = types
+
+        let handleOpen: (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .OK, let url = panel.url else { return }
+            importProjectFile(at: url, relativeTo: window, onImported: onImported)
+        }
+
+        if let win = window {
+            panel.beginSheetModal(for: win, completionHandler: handleOpen)
+        } else {
+            handleOpen(panel.runModal())
+        }
+    }
+
+    public static func importProjectFile(
+        at url: URL,
+        relativeTo window: NSWindow?,
+        onImported: @escaping (ProjectImportResult) -> Void
+    ) {
+        do {
+            let result = try ProjectDatabase.shared.importProject(from: url)
+            onImported(result)
+        } catch {
+            presentErrorAlert(
+                title: "Errore Importazione Progetto",
+                message: error.localizedDescription,
+                relativeTo: window
+            )
+        }
+    }
+
+    public static func presentPostImportDialog(
+        for result: ProjectImportResult,
+        relativeTo window: NSWindow?,
+        openButtonTitle: String,
+        secondaryButtonTitle: String,
+        onOpen: @escaping (ProjectDocumentData) -> Void
+    ) {
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = "Progetto Importato"
+
+        var lines: [String] = [
+            "'\(result.record.name)' è stato salvato nel Project Manager.",
+            "• Timeline: \(result.record.timelinesCount)  • Selezioni: \(result.record.selectionsCount)  • Clip: \(result.record.mediaCount)"
+        ]
+        if result.didRenameDueToConflict {
+            lines.append("Esisteva già un progetto con lo stesso ID: è stato importato come copia separata.")
+        }
+        if result.missingMediaCount > 0 {
+            lines.append("Nota: \(result.missingMediaCount) clip non sono al percorso originale; potrai ricollegarle dal Media Pool (\"Ricollega clip...\").")
+        }
+        alert.informativeText = lines.joined(separator: "\n")
+        alert.addButton(withTitle: openButtonTitle)
+        alert.addButton(withTitle: secondaryButtonTitle)
+
+        let handleResponse: (NSApplication.ModalResponse) -> Void = { response in
+            if response == .alertFirstButtonReturn {
+                onOpen(result.document)
+            }
+        }
+        if let win = window {
+            alert.beginSheetModal(for: win, completionHandler: handleResponse)
+        } else {
+            handleResponse(alert.runModal())
+        }
+    }
+
+    private static func presentErrorAlert(title: String, message: String, relativeTo window: NSWindow?) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = title
+        alert.informativeText = message
+        alert.addButton(withTitle: "OK")
+        if let win = window {
+            alert.beginSheetModal(for: win)
+        } else {
+            alert.runModal()
+        }
     }
 }
