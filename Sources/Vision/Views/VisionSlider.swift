@@ -67,6 +67,8 @@ public final class VisionSlider: NSSlider {
 
     public var defaultDoubleValue: Double?
     public var onDoubleClickReset: ((Double) -> Void)?
+    public var onDragEnded: (() -> Void)?
+    public private(set) var isTrackingDrag: Bool = false
 
     public var accentColor: NSColor = .systemCyan {
         didSet {
@@ -136,6 +138,9 @@ public final class VisionSlider: NSSlider {
             needsDisplay = true
             return
         }
+        isTrackingDrag = true
         super.mouseDown(with: event)
+        isTrackingDrag = false
+        onDragEnded?()
     }
 }

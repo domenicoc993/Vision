@@ -350,6 +350,13 @@ public final class MediaThumbnailCardView: NSView, NSDraggingSource {
         configureContent()
     }
 
+    private var isOfflineMediaCard: Bool {
+        if case .media(let m) = gridItem {
+            return !m.isMediaAvailableOnDisk
+        }
+        return false
+    }
+
     private func updateBorder() {
         if isFolderDropTarget {
             layer?.borderColor = NSColor.systemOrange.cgColor
@@ -357,6 +364,9 @@ public final class MediaThumbnailCardView: NSView, NSDraggingSource {
         } else if isSelected {
             layer?.borderColor = NSColor.systemCyan.cgColor
             layer?.borderWidth = 2.5
+        } else if isOfflineMediaCard {
+            layer?.borderColor = NSColor.systemRed.withAlphaComponent(0.9).cgColor
+            layer?.borderWidth = 1.6
         } else {
             layer?.borderColor = NSColor(calibratedWhite: 0.3, alpha: 1.0).cgColor
             layer?.borderWidth = 1.0
@@ -392,16 +402,25 @@ public final class MediaThumbnailCardView: NSView, NSDraggingSource {
 
         case .media(let m):
             let isAvailable = m.isMediaAvailableOnDisk
+            layer?.backgroundColor = isAvailable
+                ? NSColor(calibratedWhite: 0.125, alpha: 1.0).cgColor
+                : NSColor(calibratedRed: 0.28, green: 0.06, blue: 0.07, alpha: 1.0).cgColor
+            updateBorder()
             titleLabel.stringValue = isAvailable ? m.name : "[Offline] \(m.name)"
             titleLabel.textColor = isAvailable ? .labelColor : .systemRed
-            durBadgeLabel.stringValue = m.formattedDuration
+            durBadgeLabel.stringValue = isAvailable ? m.formattedDuration : "OFFLINE"
+            durBadgeLabel.textColor = isAvailable ? .white : .systemRed
             seqBadgeLabel.stringValue = "#\(sequenceNumber)"
-            proxyBadgeBg.isHidden = !m.hasProxy
+            proxyBadgeBg.isHidden = !m.hasProxy || !isAvailable
             if !isAvailable {
                 self.toolTip = "File non trovato: \(m.url.path)\nTasto destro > Ricollega clip..."
             }
 
-            if m.hasVideo {
+            if !isAvailable {
+                imageView.layer?.backgroundColor = NSColor(calibratedRed: 0.16, green: 0.03, blue: 0.04, alpha: 1.0).cgColor
+                imageView.image = Lucide.image(.alertTriangle, size: 34, color: .systemRed)
+            } else if m.hasVideo {
+                imageView.layer?.backgroundColor = NSColor(calibratedWhite: 0.06, alpha: 1.0).cgColor
                 let cached = ThumbnailCache.shared.thumbnail(
                     for: m.effectiveURL,
                     durationSeconds: CMTimeGetSeconds(m.duration),
@@ -413,6 +432,7 @@ public final class MediaThumbnailCardView: NSView, NSDraggingSource {
                     imageView.image = Lucide.image(.film, size: 32, color: .systemIndigo)
                 }
             } else {
+                imageView.layer?.backgroundColor = NSColor(calibratedWhite: 0.06, alpha: 1.0).cgColor
                 imageView.image = Lucide.image(.music, size: 34, color: .systemGreen)
             }
 

@@ -21,56 +21,6 @@ public enum KeyboardModifierFilter: String, CaseIterable {
     }
 }
 
-/// Singola scorciatoia strutturata con associazione ai tasti dell'SVG.
-public struct KeyboardShortcutBinding {
-    public let id: String
-    public let section: String
-    public let keysLabel: String
-    public let description: String
-    public let primaryKeyIds: [String]
-    public let modifiers: NSEvent.ModifierFlags
-
-    public init(
-        id: String,
-        section: String,
-        keysLabel: String,
-        description: String,
-        primaryKeyIds: [String],
-        modifiers: NSEvent.ModifierFlags = []
-    ) {
-        self.id = id
-        self.section = section
-        self.keysLabel = keysLabel
-        self.description = description
-        self.primaryKeyIds = primaryKeyIds
-        self.modifiers = modifiers
-    }
-
-    public func matches(modifierFilter: KeyboardModifierFilter) -> Bool {
-        switch modifierFilter {
-        case .all:
-            return true
-        case .base:
-            return modifiers.isEmpty
-        case .command:
-            return modifiers.contains(.command)
-        case .option:
-            return modifiers.contains(.option)
-        case .control:
-            return modifiers.contains(.control)
-        case .shift:
-            return modifiers.contains(.shift)
-        }
-    }
-
-    public func matches(query: String) -> Bool {
-        guard !query.isEmpty else { return true }
-        return description.lowercased().contains(query)
-            || keysLabel.lowercased().contains(query)
-            || section.lowercased().contains(query)
-    }
-}
-
 /// Catalogo centralizzato di tutte le scorciatoie da tastiera di Vision, mappate sugli ID di `keyboard.svg`.
 public enum KeyboardShortcutCatalog {
     public static let orderedSections: [String] = [
@@ -80,396 +30,9 @@ public enum KeyboardShortcutCatalog {
         "GABBIE RITMATE"
     ]
 
-    public static let bindings: [KeyboardShortcutBinding] = [
-        // GENERALE
-        KeyboardShortcutBinding(
-            id: "cmd_o",
-            section: "GENERALE",
-            keysLabel: "⌘ O",
-            description: "Apri Project Manager",
-            primaryKeyIds: ["key-o"],
-            modifiers: [.command]
-        ),
-        KeyboardShortcutBinding(
-            id: "cmd_e",
-            section: "GENERALE",
-            keysLabel: "⌘ E",
-            description: "Esporta timeline attiva in Final Cut XML (.fcpxmld)",
-            primaryKeyIds: ["key-e"],
-            modifiers: [.command]
-        ),
-        KeyboardShortcutBinding(
-            id: "cmd_z",
-            section: "GENERALE",
-            keysLabel: "⌘ Z",
-            description: "Annulla (Undo)",
-            primaryKeyIds: ["key-z"],
-            modifiers: [.command]
-        ),
-        KeyboardShortcutBinding(
-            id: "shift_cmd_z",
-            section: "GENERALE",
-            keysLabel: "⇧ ⌘ Z",
-            description: "Ripeti (Redo)",
-            primaryKeyIds: ["key-z"],
-            modifiers: [.shift, .command]
-        ),
-        KeyboardShortcutBinding(
-            id: "cmd_y",
-            section: "GENERALE",
-            keysLabel: "⌘ Y",
-            description: "Ripeti (Redo) / Cronologia Azioni",
-            primaryKeyIds: ["key-y"],
-            modifiers: [.command]
-        ),
-        KeyboardShortcutBinding(
-            id: "cmd_f",
-            section: "GENERALE",
-            keysLabel: "⌘ F",
-            description: "Schermo intero Viewer",
-            primaryKeyIds: ["key-f"],
-            modifiers: [.command]
-        ),
-        KeyboardShortcutBinding(
-            id: "z_fit",
-            section: "GENERALE",
-            keysLabel: "Z",
-            description: "Riporta zoom Viewer su 'Adatta'",
-            primaryKeyIds: ["key-z"]
-        ),
-        KeyboardShortcutBinding(
-            id: "cmd_a",
-            section: "GENERALE",
-            keysLabel: "⌘ A",
-            description: "Seleziona tutto nella sezione attiva",
-            primaryKeyIds: ["key-a"],
-            modifiers: [.command]
-        ),
-        KeyboardShortcutBinding(
-            id: "cmd_w",
-            section: "GENERALE",
-            keysLabel: "⌘ W",
-            description: "Chiudi finestra",
-            primaryKeyIds: ["key-w"],
-            modifiers: [.command]
-        ),
-        KeyboardShortcutBinding(
-            id: "cmd_q",
-            section: "GENERALE",
-            keysLabel: "⌘ Q",
-            description: "Esci da Vision",
-            primaryKeyIds: ["key-q"],
-            modifiers: [.command]
-        ),
-        KeyboardShortcutBinding(
-            id: "cmd_h",
-            section: "GENERALE",
-            keysLabel: "⌘ H",
-            description: "Nascondi Vision",
-            primaryKeyIds: ["key-h"],
-            modifiers: [.command]
-        ),
-        KeyboardShortcutBinding(
-            id: "cmd_m",
-            section: "GENERALE",
-            keysLabel: "⌘ M",
-            description: "Contrai finestra",
-            primaryKeyIds: ["key-m"],
-            modifiers: [.command]
-        ),
-        KeyboardShortcutBinding(
-            id: "cmd_x_cut",
-            section: "GENERALE",
-            keysLabel: "⌘ X / ⌃ X",
-            description: "Taglia clip selezionate",
-            primaryKeyIds: ["key-x"],
-            modifiers: [.command, .control]
-        ),
-        KeyboardShortcutBinding(
-            id: "cmd_c_copy",
-            section: "GENERALE",
-            keysLabel: "⌘ C / ⌃ C",
-            description: "Copia clip selezionate",
-            primaryKeyIds: ["key-c"],
-            modifiers: [.command, .control]
-        ),
-        KeyboardShortcutBinding(
-            id: "cmd_v_paste",
-            section: "GENERALE",
-            keysLabel: "⌘ V / ⌃ V",
-            description: "Incolla clip alla testina",
-            primaryKeyIds: ["key-v"],
-            modifiers: [.command, .control]
-        ),
-
-        // RIPRODUZIONE
-        KeyboardShortcutBinding(
-            id: "space",
-            section: "RIPRODUZIONE",
-            keysLabel: "Spazio",
-            description: "Play / Pausa",
-            primaryKeyIds: ["key-space"]
-        ),
-        KeyboardShortcutBinding(
-            id: "arrow_left",
-            section: "RIPRODUZIONE",
-            keysLabel: "←",
-            description: "Passo indietro di 1 frame",
-            primaryKeyIds: ["key-arrow-left"]
-        ),
-        KeyboardShortcutBinding(
-            id: "arrow_right",
-            section: "RIPRODUZIONE",
-            keysLabel: "→",
-            description: "Passo avanti di 1 frame",
-            primaryKeyIds: ["key-arrow-right"]
-        ),
-
-        // MONTAGGIO & SELEZIONE (TIMELINE)
-        KeyboardShortcutBinding(
-            id: "q_trim_start",
-            section: "MONTAGGIO & SELEZIONE (TIMELINE)",
-            keysLabel: "Q",
-            description: "Trim inizio clip alla testina (Ripple)",
-            primaryKeyIds: ["key-q"]
-        ),
-        KeyboardShortcutBinding(
-            id: "w_trim_end",
-            section: "MONTAGGIO & SELEZIONE (TIMELINE)",
-            keysLabel: "W",
-            description: "Trim fine clip alla testina (Ripple)",
-            primaryKeyIds: ["key-w"]
-        ),
-        KeyboardShortcutBinding(
-            id: "s_blade",
-            section: "MONTAGGIO & SELEZIONE (TIMELINE)",
-            keysLabel: "S",
-            description: "Spezza clip alla testina (Blade)",
-            primaryKeyIds: ["key-s"]
-        ),
-        KeyboardShortcutBinding(
-            id: "b_blade",
-            section: "MONTAGGIO & SELEZIONE (TIMELINE)",
-            keysLabel: "B",
-            description: "Spezza clip alla testina (Blade)",
-            primaryKeyIds: ["key-b"]
-        ),
-        KeyboardShortcutBinding(
-            id: "prio_1",
-            section: "MONTAGGIO & SELEZIONE (TIMELINE)",
-            keysLabel: "1",
-            description: "Assegna priorità clip: 1 Hero",
-            primaryKeyIds: ["key-1", "key-numpad-1"]
-        ),
-        KeyboardShortcutBinding(
-            id: "prio_2",
-            section: "MONTAGGIO & SELEZIONE (TIMELINE)",
-            keysLabel: "2",
-            description: "Assegna priorità clip: 2 Buona",
-            primaryKeyIds: ["key-2", "key-numpad-2"]
-        ),
-        KeyboardShortcutBinding(
-            id: "prio_3",
-            section: "MONTAGGIO & SELEZIONE (TIMELINE)",
-            keysLabel: "3",
-            description: "Assegna priorità clip: 3 Filler",
-            primaryKeyIds: ["key-3", "key-numpad-3"]
-        ),
-        KeyboardShortcutBinding(
-            id: "prio_0",
-            section: "MONTAGGIO & SELEZIONE (TIMELINE)",
-            keysLabel: "0",
-            description: "Rimuovi priorità dalla clip",
-            primaryKeyIds: ["key-0", "key-numpad-0"]
-        ),
-        KeyboardShortcutBinding(
-            id: "m_marker",
-            section: "MONTAGGIO & SELEZIONE (TIMELINE)",
-            keysLabel: "M",
-            description: "Aggiungi / rimuovi marcatore (o sbarra su traccia audio)",
-            primaryKeyIds: ["key-m"]
-        ),
-        KeyboardShortcutBinding(
-            id: "opt_m_clear",
-            section: "MONTAGGIO & SELEZIONE (TIMELINE)",
-            keysLabel: "⌥ M",
-            description: "Pulisci tutti i marcatori sulla clip",
-            primaryKeyIds: ["key-m"],
-            modifiers: [.option]
-        ),
-        KeyboardShortcutBinding(
-            id: "opt_cmd_w_gaps",
-            section: "MONTAGGIO & SELEZIONE (TIMELINE)",
-            keysLabel: "⌥ ⌘ W",
-            description: "Chiudi spazi (Close Gaps) tra clip selezionate",
-            primaryKeyIds: ["key-w"],
-            modifiers: [.option, .command]
-        ),
-        KeyboardShortcutBinding(
-            id: "n_magnet",
-            section: "MONTAGGIO & SELEZIONE (TIMELINE)",
-            keysLabel: "N",
-            description: "Attiva / disattiva Magnet (Snapping)",
-            primaryKeyIds: ["key-n"]
-        ),
-        KeyboardShortcutBinding(
-            id: "l_lock",
-            section: "MONTAGGIO & SELEZIONE (TIMELINE)",
-            keysLabel: "L",
-            description: "Blocca / sblocca clip (protetta in Auto-Fill)",
-            primaryKeyIds: ["key-l"]
-        ),
-        KeyboardShortcutBinding(
-            id: "cmd_l_link",
-            section: "MONTAGGIO & SELEZIONE (TIMELINE)",
-            keysLabel: "⌘ L",
-            description: "Attiva / disattiva Link Audio/Video",
-            primaryKeyIds: ["key-l"],
-            modifiers: [.command]
-        ),
-        KeyboardShortcutBinding(
-            id: "opt_l_link",
-            section: "MONTAGGIO & SELEZIONE (TIMELINE)",
-            keysLabel: "⌥ L",
-            description: "Attiva / disattiva Link Audio/Video",
-            primaryKeyIds: ["key-l"],
-            modifiers: [.option]
-        ),
-        KeyboardShortcutBinding(
-            id: "opt_p_playhead_sel",
-            section: "MONTAGGIO & SELEZIONE (TIMELINE)",
-            keysLabel: "⌥ P",
-            description: "Attiva / disattiva Seleziona sotto testina",
-            primaryKeyIds: ["key-p"],
-            modifiers: [.option]
-        ),
-        KeyboardShortcutBinding(
-            id: "opt_up",
-            section: "MONTAGGIO & SELEZIONE (TIMELINE)",
-            keysLabel: "⌥ ↑",
-            description: "Sposta clip su traccia video/audio superiore",
-            primaryKeyIds: ["key-arrow-up"],
-            modifiers: [.option]
-        ),
-        KeyboardShortcutBinding(
-            id: "opt_down",
-            section: "MONTAGGIO & SELEZIONE (TIMELINE)",
-            keysLabel: "⌥ ↓",
-            description: "Sposta clip su traccia video/audio inferiore",
-            primaryKeyIds: ["key-arrow-down"],
-            modifiers: [.option]
-        ),
-        KeyboardShortcutBinding(
-            id: "backspace_del",
-            section: "MONTAGGIO & SELEZIONE (TIMELINE)",
-            keysLabel: "⌫ / ⌦",
-            description: "Elimina clip (o Ripple Delete in Selezione / su gabbie) / Elimina marcatore",
-            primaryKeyIds: ["key-backspace", "key-forward-delete"]
-        ),
-        KeyboardShortcutBinding(
-            id: "e_selection_del",
-            section: "MONTAGGIO & SELEZIONE (TIMELINE)",
-            keysLabel: "E",
-            description: "In Selezione / Modalità Gabbie: Elimina clip con scarto (= Backspace)",
-            primaryKeyIds: ["key-e"]
-        ),
-
-        // GABBIE RITMATE
-        KeyboardShortcutBinding(
-            id: "r_slowmo",
-            section: "GABBIE RITMATE",
-            keysLabel: "R",
-            description: "Alterna Slow-Mo 50% / 100% restando nella gabbia",
-            primaryKeyIds: ["key-r"]
-        ),
-        KeyboardShortcutBinding(
-            id: "cmd_r_slowmo_span",
-            section: "GABBIE RITMATE",
-            keysLabel: "⌘ R",
-            description: "Slow-Mo 50% su 2 gabbie (o riduce a 1 gabbia) con Ripple",
-            primaryKeyIds: ["key-r"],
-            modifiers: [.command]
-        ),
-        KeyboardShortcutBinding(
-            id: "tab_slip_bar",
-            section: "GABBIE RITMATE",
-            keysLabel: "Tab + Drag",
-            description: "Tieni premuto Tab e trascina sulla clip per scegliere il frammento nella barra flottante",
-            primaryKeyIds: ["key-tab"]
-        ),
-        KeyboardShortcutBinding(
-            id: "opt_s_slowmo",
-            section: "GABBIE RITMATE",
-            keysLabel: "⌥ S",
-            description: "Alterna Slow Motion 50%",
-            primaryKeyIds: ["key-s"],
-            modifiers: [.option]
-        ),
-        KeyboardShortcutBinding(
-            id: "opt_plus_span",
-            section: "GABBIE RITMATE",
-            keysLabel: "⌥ +",
-            description: "Espandi span gabbia (1x / 2x / 3x)",
-            primaryKeyIds: ["key-plus", "key-numpad-plus"],
-            modifiers: [.option]
-        ),
-        KeyboardShortcutBinding(
-            id: "opt_minus_span",
-            section: "GABBIE RITMATE",
-            keysLabel: "⌥ −",
-            description: "Riduci span gabbia (3x / 2x / 1x)",
-            primaryKeyIds: ["key-minus", "key-numpad-minus"],
-            modifiers: [.option]
-        ),
-        KeyboardShortcutBinding(
-            id: "opt_left_slip",
-            section: "GABBIE RITMATE",
-            keysLabel: "⌥ ←",
-            description: "Slip contenuto interno clip (−0.25s)",
-            primaryKeyIds: ["key-arrow-left"],
-            modifiers: [.option]
-        ),
-        KeyboardShortcutBinding(
-            id: "opt_right_slip",
-            section: "GABBIE RITMATE",
-            keysLabel: "⌥ →",
-            description: "Slip contenuto interno clip (+0.25s)",
-            primaryKeyIds: ["key-arrow-right"],
-            modifiers: [.option]
-        ),
-        KeyboardShortcutBinding(
-            id: "cmd_left_swap",
-            section: "GABBIE RITMATE",
-            keysLabel: "⌘ ←",
-            description: "Scambia clip con la gabbia precedente",
-            primaryKeyIds: ["key-arrow-left"],
-            modifiers: [.command]
-        ),
-        KeyboardShortcutBinding(
-            id: "cmd_right_swap",
-            section: "GABBIE RITMATE",
-            keysLabel: "⌘ →",
-            description: "Scambia clip con la gabbia successiva",
-            primaryKeyIds: ["key-arrow-right"],
-            modifiers: [.command]
-        ),
-        KeyboardShortcutBinding(
-            id: "cmd_shift_left_select",
-            section: "GABBIE RITMATE",
-            keysLabel: "⇧ ⌘ ←",
-            description: "Seleziona clip precedente",
-            primaryKeyIds: ["key-arrow-left"],
-            modifiers: [.command, .shift]
-        ),
-        KeyboardShortcutBinding(
-            id: "cmd_shift_right_select",
-            section: "GABBIE RITMATE",
-            keysLabel: "⇧ ⌘ →",
-            description: "Seleziona clip successiva",
-            primaryKeyIds: ["key-arrow-right"],
-            modifiers: [.command, .shift]
-        )
-    ]
+    public static var bindings: [KeyboardShortcutBinding] {
+        KeyboardShortcutManager.shared.bindings
+    }
 
     public static func bindings(for keyId: String, modifierFilter: KeyboardModifierFilter = .all) -> [KeyboardShortcutBinding] {
         bindings.filter { $0.primaryKeyIds.contains(keyId) && $0.matches(modifierFilter: modifierFilter) }
@@ -588,6 +151,19 @@ public enum KeyboardShortcutCatalog {
         case 109: return "key-f10"
         case 103: return "key-f11"
         case 111: return "key-f12"
+        case 10, 42: return "key-backslash"
+        case 24, 30: return "key-plus"
+        case 27, 44: return "key-minus"
+        case 18: return "key-1"
+        case 19: return "key-2"
+        case 20: return "key-3"
+        case 21: return "key-4"
+        case 23: return "key-5"
+        case 22: return "key-6"
+        case 26: return "key-7"
+        case 28: return "key-8"
+        case 25: return "key-9"
+        case 29: return "key-0"
         default: break
         }
 
@@ -1175,10 +751,26 @@ public final class InteractiveKeyboardView: NSView {
         document?.keys.contains(where: { $0.id == id }) ?? false
     }
 
+    private var shortcutsObserver: Any?
+
     public init() {
         self.document = SVGKeyboardParser.parseBundledKeyboardSVG()
         super.init(frame: .zero)
         wantsLayer = true
+        shortcutsObserver = NotificationCenter.default.addObserver(
+            forName: KeyboardShortcutManager.shortcutsChangedNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.needsDisplay = true
+            self?.updateTooltipAndCursor()
+        }
+    }
+
+    deinit {
+        if let obs = shortcutsObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
     }
 
     public required init?(coder: NSCoder) {

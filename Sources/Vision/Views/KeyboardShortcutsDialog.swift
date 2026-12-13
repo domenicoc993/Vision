@@ -39,7 +39,17 @@ public final class KeyboardShortcutsDialog: NSViewController, NSSearchFieldDeleg
 
     private let contentStack = NSStackView()
     private let emptyLabel = NSTextField(labelWithString: "Nessuna scorciatoia trovata")
-    private let resetDefaultsBtn = FlatButton(title: "Ripristina Default Speed Editor")
+    private let resetDefaultsBtn = FlatButton(title: "Ripristina Default Tastiera")
+    private let addCustomShortcutBtn = FlatButton(title: "+ Nuova Scorciatoia")
+
+    private var capturingBindingId: String? = nil
+    private var isCapturingNewShortcut: Bool = false
+    private weak var keyAssignActionPopUp: NSPopUpButton?
+    private weak var keyAssignCmdBtn: NSButton?
+    private weak var keyAssignOptBtn: NSButton?
+    private weak var keyAssignCtrlBtn: NSButton?
+    private weak var keyAssignShiftBtn: NSButton?
+    private var shortcutsChangedObserver: Any?
 
     private var scrollTopToKeyboardStageConstraint: NSLayoutConstraint?
     private var scrollTopToSpeedEditorStageConstraint: NSLayoutConstraint?
@@ -177,6 +187,9 @@ public final class KeyboardShortcutsDialog: NSViewController, NSSearchFieldDeleg
         if let obs = stateObserver {
             NotificationCenter.default.removeObserver(obs)
         }
+        if let obs = shortcutsChangedObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
         if let m = flagsMonitor { NSEvent.removeMonitor(m) }
         if let m = keyDownMonitor { NSEvent.removeMonitor(m) }
         if let m = keyUpMonitor { NSEvent.removeMonitor(m) }
@@ -271,8 +284,8 @@ public final class KeyboardShortcutsDialog: NSViewController, NSSearchFieldDeleg
 
         resetDefaultsBtn.translatesAutoresizingMaskIntoConstraints = false
         resetDefaultsBtn.target = self
-        resetDefaultsBtn.action = #selector(onResetSpeedEditorDefaultsClicked)
-        resetDefaultsBtn.isHidden = true
+        resetDefaultsBtn.action = #selector(onResetDefaultsClicked)
+        resetDefaultsBtn.isHidden = false
         footer.addSubview(resetDefaultsBtn)
 
         let closeBtn = FlatButton(title: "Chiudi", target: self, action: #selector(onCloseClicked))
@@ -364,6 +377,18 @@ public final class KeyboardShortcutsDialog: NSViewController, NSSearchFieldDeleg
             self?.refreshSpeedEditorLiveStatus()
         }
 
+        shortcutsChangedObserver = NotificationCenter.default.addObserver(
+            forName: KeyboardShortcutManager.shortcutsChangedNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self = self else { return }
+            self.refreshKeyInspector()
+            if self.activeTab == .keyboard {
+                self.rebuildContent(query: self.searchField.stringValue)
+            }
+        }
+
         installKeyboardMonitors()
         refreshKeyInspector()
         refreshSpeedEditorInspector()
@@ -393,6 +418,12 @@ public final class KeyboardShortcutsDialog: NSViewController, NSSearchFieldDeleg
         legendStack.translatesAutoresizingMaskIntoConstraints = false
         legendStack.addArrangedSubview(makeLegendItem(color: .systemCyan, text: "Tasto diretto"))
         legendStack.addArrangedSubview(makeLegendItem(color: .systemOrange, text: "Con modificatore"))
+        addCustomShortcutBtn.translatesAutoresizingMaskIntoConstraints = false
+        addCustomShortcutBtn.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+        addCustomShortcutBtn.toolTip = "Crea una nuova scorciatoia personalizzata"
+        addCustomShortcutBtn.target = self
+        addCustomShortcutBtn.action = #selector(onAddCustomShortcutClicked)
+        legendStack.addArrangedSubview(addCustomShortcutBtn)
         filterBar.addSubview(legendStack)
 
         interactiveKeyboardView.translatesAutoresizingMaskIntoConstraints = false
@@ -522,6 +553,30 @@ public final class KeyboardShortcutsDialog: NSViewController, NSSearchFieldDeleg
 
         keyDownMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self = self, self.activeTab == .keyboard, event.window == self.view.window else { return event }
+
+            // Modalità cattura scorciatoia personalizzata (prioritaria su tutto)
+            if self.capturingBindingId != nil || self.isCapturingNewShortcut {
+                let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+                if event.keyCode == 53 && mods.isEmpty {
+                    self.cancelShortcutCapture()
+                    return nil
+                }
+                guard let keyId = KeyboardShortcutCatalog.keyId(for: event),
+                      KeyboardShortcutCatalog.modifierRole(for: keyId) == nil else {
+                    return nil
+                }
+                if let bindingId = self.capturingBindingId {
+                    self.capturingBindingId = nil
+                    KeyboardShortcutManager.shared.setShortcut(keyIds: [keyId], modifiers: mods, for: bindingId)
+                } else if self.isCapturingNewShortcut {
+                    self.isCapturingNewShortcut = false
+                    let act = self.selectedNewShortcutAction ?? .splitClip
+                    KeyboardShortcutManager.shared.addCustomShortcut(action: act, keyIds: [keyId], modifiers: mods)
+                }
+                self.interactiveKeyboardView.physicalPressedKeyId = keyId
+                return nil
+            }
+
             // Keep typing inside the search field unobstructed unless it's not active
             if let fr = self.view.window?.firstResponder, fr is NSTextView {
                 return event
@@ -568,18 +623,67 @@ public final class KeyboardShortcutsDialog: NSViewController, NSSearchFieldDeleg
         rebuildContent(query: searchField.stringValue)
     }
 
+    private var selectedNewShortcutAction: VisionCommandAction? = nil
+
+    private func cancelShortcutCapture() {
+        capturingBindingId = nil
+        isCapturingNewShortcut = false
+        selectedNewShortcutAction = nil
+        refreshKeyInspector()
+        rebuildContent(query: searchField.stringValue)
+    }
+
+    @objc private func onAddCustomShortcutClicked() {
+        let alert = NSAlert()
+        alert.messageText = "Nuova Scorciatoia Personalizzata"
+        alert.informativeText = "Scegli il comando da associare, poi premi la combinazione di tasti desiderata."
+        alert.alertStyle = .informational
+        alert.addButton(withTitle: "Registra Tasto...")
+        alert.addButton(withTitle: "Annulla")
+
+        let popup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 320, height: 26), pullsDown: false)
+        for act in VisionCommandAction.keyboardAssignableCases {
+            popup.addItem(withTitle: act.displayTitle)
+            popup.lastItem?.representedObject = act.rawValue
+        }
+        alert.accessoryView = popup
+        let resp = alert.runModal()
+        guard resp == .alertFirstButtonReturn,
+              let raw = popup.selectedItem?.representedObject as? String,
+              let act = VisionCommandAction(rawValue: raw) else { return }
+
+        selectedNewShortcutAction = act
+        capturingBindingId = nil
+        isCapturingNewShortcut = true
+        if let win = modalPanel {
+            win.makeFirstResponder(win.contentView)
+        }
+        refreshKeyInspector()
+    }
+
     private func refreshKeyInspector() {
         for v in inspectorBodyStack.arrangedSubviews {
             inspectorBodyStack.removeArrangedSubview(v)
             v.removeFromSuperview()
         }
 
+        if isCapturingNewShortcut {
+            clearKeyBtn.isHidden = false
+            inspectorTitleLabel.stringValue = "Registrazione nuova scorciatoia: \(selectedNewShortcutAction?.displayTitle ?? "")"
+            inspectorTitleLabel.textColor = .systemOrange
+            let capLbl = NSTextField(labelWithString: "Premi ora il tasto (o combinazione ⌘ / ⌥ / ⌃ / ⇧ + tasto) sulla tastiera. Premi Esc per annullare.")
+            capLbl.font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
+            capLbl.textColor = .systemOrange
+            inspectorBodyStack.addArrangedSubview(capLbl)
+            return
+        }
+
         guard let keyId = selectedKeyId else {
             clearKeyBtn.isHidden = true
-            inspectorTitleLabel.stringValue = "Clicca un tasto sulla tastiera per ispezionare i comandi assegnati (clicca ⌘ / ⌥ / ⌃ per filtrare)"
+            inspectorTitleLabel.stringValue = "Clicca un tasto per assegnare o modificare scorciatoie (o clicca un badge nella lista qui sotto)"
             inspectorTitleLabel.textColor = NSColor(calibratedWhite: 0.72, alpha: 1.0)
             let hintLbl = NSTextField(labelWithString: activeModifierFilter == .all
-                ? "Suggerimento: tieni premuto ⌘, ⌥ o ⌃ sulla tastiera del Mac per illuminare le combinazioni in tempo reale."
+                ? "Puoi personalizzare qualsiasi comando cliccando sul tasto nella lista o selezionando un tasto fisico qui sopra."
                 : "Filtro attivo: \(activeModifierFilter.rawValue) — clicca di nuovo il modificatore o scegli \"Tutti\" per vedere tutte le scorciatoie.")
             hintLbl.font = NSFont.systemFont(ofSize: 11, weight: .regular)
             hintLbl.textColor = NSColor(calibratedWhite: 0.56, alpha: 1.0)
@@ -630,11 +734,88 @@ public final class KeyboardShortcutsDialog: NSViewController, NSSearchFieldDeleg
                 let descLbl = NSTextField(labelWithString: "\(binding.description)  •  \(binding.section.capitalized)")
                 descLbl.font = NSFont.systemFont(ofSize: 11.5, weight: .regular)
                 descLbl.textColor = NSColor(calibratedWhite: 0.90, alpha: 1.0)
+
+                let removeBtn = FlatButton(title: "Rimuovi")
+                removeBtn.font = NSFont.systemFont(ofSize: 10, weight: .medium)
+                removeBtn.toolTip = "Rimuovi scorciatoia"
+                removeBtn.target = self
+                removeBtn.action = #selector(onRemoveBindingByIdentifierClicked(_:))
+                removeBtn.identifier = NSUserInterfaceItemIdentifier(binding.id)
+
                 line.addArrangedSubview(badge)
                 line.addArrangedSubview(descLbl)
+                line.addArrangedSubview(removeBtn)
                 inspectorBodyStack.addArrangedSubview(line)
             }
         }
+
+        // Quick-assign bar for the selected physical key
+        let assignRow = NSStackView()
+        assignRow.orientation = .horizontal
+        assignRow.spacing = 6
+        assignRow.alignment = .centerY
+
+        let assignLbl = NSTextField(labelWithString: "Assegna comando:")
+        assignLbl.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        assignLbl.textColor = NSColor(calibratedWhite: 0.72, alpha: 1.0)
+
+        let actionPopUp = NSPopUpButton(frame: .zero, pullsDown: false)
+        actionPopUp.controlSize = .small
+        actionPopUp.font = NSFont.systemFont(ofSize: 11, weight: .regular)
+        for act in VisionCommandAction.keyboardAssignableCases {
+            actionPopUp.addItem(withTitle: act.displayTitle)
+            actionPopUp.lastItem?.representedObject = act.rawValue
+        }
+        actionPopUp.widthAnchor.constraint(greaterThanOrEqualToConstant: 210).isActive = true
+        self.keyAssignActionPopUp = actionPopUp
+
+        func makeModCheck(_ title: String, isOn: Bool) -> NSButton {
+            let b = NSButton(checkboxWithTitle: title, target: nil, action: nil)
+            b.controlSize = .small
+            b.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+            b.state = isOn ? .on : .off
+            return b
+        }
+        let cmdCheck = makeModCheck("⌘", isOn: activeModifierFilter == .command)
+        let optCheck = makeModCheck("⌥", isOn: activeModifierFilter == .option)
+        let ctrlCheck = makeModCheck("⌃", isOn: activeModifierFilter == .control)
+        let shiftCheck = makeModCheck("⇧", isOn: activeModifierFilter == .shift)
+        self.keyAssignCmdBtn = cmdCheck
+        self.keyAssignOptBtn = optCheck
+        self.keyAssignCtrlBtn = ctrlCheck
+        self.keyAssignShiftBtn = shiftCheck
+
+        let assignBtn = FlatButton(title: "Assegna a \(keyTitle)")
+        assignBtn.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+        assignBtn.isAccentActive = true
+        assignBtn.target = self
+        assignBtn.action = #selector(onAssignToSelectedKeyClicked)
+
+        assignRow.addArrangedSubview(assignLbl)
+        assignRow.addArrangedSubview(actionPopUp)
+        assignRow.addArrangedSubview(cmdCheck)
+        assignRow.addArrangedSubview(optCheck)
+        assignRow.addArrangedSubview(ctrlCheck)
+        assignRow.addArrangedSubview(shiftCheck)
+        assignRow.addArrangedSubview(assignBtn)
+        inspectorBodyStack.addArrangedSubview(assignRow)
+    }
+
+    @objc private func onAssignToSelectedKeyClicked() {
+        guard let keyId = selectedKeyId,
+              let rawAct = keyAssignActionPopUp?.selectedItem?.representedObject as? String,
+              let act = VisionCommandAction(rawValue: rawAct) else { return }
+        var mods: NSEvent.ModifierFlags = []
+        if keyAssignCmdBtn?.state == .on { mods.insert(.command) }
+        if keyAssignOptBtn?.state == .on { mods.insert(.option) }
+        if keyAssignCtrlBtn?.state == .on { mods.insert(.control) }
+        if keyAssignShiftBtn?.state == .on { mods.insert(.shift) }
+        KeyboardShortcutManager.shared.addCustomShortcut(action: act, keyIds: [keyId], modifiers: mods)
+    }
+
+    @objc private func onRemoveBindingByIdentifierClicked(_ sender: NSButton) {
+        guard let id = sender.identifier?.rawValue else { return }
+        KeyboardShortcutManager.shared.clearShortcut(bindingId: id)
     }
 
     private func setupSpeedEditorStage() {
@@ -920,11 +1101,14 @@ public final class KeyboardShortcutsDialog: NSViewController, NSSearchFieldDeleg
             activeTab = selected
         }
         let isKeyboard = (activeTab == .keyboard)
+        capturingBindingId = nil
+        isCapturingNewShortcut = false
         keyboardStageView.isHidden = !isKeyboard
         speedEditorStageView.isHidden = isKeyboard
         scrollTopToKeyboardStageConstraint?.isActive = isKeyboard
         scrollTopToSpeedEditorStageConstraint?.isActive = !isKeyboard
-        resetDefaultsBtn.isHidden = isKeyboard
+        resetDefaultsBtn.isHidden = false
+        resetDefaultsBtn.title = isKeyboard ? "Ripristina Default Tastiera" : "Ripristina Default Speed Editor"
         if !isKeyboard {
             refreshSpeedEditorLiveStatus()
             refreshSpeedEditorInspector()
@@ -1268,9 +1452,16 @@ public final class KeyboardShortcutsDialog: NSViewController, NSSearchFieldDeleg
         DebugLogger.shared.log("[SPEED-UI] Slider sensibilità -> \(String(format: "%.2fx", clamped)) (rawSlider=\(String(format: "%.3f", sender.doubleValue)))", level: .info)
     }
 
-    @objc private func onResetSpeedEditorDefaultsClicked() {
-        SpeedEditorManager.shared.resetMappingsToDefaults()
-        refreshSpeedEditorInspector()
+    @objc private func onResetDefaultsClicked() {
+        if activeTab == .keyboard {
+            capturingBindingId = nil
+            isCapturingNewShortcut = false
+            KeyboardShortcutManager.shared.resetToDefaults()
+            refreshKeyInspector()
+        } else {
+            SpeedEditorManager.shared.resetMappingsToDefaults()
+            refreshSpeedEditorInspector()
+        }
         rebuildContent(query: searchField.stringValue)
     }
 
@@ -1278,56 +1469,75 @@ public final class KeyboardShortcutsDialog: NSViewController, NSSearchFieldDeleg
         let row = ClickableShortcutRowView()
         row.translatesAutoresizingMaskIntoConstraints = false
         let isHighlighted = (selectedKeyId != nil && binding.primaryKeyIds.contains(selectedKeyId!))
-        row.setHighlighted(isHighlighted)
+        let isCapturingThis = (capturingBindingId == binding.id)
+        row.setHighlighted(isHighlighted || isCapturingThis)
         row.onClick = { [weak self] in
-            guard let self = self, let primaryKey = binding.primaryKeyIds.first else { return }
-            self.selectedKeyId = primaryKey
-            self.interactiveKeyboardView.selectedKeyId = primaryKey
-            self.refreshKeyInspector()
-            self.rebuildContent(query: self.searchField.stringValue)
+            guard let self = self else { return }
+            if let primaryKey = binding.primaryKeyIds.first {
+                self.selectedKeyId = primaryKey
+                self.interactiveKeyboardView.selectedKeyId = primaryKey
+                self.refreshKeyInspector()
+                self.rebuildContent(query: self.searchField.stringValue)
+            }
         }
 
-        let descLabel = NSTextField(labelWithString: binding.description)
+        let descLabel = NSTextField(labelWithString: binding.isCustom ? "\(binding.description) ★" : binding.description)
         descLabel.font = NSFont.systemFont(ofSize: 12, weight: .regular)
         descLabel.textColor = NSColor(calibratedWhite: 0.88, alpha: 1.0)
         descLabel.lineBreakMode = .byTruncatingTail
         descLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        let badgeContainer = NSView()
-        badgeContainer.wantsLayer = true
-        badgeContainer.layer?.backgroundColor = NSColor(calibratedWhite: 0.14, alpha: 1.0).cgColor
-        badgeContainer.layer?.borderColor = (isHighlighted ? NSColor.systemCyan : NSColor(calibratedWhite: 0.24, alpha: 1.0)).cgColor
-        badgeContainer.layer?.borderWidth = 1.0
-        badgeContainer.layer?.cornerRadius = 4
-        badgeContainer.translatesAutoresizingMaskIntoConstraints = false
+        let captureBtn = FlatButton(title: isCapturingThis ? "Premi tasto... (Esc)" : binding.keysLabel)
+        captureBtn.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .semibold)
+        captureBtn.isAccentActive = isCapturingThis
+        captureBtn.toolTip = "Clicca e premi una nuova combinazione di tasti per personalizzare"
+        captureBtn.identifier = NSUserInterfaceItemIdentifier(binding.id)
+        captureBtn.target = self
+        captureBtn.action = #selector(onCaptureBindingClicked(_:))
+        captureBtn.translatesAutoresizingMaskIntoConstraints = false
 
-        let keyLabel = NSTextField(labelWithString: binding.keysLabel)
-        keyLabel.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .semibold)
-        keyLabel.textColor = .white
-        keyLabel.alignment = .center
-        keyLabel.translatesAutoresizingMaskIntoConstraints = false
-        badgeContainer.addSubview(keyLabel)
+        let clearBtn = FlatButton(title: "✕")
+        clearBtn.font = NSFont.systemFont(ofSize: 10.5, weight: .bold)
+        clearBtn.toolTip = binding.isCustom ? "Elimina scorciatoia personalizzata" : "Rimuovi assegnazione"
+        clearBtn.identifier = NSUserInterfaceItemIdentifier(binding.id)
+        clearBtn.target = self
+        clearBtn.action = #selector(onRemoveBindingByIdentifierClicked(_:))
+        clearBtn.translatesAutoresizingMaskIntoConstraints = false
+        clearBtn.isHidden = binding.primaryKeyIds.isEmpty && !binding.isCustom
 
         row.addSubview(descLabel)
-        row.addSubview(badgeContainer)
+        row.addSubview(captureBtn)
+        row.addSubview(clearBtn)
 
         NSLayoutConstraint.activate([
-            row.heightAnchor.constraint(greaterThanOrEqualToConstant: 24),
+            row.heightAnchor.constraint(greaterThanOrEqualToConstant: 26),
 
-            badgeContainer.trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: -6),
-            badgeContainer.centerYAnchor.constraint(equalTo: row.centerYAnchor),
-            badgeContainer.heightAnchor.constraint(equalToConstant: 21),
+            clearBtn.trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: -6),
+            clearBtn.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+            clearBtn.widthAnchor.constraint(equalToConstant: 22),
+            clearBtn.heightAnchor.constraint(equalToConstant: 21),
 
-            keyLabel.leadingAnchor.constraint(equalTo: badgeContainer.leadingAnchor, constant: 7),
-            keyLabel.trailingAnchor.constraint(equalTo: badgeContainer.trailingAnchor, constant: -7),
-            keyLabel.centerYAnchor.constraint(equalTo: badgeContainer.centerYAnchor),
+            captureBtn.trailingAnchor.constraint(equalTo: clearBtn.leadingAnchor, constant: -6),
+            captureBtn.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+            captureBtn.heightAnchor.constraint(equalToConstant: 21),
+            captureBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 78),
 
             descLabel.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 6),
-            descLabel.trailingAnchor.constraint(lessThanOrEqualTo: badgeContainer.leadingAnchor, constant: -10),
+            descLabel.trailingAnchor.constraint(lessThanOrEqualTo: captureBtn.leadingAnchor, constant: -10),
             descLabel.centerYAnchor.constraint(equalTo: row.centerYAnchor)
         ])
 
         return row
+    }
+
+    @objc private func onCaptureBindingClicked(_ sender: NSButton) {
+        guard let id = sender.identifier?.rawValue else { return }
+        isCapturingNewShortcut = false
+        capturingBindingId = (capturingBindingId == id) ? nil : id
+        if let win = modalPanel {
+            win.makeFirstResponder(win.contentView)
+        }
+        rebuildContent(query: searchField.stringValue)
     }
 
     @objc private func onCloseClicked() {

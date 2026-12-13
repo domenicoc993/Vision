@@ -539,6 +539,38 @@ public final class PlaybackController: NSObject {
         seek(to: newTime, frameAccurate: true)
     }
 
+    /// Forza il re-rendering del frame corrente in pausa (es. dopo cambio Exposure/WB live su `VisionLUTCompositor`).
+    private var lastLiveFrameRefreshTime: CFAbsoluteTime = 0
+    private var liveFrameRefreshTimer: Timer?
+
+    /// Forza il re-render immediato del frame corrente (pausa + tracking drag) attraverso VisionLUTCompositor.
+    public func refreshCurrentVideoFrame(forceImmediate: Bool = false) {
+        guard !isPlaying, !isLoadingItem, let item = player.currentItem,
+              let vc = item.videoComposition,
+              vc.customVideoCompositorClass === VisionLUTCompositor.self else { return }
+
+        let now = CFAbsoluteTimeGetCurrent()
+        let elapsed = now - lastLiveFrameRefreshTime
+        if !forceImmediate && elapsed < (1.0 / 60.0) {
+            if liveFrameRefreshTimer == nil {
+                let timer = Timer(timeInterval: 1.0 / 60.0, repeats: false) { [weak self] _ in
+                    self?.liveFrameRefreshTimer = nil
+                    self?.refreshCurrentVideoFrame(forceImmediate: true)
+                }
+                liveFrameRefreshTimer = timer
+                RunLoop.main.add(timer, forMode: .common)
+            }
+            return
+        }
+
+        liveFrameRefreshTimer?.invalidate()
+        liveFrameRefreshTimer = nil
+        lastLiveFrameRefreshTime = now
+        if let copy = vc.mutableCopy() as? AVMutableVideoComposition {
+            item.videoComposition = copy
+        }
+    }
+
     /// Jog fluido per la ghiera dello Speed Editor: evita snap-back da `player.currentTime()`,
     /// usa seek rapido durante la rotazione veloce e assesta il frame esatto (`tolerance: .zero`) a fine corsa.
     public func jog(byFrames frames: Int) {

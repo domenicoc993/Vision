@@ -74,9 +74,39 @@ public struct TimelineClip: Identifiable, Hashable {
     public var selectionSourceIn: Double? // Limite sinistro estratto in Selezione (per Slip/Roll in Modalità Gabbie)
     public var selectionSourceOut: Double? // Limite destro estratto in Selezione (per Slip/Roll in Modalità Gabbie)
     public var colorTag: ClipColorTag? // Colore estetico/gestionale opzionale della clip (nil = Default neutro)
+    public var volumeDb: Double // Guadagno audio in dB (0.0 = neutro, -100.0...+12.0)
+    public var fadeInSeconds: Double // Durata fade-in audio (secondi)
+    public var fadeOutSeconds: Double // Durata fade-out audio (secondi)
+    public var exposureOffset: Double // Exposure in ACEScct Offset (-0.25...+0.25, mappato su Nodo 1 EXP in Resolve)
+    public var wbTemp: Double // Temperatura WB (-100...+100, mappato su Slope Linear AP1 Nodo 2 in Resolve)
+    public var wbTint: Double // Tinta WB (-100...+100, mappato su Slope Linear AP1 Nodo 2 in Resolve)
+    public var contrastLum: Double // Contrasto Luminosity Pivot 0.435 (0.40...2.00, Nodo 3 CON Luminosity)
+    public var contrastNorm: Double // Contrasto Normale Pivot 0.435 (0.40...2.00, Nodo 4 CON)
+    public var hsvSaturation: Double // Saturazione HSV Canale 2 Gain (0.0...5.0, Nodo 6 SAT)
 
     /// True se la clip è bloccata (manualmente con `L` oppure approvata con `\`).
     public var isEffectivelyLocked: Bool { isLocked || isApproved }
+
+    public var colorGrade: ClipColorGrade {
+        ClipColorGrade(
+            exposureOffset: exposureOffset,
+            wbTemp: wbTemp,
+            wbTint: wbTint,
+            contrastLum: contrastLum,
+            contrastNorm: contrastNorm,
+            hsvSaturation: hsvSaturation
+        )
+    }
+
+    public var hasColorAdjustments: Bool {
+        !colorGrade.isIdentity
+    }
+
+    /// Guadagno lineare corrispondente a `volumeDb`.
+    public var linearGain: Float {
+        if volumeDb <= -99.0 { return 0.0 }
+        return Float(pow(10.0, max(-100.0, min(30.0, volumeDb)) / 20.0))
+    }
 
     public init(
         id: UUID = UUID(),
@@ -100,7 +130,16 @@ public struct TimelineClip: Identifiable, Hashable {
         isApproved: Bool = false,
         selectionSourceIn: Double? = nil,
         selectionSourceOut: Double? = nil,
-        colorTag: ClipColorTag? = nil
+        colorTag: ClipColorTag? = nil,
+        volumeDb: Double = 0.0,
+        fadeInSeconds: Double = 0.0,
+        fadeOutSeconds: Double = 0.0,
+        exposureOffset: Double = 0.0,
+        wbTemp: Double = 0.0,
+        wbTint: Double = 0.0,
+        contrastLum: Double = 1.0,
+        contrastNorm: Double = 1.0,
+        hsvSaturation: Double = 1.0
     ) {
         self.id = id
         self.mediaItem = mediaItem
@@ -124,6 +163,15 @@ public struct TimelineClip: Identifiable, Hashable {
         self.selectionSourceIn = selectionSourceIn
         self.selectionSourceOut = selectionSourceOut
         self.colorTag = colorTag
+        self.volumeDb = max(-100.0, min(12.0, volumeDb))
+        self.fadeInSeconds = max(0.0, fadeInSeconds)
+        self.fadeOutSeconds = max(0.0, fadeOutSeconds)
+        self.exposureOffset = max(-0.25, min(0.25, exposureOffset))
+        self.wbTemp = max(-100.0, min(100.0, wbTemp))
+        self.wbTint = max(-100.0, min(100.0, wbTint))
+        self.contrastLum = max(0.40, min(2.00, contrastLum))
+        self.contrastNorm = max(0.40, min(2.00, contrastNorm))
+        self.hsvSaturation = max(0.0, min(5.0, hsvSaturation))
     }
 
     /// Limiti sorgente disponibili (in Selezione se tracciati, altrimenti intera durata media).

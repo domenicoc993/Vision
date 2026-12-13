@@ -24,6 +24,15 @@ public struct ClipboardClipEntry {
     public let selectionSourceIn: Double?
     public let selectionSourceOut: Double?
     public let colorTag: ClipColorTag?
+    public let volumeDb: Double
+    public let fadeInSeconds: Double
+    public let fadeOutSeconds: Double
+    public let exposureOffset: Double
+    public let wbTemp: Double
+    public let wbTint: Double
+    public let contrastLum: Double
+    public let contrastNorm: Double
+    public let hsvSaturation: Double
 }
 
 public final class VisionTimelineClipboard {
@@ -1384,7 +1393,16 @@ public final class TimelineModel {
                 priority: clip.priority,
                 selectionSourceIn: effSelIn,
                 selectionSourceOut: effSelOut,
-                colorTag: clip.colorTag
+                colorTag: clip.colorTag,
+                volumeDb: clip.volumeDb,
+                fadeInSeconds: clip.fadeInSeconds,
+                fadeOutSeconds: clip.fadeOutSeconds,
+                exposureOffset: clip.exposureOffset,
+                wbTemp: clip.wbTemp,
+                wbTint: clip.wbTint,
+                contrastLum: clip.contrastLum,
+                contrastNorm: clip.contrastNorm,
+                hsvSaturation: clip.hsvSaturation
             )
         }
         return collected.count
@@ -1450,7 +1468,16 @@ public final class TimelineModel {
                 priority: entry.priority,
                 selectionSourceIn: entry.selectionSourceIn,
                 selectionSourceOut: entry.selectionSourceOut,
-                colorTag: entry.colorTag
+                colorTag: entry.colorTag,
+                volumeDb: entry.volumeDb,
+                fadeInSeconds: entry.fadeInSeconds,
+                fadeOutSeconds: entry.fadeOutSeconds,
+                exposureOffset: entry.exposureOffset,
+                wbTemp: entry.wbTemp,
+                wbTint: entry.wbTint,
+                contrastLum: entry.contrastLum,
+                contrastNorm: entry.contrastNorm,
+                hsvSaturation: entry.hsvSaturation
             )
             overwriteAndInsert(incoming: newClip, trackIndex: destTrackIdx, isVideo: entry.isVideo)
             pastedIds.insert(newClip.id)
@@ -2406,6 +2433,223 @@ public final class TimelineModel {
         }
     }
 
+    // MARK: - Audio Volume & Fades (Inspector + Timeline Fade Handles)
+
+    public func resolvedInspectorAudioClips(playhead: CMTime? = nil) -> [TimelineClip] {
+        var result: [TimelineClip] = []
+        var seen: Set<UUID> = []
+
+        if !selectedClipIds.isEmpty {
+            var linkedGroupIds: Set<UUID> = []
+            for track in audioTracks {
+                for clip in track.clips where selectedClipIds.contains(clip.id) {
+                    if seen.insert(clip.id).inserted {
+                        result.append(clip)
+                    }
+                }
+            }
+            for track in videoTracks {
+                for clip in track.clips where selectedClipIds.contains(clip.id) {
+                    if let lid = clip.linkGroupId {
+                        linkedGroupIds.insert(lid)
+                    }
+                }
+            }
+            if !linkedGroupIds.isEmpty {
+                for track in audioTracks {
+                    for clip in track.clips where clip.linkGroupId != nil && linkedGroupIds.contains(clip.linkGroupId!) {
+                        if seen.insert(clip.id).inserted {
+                            result.append(clip)
+                        }
+                    }
+                }
+            }
+            return result
+        }
+
+        if let ph = playhead {
+            for track in audioTracks {
+                for clip in track.clips where CMTimeCompare(ph, clip.timelineStart) >= 0 && CMTimeCompare(ph, clip.timelineEnd) < 0 {
+                    if seen.insert(clip.id).inserted {
+                        result.append(clip)
+                    }
+                }
+            }
+        }
+        return result
+    }
+
+    @discardableResult
+    public func setAudioProperties(
+        clipIds: [UUID],
+        volumeDb: Double? = nil,
+        fadeInSeconds: Double? = nil,
+        fadeOutSeconds: Double? = nil,
+        notify: Bool = true
+    ) -> Bool {
+        let idSet = Set(clipIds)
+        guard !idSet.isEmpty else { return false }
+        var changed = false
+
+        for tIdx in 0..<audioTracks.count where !audioTracks[tIdx].isLocked {
+            for cIdx in 0..<audioTracks[tIdx].clips.count where idSet.contains(audioTracks[tIdx].clips[cIdx].id) {
+                let dur = max(0.02, CMTimeGetSeconds(audioTracks[tIdx].clips[cIdx].duration))
+                if let vol = volumeDb {
+                    let clampedVol = max(-100.0, min(12.0, vol))
+                    if abs(audioTracks[tIdx].clips[cIdx].volumeDb - clampedVol) > 0.001 {
+                        audioTracks[tIdx].clips[cIdx].volumeDb = clampedVol
+                        changed = true
+                    }
+                }
+                if let fIn = fadeInSeconds {
+                    let maxIn = max(0.0, dur - audioTracks[tIdx].clips[cIdx].fadeOutSeconds)
+                    let clampedIn = max(0.0, min(maxIn, fIn))
+                    if abs(audioTracks[tIdx].clips[cIdx].fadeInSeconds - clampedIn) > 0.001 {
+                        audioTracks[tIdx].clips[cIdx].fadeInSeconds = clampedIn
+                        changed = true
+                    }
+                }
+                if let fOut = fadeOutSeconds {
+                    let maxOut = max(0.0, dur - audioTracks[tIdx].clips[cIdx].fadeInSeconds)
+                    let clampedOut = max(0.0, min(maxOut, fOut))
+                    if abs(audioTracks[tIdx].clips[cIdx].fadeOutSeconds - clampedOut) > 0.001 {
+                        audioTracks[tIdx].clips[cIdx].fadeOutSeconds = clampedOut
+                        changed = true
+                    }
+                }
+            }
+        }
+        if changed && notify {
+            onModelChanged?()
+        }
+        return changed
+    }
+
+    public func resolvedInspectorVideoClips(playhead: CMTime?) -> [TimelineClip] {
+        var result: [TimelineClip] = []
+        var seen: Set<UUID> = []
+
+        if !selectedClipIds.isEmpty {
+            var linkedGroupIds: Set<UUID> = []
+            for track in videoTracks {
+                for clip in track.clips where selectedClipIds.contains(clip.id) {
+                    if seen.insert(clip.id).inserted {
+                        result.append(clip)
+                    }
+                }
+            }
+            for track in audioTracks {
+                for clip in track.clips where selectedClipIds.contains(clip.id) {
+                    if let lid = clip.linkGroupId {
+                        linkedGroupIds.insert(lid)
+                    }
+                }
+            }
+            if !linkedGroupIds.isEmpty {
+                for track in videoTracks {
+                    for clip in track.clips where clip.linkGroupId != nil && linkedGroupIds.contains(clip.linkGroupId!) {
+                        if seen.insert(clip.id).inserted {
+                            result.append(clip)
+                        }
+                    }
+                }
+            }
+            return result
+        }
+
+        if let ph = playhead {
+            for track in videoTracks.reversed() where track.isEnabled {
+                for clip in track.clips where CMTimeCompare(ph, clip.timelineStart) >= 0 && CMTimeCompare(ph, clip.timelineEnd) < 0 {
+                    if seen.insert(clip.id).inserted {
+                        result.append(clip)
+                    }
+                }
+            }
+        }
+        return result
+    }
+
+    @discardableResult
+    public func setVideoColorProperties(
+        clipIds: [UUID],
+        exposureOffset: Double? = nil,
+        wbTemp: Double? = nil,
+        wbTint: Double? = nil,
+        contrastLum: Double? = nil,
+        contrastNorm: Double? = nil,
+        hsvSaturation: Double? = nil,
+        notify: Bool = true
+    ) -> Bool {
+        let idSet = Set(clipIds)
+        guard !idSet.isEmpty else { return false }
+        var changed = false
+
+        for tIdx in 0..<videoTracks.count where !videoTracks[tIdx].isLocked {
+            for cIdx in 0..<videoTracks[tIdx].clips.count where idSet.contains(videoTracks[tIdx].clips[cIdx].id) {
+                if let exp = exposureOffset {
+                    let clamped = max(-0.25, min(0.25, exp))
+                    if abs(videoTracks[tIdx].clips[cIdx].exposureOffset - clamped) > 0.0001 {
+                        videoTracks[tIdx].clips[cIdx].exposureOffset = clamped
+                        changed = true
+                    }
+                }
+                if let temp = wbTemp {
+                    let clamped = max(-100.0, min(100.0, temp))
+                    if abs(videoTracks[tIdx].clips[cIdx].wbTemp - clamped) > 0.05 {
+                        videoTracks[tIdx].clips[cIdx].wbTemp = clamped
+                        changed = true
+                    }
+                }
+                if let tint = wbTint {
+                    let clamped = max(-100.0, min(100.0, tint))
+                    if abs(videoTracks[tIdx].clips[cIdx].wbTint - clamped) > 0.05 {
+                        videoTracks[tIdx].clips[cIdx].wbTint = clamped
+                        changed = true
+                    }
+                }
+                if let conL = contrastLum {
+                    let clamped = max(0.40, min(2.00, conL))
+                    if abs(videoTracks[tIdx].clips[cIdx].contrastLum - clamped) > 0.0005 {
+                        videoTracks[tIdx].clips[cIdx].contrastLum = clamped
+                        changed = true
+                    }
+                }
+                if let conN = contrastNorm {
+                    let clamped = max(0.40, min(2.00, conN))
+                    if abs(videoTracks[tIdx].clips[cIdx].contrastNorm - clamped) > 0.0005 {
+                        videoTracks[tIdx].clips[cIdx].contrastNorm = clamped
+                        changed = true
+                    }
+                }
+                if let sat = hsvSaturation {
+                    let clamped = max(0.0, min(5.0, sat))
+                    if abs(videoTracks[tIdx].clips[cIdx].hsvSaturation - clamped) > 0.001 {
+                        videoTracks[tIdx].clips[cIdx].hsvSaturation = clamped
+                        changed = true
+                    }
+                }
+            }
+        }
+        if changed && notify {
+            onModelChanged?()
+        }
+        return changed
+    }
+
+    @discardableResult
+    public func applyColorGradeClipboard(_ entry: ColorGradeClipboard.Entry, to clipIds: [UUID], notify: Bool = true) -> Bool {
+        setVideoColorProperties(
+            clipIds: clipIds,
+            exposureOffset: entry.exposureOffset,
+            wbTemp: entry.wbTemp,
+            wbTint: entry.wbTint,
+            contrastLum: entry.contrastLum,
+            contrastNorm: entry.contrastNorm,
+            hsvSaturation: entry.hsvSaturation,
+            notify: notify
+        )
+    }
+
     // MARK: - Orphan Clips (File eliminati dal Media Pool)
     public func markOrphans(forMediaId id: UUID, url: URL? = nil) {
         var didMark = false
@@ -2955,6 +3199,8 @@ public final class TimelineModel {
                         let spd = clip.speed > 0 ? clip.speed : 1.0
                         let offsetSec = CMTimeGetSeconds(CMTimeSubtract(time, clip.timelineStart)) * spd
                         let sourceCutPoint = CMTimeAdd(clip.sourceIn, CMTime(seconds: offsetSec, preferredTimescale: 600))
+                        let leftDurSec = max(0.0, CMTimeGetSeconds(CMTimeSubtract(time, clip.timelineStart)))
+                        let rightDurSec = max(0.0, CMTimeGetSeconds(CMTimeSubtract(clip.timelineEnd, time)))
                         let newLinkId: UUID? = clip.linkGroupId.map { lId in
                             if let existing = splitRightLinkMap[lId] { return existing }
                             let created = UUID()
@@ -2982,7 +3228,16 @@ public final class TimelineModel {
                             isApproved: clip.isApproved,
                             selectionSourceIn: clip.selectionSourceIn,
                             selectionSourceOut: clip.selectionSourceOut,
-                            colorTag: clip.colorTag
+                            colorTag: clip.colorTag,
+                            volumeDb: clip.volumeDb,
+                            fadeInSeconds: min(clip.fadeInSeconds, leftDurSec),
+                            fadeOutSeconds: 0.0,
+                            exposureOffset: clip.exposureOffset,
+                            wbTemp: clip.wbTemp,
+                            wbTint: clip.wbTint,
+                            contrastLum: clip.contrastLum,
+                            contrastNorm: clip.contrastNorm,
+                            hsvSaturation: clip.hsvSaturation
                         )
 
                         let rightClip = TimelineClip(
@@ -3005,7 +3260,16 @@ public final class TimelineModel {
                             isApproved: clip.isApproved,
                             selectionSourceIn: clip.selectionSourceIn,
                             selectionSourceOut: clip.selectionSourceOut,
-                            colorTag: clip.colorTag
+                            colorTag: clip.colorTag,
+                            volumeDb: clip.volumeDb,
+                            fadeInSeconds: 0.0,
+                            fadeOutSeconds: min(clip.fadeOutSeconds, rightDurSec),
+                            exposureOffset: clip.exposureOffset,
+                            wbTemp: clip.wbTemp,
+                            wbTint: clip.wbTint,
+                            contrastLum: clip.contrastLum,
+                            contrastNorm: clip.contrastNorm,
+                            hsvSaturation: clip.hsvSaturation
                         )
 
                         newClips.append(leftClip)
@@ -3264,7 +3528,16 @@ public final class TimelineModel {
                                     isApproved: other.isApproved,
                                     selectionSourceIn: other.selectionSourceIn,
                                     selectionSourceOut: other.selectionSourceOut,
-                                    colorTag: other.colorTag
+                                    colorTag: other.colorTag,
+                                    volumeDb: other.volumeDb,
+                                    fadeInSeconds: other.fadeInSeconds,
+                                    fadeOutSeconds: other.fadeOutSeconds,
+                                    exposureOffset: other.exposureOffset,
+                                    wbTemp: other.wbTemp,
+                                    wbTint: other.wbTint,
+                                    contrastLum: other.contrastLum,
+                                    contrastNorm: other.contrastNorm,
+                                    hsvSaturation: other.hsvSaturation
                                 )
                                 nextClips.append(splitRight)
                             } else {

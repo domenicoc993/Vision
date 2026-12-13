@@ -1340,7 +1340,7 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
         contentTableScrollView.documentView = contentTableView
         contentTableScrollView.borderType = .noBorder
         contentTableScrollView.hasVerticalScroller = true
-        contentTableScrollView.hasHorizontalScroller = false
+        contentTableScrollView.hasHorizontalScroller = true
         contentTableScrollView.scrollerStyle = .overlay
         contentTableScrollView.autohidesScrollers = true
         contentTableScrollView.drawsBackground = false
@@ -1356,7 +1356,7 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
         contentTableView.target = self
         contentTableView.usesAlternatingRowBackgroundColors = false
         contentTableView.backgroundColor = NSColor(calibratedWhite: 0.08, alpha: 1.0)
-        contentTableView.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+        contentTableView.columnAutoresizingStyle = .noColumnAutoresizing
         contentTableView.registerForDraggedTypes([kMediaItemPasteboardType, .fileURL, .URL, NSPasteboard.PasteboardType("NSFilenamesPboardType")])
         contentTableView.setDraggingSourceOperationMask([.copy, .move, .generic], forLocal: true)
         contentTableView.setDraggingSourceOperationMask([.copy, .move, .generic], forLocal: false)
@@ -1918,6 +1918,11 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
                 colUsage.sortDescriptorPrototype = NSSortDescriptor(key: "usage", ascending: false)
                 contentTableView.addTableColumn(colUsage)
             }
+            for col in contentTableView.tableColumns {
+                col.resizingMask = .userResizingMask
+                col.minWidth = 44
+                col.maxWidth = 10000
+            }
             loadSortStateForCurrentScope()
         }
     }
@@ -2010,6 +2015,17 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
                 return nil
             }
             gridView.selectedItemIds = Set(selectedIds)
+            if selectedRows.count == 1, let rowIdx = selectedRows.first, rowIdx < list.count,
+               NSApp.currentEvent?.type == .keyDown {
+                switch list[rowIdx] {
+                case .media(let m):
+                    delegate?.didSelectMediaItemForSourcePreview(m)
+                case .musicTrack(let tr):
+                    delegate?.didSelectMusicTrackForSourcePreview(tr)
+                default:
+                    break
+                }
+            }
         }
     }
 
@@ -3735,6 +3751,17 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
                 return nil
             }
             gridView.selectedItemIds = Set(selectedIds)
+            if selectedRows.count == 1, let rowIdx = selectedRows.first, rowIdx < list.count,
+               NSApp.currentEvent?.type == .keyDown {
+                switch list[rowIdx] {
+                case .media(let m):
+                    delegate?.didSelectMediaItemForSourcePreview(m)
+                case .musicTrack(let tr):
+                    delegate?.didSelectMusicTrackForSourcePreview(tr)
+                default:
+                    break
+                }
+            }
         }
     }
 
@@ -4175,16 +4202,22 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
                     cell?.textField?.textColor = .systemCyan
                 }
             case .media(let m):
-                cell?.imageView?.image = Lucide.image(m.hasVideo ? .film : .music, size: 14, color: m.hasVideo ? .systemIndigo : .systemGreen)
-                if !m.isMediaAvailableOnDisk {
+                let isAvailable = m.isMediaAvailableOnDisk
+                if !isAvailable {
+                    cell?.imageView?.image = Lucide.image(.alertTriangle, size: 14, color: .systemRed)
                     cell?.textField?.stringValue = "\(m.name) [Offline]"
                     cell?.textField?.textColor = .systemRed
-                } else if m.hasProxy {
-                    cell?.textField?.stringValue = "\(m.name) [P]"
-                    cell?.textField?.textColor = .systemTeal
+                    cell?.toolTip = "Media offline: \(m.url.path)\nTasto destro > Ricollega clip..."
                 } else {
-                    cell?.textField?.stringValue = m.name
-                    cell?.textField?.textColor = .labelColor
+                    cell?.imageView?.image = Lucide.image(m.hasVideo ? .film : .music, size: 14, color: m.hasVideo ? .systemIndigo : .systemGreen)
+                    if m.hasProxy {
+                        cell?.textField?.stringValue = "\(m.name) [P]"
+                        cell?.textField?.textColor = .systemTeal
+                    } else {
+                        cell?.textField?.stringValue = m.name
+                        cell?.textField?.textColor = .labelColor
+                    }
+                    cell?.toolTip = nil
                 }
             case .folder(let f):
                 cell?.imageView?.image = Lucide.image(.folder, size: 14, color: .systemOrange)
@@ -4236,7 +4269,7 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
                     textField?.textColor = .secondaryLabelColor
                 case .media(let m):
                     textField?.stringValue = m.formattedDuration
-                    textField?.textColor = .labelColor
+                    textField?.textColor = m.isMediaAvailableOnDisk ? .labelColor : .systemRed
                 case .folder(let f):
                     textField?.stringValue = "\(f.itemIds.count) el."
                     textField?.textColor = .secondaryLabelColor
@@ -4253,7 +4286,7 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
                     textField?.stringValue = (m.hasVideo && m.resolution.width > 0)
                         ? "\(Int(m.resolution.width))×\(Int(m.resolution.height))"
                         : "—"
-                    textField?.textColor = m.hasVideo ? .labelColor : .tertiaryLabelColor
+                    textField?.textColor = !m.isMediaAvailableOnDisk ? .systemRed : (m.hasVideo ? .labelColor : .tertiaryLabelColor)
                 case .folder, .musicTrack:
                     textField?.stringValue = ""
                 }
@@ -4264,7 +4297,7 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
                     textField?.textColor = .secondaryLabelColor
                 case .media(let m):
                     textField?.stringValue = formatExtensionLabel(for: m)
-                    textField?.textColor = .secondaryLabelColor
+                    textField?.textColor = m.isMediaAvailableOnDisk ? .secondaryLabelColor : .systemRed
                 case .folder:
                     textField?.stringValue = "Cartella"
                     textField?.textColor = .secondaryLabelColor
@@ -4280,7 +4313,7 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
                     textField?.textColor = .secondaryLabelColor
                 case .media(let m):
                     textField?.stringValue = m.hasVideo ? m.videoCodec : "Audio (\(m.audioTrackCount) ch)"
-                    textField?.textColor = .labelColor
+                    textField?.textColor = m.isMediaAvailableOnDisk ? .labelColor : .systemRed
                 case .folder:
                     textField?.stringValue = ""
                 case .musicTrack(let tr):
@@ -4295,7 +4328,7 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
                     textField?.textColor = .secondaryLabelColor
                 case .media(let m):
                     textField?.stringValue = (m.hasVideo && m.frameRate > 0) ? TimelineModel.formatFPSLabel(m.frameRate) : "—"
-                    textField?.textColor = m.hasVideo ? .labelColor : .tertiaryLabelColor
+                    textField?.textColor = !m.isMediaAvailableOnDisk ? .systemRed : (m.hasVideo ? .labelColor : .tertiaryLabelColor)
                 case .folder, .musicTrack:
                     textField?.stringValue = ""
                 }
@@ -4303,7 +4336,7 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
                 if case .media(let m) = listItem {
                     let u = usageText(for: m.id)
                     textField?.stringValue = u.text
-                    textField?.textColor = u.isActive ? .systemCyan : .secondaryLabelColor
+                    textField?.textColor = !m.isMediaAvailableOnDisk ? .systemRed : (u.isActive ? .systemCyan : .secondaryLabelColor)
                 } else {
                     textField?.stringValue = ""
                 }
@@ -4333,5 +4366,22 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
             }
             return cell
         }
+    }
+
+    public func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        guard tableView == contentTableView else { return nil }
+        let list = currentListItems
+        guard row >= 0, row < list.count else { return nil }
+        if case .media(let m) = list[row], !m.isMediaAvailableOnDisk {
+            return OfflineMediaTableRowView()
+        }
+        return nil
+    }
+}
+
+private final class OfflineMediaTableRowView: NSTableRowView {
+    override func drawBackground(in dirtyRect: NSRect) {
+        NSColor.systemRed.withAlphaComponent(0.18).setFill()
+        dirtyRect.fill()
     }
 }

@@ -2,18 +2,28 @@ import Foundation
 import AVFoundation
 import CoreGraphics
 import CoreImage
+import AppKit
 import Metal
 
 public final class VisionLUTInstruction: NSObject, AVVideoCompositionInstructionProtocol, @unchecked Sendable {
     public struct ClipTransformSegment {
+        public let clipID: UUID
         public let start: CMTime
         public let end: CMTime
         public let transform: CGAffineTransform
+        public let colorGrade: ClipColorGrade
     }
 
     public struct TrackLayer {
         public let trackID: CMPersistentTrackID
         public let segments: [ClipTransformSegment]
+        public let offlineRanges: [CMTimeRange]
+
+        public init(trackID: CMPersistentTrackID, segments: [ClipTransformSegment], offlineRanges: [CMTimeRange] = []) {
+            self.trackID = trackID
+            self.segments = segments
+            self.offlineRanges = offlineRanges
+        }
     }
 
     public let timeRange: CMTimeRange
@@ -32,17 +42,88 @@ public final class VisionLUTInstruction: NSObject, AVVideoCompositionInstruction
 }
 
 public final class VisionLUTCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
-    private static let sharedCIContext: CIContext = {
-        if let device = MTLCreateSystemDefaultDevice() {
-            return CIContext(mtlDevice: device, options: [.cacheIntermediates: false])
-        }
-        return CIContext(options: [.cacheIntermediates: false])
-    }()
+    private static let offlineImageLock = NSLock()
+    private static var cachedOfflineImages: [String: CIImage] = [:]
 
-    private static let renderColorSpace: CGColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+    private static func offlineImage(for size: CGSize) -> CIImage {
+        let w = max(64, Int(size.width.rounded()))
+        let h = max(64, Int(size.height.rounded()))
+        let key = "\(w)x\(h)"
+        offlineImageLock.lock()
+        if let cached = cachedOfflineImages[key] {
+            offlineImageLock.unlock()
+            return cached
+        }
+        offlineImageLock.unlock()
+
+        let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: w,
+            pixelsHigh: h,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 32
+        )
+
+        var builtImage: CIImage?
+        if let rep = rep, let nsCtx = NSGraphicsContext(bitmapImageRep: rep) {
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = nsCtx
+            let cg = nsCtx.cgContext
+
+            cg.setFillColor(NSColor(calibratedRed: 0.14, green: 0.02, blue: 0.03, alpha: 1.0).cgColor)
+            cg.fill(CGRect(x: 0, y: 0, width: w, height: h))
+
+            let barH = max(8.0, CGFloat(h) * 0.018)
+            cg.setFillColor(NSColor(calibratedRed: 0.85, green: 0.16, blue: 0.18, alpha: 0.95).cgColor)
+            cg.fill(CGRect(x: 0, y: CGFloat(h) - barH, width: CGFloat(w), height: barH))
+            cg.fill(CGRect(x: 0, y: 0, width: CGFloat(w), height: barH))
+
+            let titleSize = max(18.0, min(96.0, CGFloat(h) * 0.075))
+            let subSize = max(11.0, min(32.0, titleSize * 0.34))
+
+            let titlePara = NSMutableParagraphStyle()
+            titlePara.alignment = .center
+            let titleAttrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: titleSize, weight: .heavy),
+                .foregroundColor: NSColor(calibratedRed: 1.0, green: 0.28, blue: 0.28, alpha: 1.0),
+                .paragraphStyle: titlePara
+            ]
+            let subAttrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: subSize, weight: .semibold),
+                .foregroundColor: NSColor(calibratedWhite: 0.86, alpha: 0.9),
+                .paragraphStyle: titlePara
+            ]
+
+            let titleStr = "MEDIA OFFLINE" as NSString
+            let subStr = "File sorgente non disponibile su disco" as NSString
+            let tSz = titleStr.size(withAttributes: titleAttrs)
+            let sSz = subStr.size(withAttributes: subAttrs)
+            let totalH = tSz.height + sSz.height + 8
+            let startY = (CGFloat(h) - totalH) * 0.5
+            subStr.draw(in: CGRect(x: 20, y: startY, width: CGFloat(w) - 40, height: sSz.height + 4), withAttributes: subAttrs)
+            titleStr.draw(in: CGRect(x: 20, y: startY + sSz.height + 8, width: CGFloat(w) - 40, height: tSz.height + 4), withAttributes: titleAttrs)
+
+            NSGraphicsContext.restoreGraphicsState()
+            if let cgImg = rep.cgImage {
+                builtImage = CIImage(cgImage: cgImg)
+            }
+        }
+
+        let finalImg = builtImage ?? CIImage(color: CIColor(red: 0.25, green: 0.03, blue: 0.04, alpha: 1.0))
+            .cropped(to: CGRect(origin: .zero, size: size))
+        offlineImageLock.lock()
+        cachedOfflineImages[key] = finalImg
+        offlineImageLock.unlock()
+        return finalImg
+    }
 
     public var sourcePixelBufferAttributes: [String: any Sendable]? {
-        [kCVPixelBufferPixelFormatTypeKey as String: [kCVPixelFormatType_32BGRA]]
+        [kCVPixelBufferPixelFormatTypeKey as String: [kCVPixelFormatType_64RGBAHalf]]
     }
 
     public var requiredPixelBufferAttributesForRenderContext: [String: any Sendable] {
@@ -72,6 +153,11 @@ public final class VisionLUTCompositor: NSObject, AVVideoCompositing, @unchecked
             var composited = CIImage(color: CIColor.black).cropped(to: renderRect)
 
             for layer in instruction.trackLayers {
+                if layer.offlineRanges.contains(where: { CMTimeRangeContainsTime($0, time: compTime) }) {
+                    composited = Self.offlineImage(for: renderSize).composited(over: composited)
+                    continue
+                }
+
                 guard let seg = layer.segments.first(where: {
                     CMTimeCompare(compTime, $0.start) >= 0 && CMTimeCompare(compTime, $0.end) < 0
                 }) ?? layer.segments.first(where: {
@@ -84,7 +170,11 @@ public final class VisionLUTCompositor: NSObject, AVVideoCompositing, @unchecked
                     continue
                 }
 
-                let srcImg = CIImage(cvPixelBuffer: srcBuffer)
+                var srcImg = LUTEngine.makeUnColorManagedImage(cvPixelBuffer: srcBuffer)
+                let liveGrade = LUTEngine.shared.resolvedColorGrade(for: seg.clipID, fallback: seg.colorGrade)
+                if !liveGrade.isIdentity {
+                    srcImg = LUTEngine.applyGrade(liveGrade, to: srcImg).cropped(to: srcImg.extent)
+                }
                 let srcExtent = srcImg.extent
                 let toTopLeft = CGAffineTransform(translationX: 0, y: srcExtent.height).scaledBy(x: 1, y: -1)
                 let backToBottomLeft = CGAffineTransform(translationX: 0, y: renderSize.height).scaledBy(x: 1, y: -1)
@@ -94,11 +184,16 @@ public final class VisionLUTCompositor: NSObject, AVVideoCompositing, @unchecked
             }
 
             if let lutParams = LUTEngine.shared.currentLUTParameters() {
-                composited = LUTEngine.apply(lutParams, to: composited)
+                composited = LUTEngine.apply(lutParams, to: composited.clampedToExtent()).cropped(to: renderRect)
+            } else {
+                composited = composited.cropped(to: renderRect)
             }
 
-            composited = composited.cropped(to: renderRect)
-            Self.sharedCIContext.render(composited, to: dstBuffer, bounds: renderRect, colorSpace: Self.renderColorSpace)
+            LUTEngine.unColorManagedCIContext.render(composited, to: dstBuffer, bounds: renderRect, colorSpace: nil)
+            LUTEngine.applyOutputColorAttachments(to: dstBuffer)
+            if VectorscopeEngine.shared.isVisible {
+                VectorscopeEngine.shared.submitFrame(ciImage: composited, extent: renderRect)
+            }
             asyncVideoCompositionRequest.finish(withComposedVideoFrame: dstBuffer)
         }
     }
@@ -117,8 +212,80 @@ public final class CompositionEngine {
 
     private var metadataCache: [URL: CachedAssetMetadata] = [:]
     private let cacheLock = NSLock()
+    private var offlineBlankVideoURL: URL?
 
     public init() {}
+
+    private func getCachedOfflineURL() -> URL? {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        if let existing = offlineBlankVideoURL, FileManager.default.fileExists(atPath: existing.path) {
+            return existing
+        }
+        return nil
+    }
+
+    private func setCachedOfflineURL(_ url: URL) {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        offlineBlankVideoURL = url
+    }
+
+    private func ensureOfflineBlankVideoURL() async -> URL? {
+        if let existing = getCachedOfflineURL() {
+            return existing
+        }
+
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("vision_offline_blank_v1.mov")
+        if FileManager.default.fileExists(atPath: url.path) {
+            setCachedOfflineURL(url)
+            return url
+        }
+
+        guard let writer = try? AVAssetWriter(outputURL: url, fileType: .mov) else { return nil }
+        let settings: [String: Any] = [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: 64,
+            AVVideoHeightKey: 64
+        ]
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
+        input.expectsMediaDataInRealTime = false
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: input,
+            sourcePixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey as String: 64,
+                kCVPixelBufferHeightKey as String: 64
+            ]
+        )
+        guard writer.canAdd(input) else { return nil }
+        writer.add(input)
+        guard writer.startWriting() else { return nil }
+        writer.startSession(atSourceTime: .zero)
+
+        var pb: CVPixelBuffer?
+        CVPixelBufferCreate(kCFAllocatorDefault, 64, 64, kCVPixelFormatType_32BGRA, nil, &pb)
+        if let buffer = pb {
+            CVPixelBufferLockBaseAddress(buffer, [])
+            if let base = CVPixelBufferGetBaseAddress(buffer) {
+                memset(base, 0, CVPixelBufferGetBytesPerRow(buffer) * 64)
+            }
+            CVPixelBufferUnlockBaseAddress(buffer, [])
+            while !input.isReadyForMoreMediaData {
+                try? await Task.sleep(nanoseconds: 2_000_000)
+            }
+            adaptor.append(buffer, withPresentationTime: .zero)
+            while !input.isReadyForMoreMediaData {
+                try? await Task.sleep(nanoseconds: 2_000_000)
+            }
+            adaptor.append(buffer, withPresentationTime: CMTime(value: 1, timescale: 25))
+        }
+        input.markAsFinished()
+        await writer.finishWriting()
+        guard writer.status == .completed else { return nil }
+        setCachedOfflineURL(url)
+        return url
+    }
 
     private func getCachedMetadata(for url: URL) -> CachedAssetMetadata? {
         cacheLock.lock()
@@ -178,10 +345,13 @@ public final class CompositionEngine {
         let frameRate: Float = model.format.fps
 
         var compVideoTracks: [Int: AVMutableCompositionTrack] = [:]
-        var clipTransforms: [Int: [(start: CMTime, end: CMTime, transform: CGAffineTransform)]] = [:]
+        var clipTransforms: [Int: [(clipID: UUID, start: CMTime, end: CMTime, transform: CGAffineTransform, colorGrade: ClipColorGrade)]] = [:]
+        var offlineVideoRanges: [Int: [CMTimeRange]] = [:]
         var audioMixParameters: [AVMutableAudioMixInputParameters] = []
         var totalClipsCount = 0
         var urlExistsCache: [URL: Bool] = [:]
+
+        LUTEngine.shared.syncLiveColorGrades(from: model.videoTracks)
 
         func fileExistsCached(_ url: URL) -> Bool {
             if let cached = urlExistsCache[url] { return cached }
@@ -201,12 +371,24 @@ public final class CompositionEngine {
             ) else { continue }
             compVideoTracks[track.id] = compTrack
             clipTransforms[track.id] = []
+            offlineVideoRanges[track.id] = []
 
             for clip in track.clips {
-                guard !clip.isOrphan else { continue }
                 let effURL = clip.mediaItem.effectiveURL
-                guard fileExistsCached(effURL) else {
+                let isAvailable = !clip.isOrphan && fileExistsCached(effURL)
+                if !isAvailable {
                     DebugLogger.shared.log("Media offline per '\(clip.mediaItem.name)' in V\(track.id + 1)", level: .warning)
+                    if let blankURL = await ensureOfflineBlankVideoURL(),
+                       let blankMeta = try? await getMetadata(for: blankURL),
+                       let blankTrack = blankMeta.videoTrack {
+                        let baseRange = CMTimeRange(start: .zero, duration: CMTime(value: 1, timescale: 25))
+                        if (try? compTrack.insertTimeRange(baseRange, of: blankTrack, at: clip.timelineStart)) != nil {
+                            let insertedRange = CMTimeRange(start: clip.timelineStart, duration: baseRange.duration)
+                            compTrack.scaleTimeRange(insertedRange, toDuration: clip.duration)
+                        }
+                    }
+                    offlineVideoRanges[track.id]?.append(CMTimeRange(start: clip.timelineStart, duration: clip.duration))
+                    totalClipsCount += 1
                     continue
                 }
                 totalClipsCount += 1
@@ -231,7 +413,14 @@ public final class CompositionEngine {
                             orientationAngle: clip.orientation.radians,
                             renderSize: renderSize
                         )
-                        clipTransforms[track.id]?.append((start: clip.timelineStart, end: clip.timelineEnd, transform: transform))
+                        let grade = clip.colorGrade
+                        clipTransforms[track.id]?.append((
+                            clipID: clip.id,
+                            start: clip.timelineStart,
+                            end: clip.timelineEnd,
+                            transform: transform,
+                            colorGrade: grade
+                        ))
                     }
                 } catch {
                     DebugLogger.shared.log("ERRORE inserimento video '\(clip.mediaItem.name)': \(error)", level: .error)
@@ -247,6 +436,7 @@ public final class CompositionEngine {
 
             var trackAudioChannels: [AVMutableCompositionTrack] = []
             var spilloverAudioTracks: [AVMutableCompositionTrack] = []
+            var audioSegmentsByTrackID: [CMPersistentTrackID: [(start: CMTime, duration: CMTime, gain: Float, fadeIn: Double, fadeOut: Double)]] = [:]
 
             for clip in track.clips {
                 guard !clip.isOrphan else { continue }
@@ -255,6 +445,9 @@ public final class CompositionEngine {
                     DebugLogger.shared.log("Media offline per '\(clip.mediaItem.name)' in A\(track.id + 1)", level: .warning)
                     continue
                 }
+                let clipGain = clip.linearGain
+                let clipFadeIn = clip.fadeInSeconds
+                let clipFadeOut = clip.fadeOutSeconds
                 do {
                     let metadata = try await getMetadata(for: effURL)
                     for (chIdx, srcAudioTrack) in metadata.audioTracks.enumerated() {
@@ -281,6 +474,9 @@ public final class CompositionEngine {
                                 let insertedRange = CMTimeRange(start: clip.timelineStart, duration: clip.sourceDuration)
                                 compAudioTrack.scaleTimeRange(insertedRange, toDuration: clip.duration)
                             }
+                            audioSegmentsByTrackID[compAudioTrack.trackID, default: []].append(
+                                (start: clip.timelineStart, duration: clip.duration, gain: clipGain, fadeIn: clipFadeIn, fadeOut: clipFadeOut)
+                            )
                         } catch {
                             // Overlapping clip fallback on dedicated spillover track
                             if let spill = composition.addMutableTrack(
@@ -297,6 +493,9 @@ public final class CompositionEngine {
                                     spill.scaleTimeRange(insertedRange, toDuration: clip.duration)
                                 }
                                 spilloverAudioTracks.append(spill)
+                                audioSegmentsByTrackID[spill.trackID, default: []].append(
+                                    (start: clip.timelineStart, duration: clip.duration, gain: clipGain, fadeIn: clipFadeIn, fadeOut: clipFadeOut)
+                                )
                             }
                         }
                     }
@@ -307,7 +506,55 @@ public final class CompositionEngine {
 
             for chTrack in trackAudioChannels + spilloverAudioTracks {
                 let inputParam = AVMutableAudioMixInputParameters(track: chTrack)
-                inputParam.setVolume(1.0, at: .zero)
+                let segs = (audioSegmentsByTrackID[chTrack.trackID] ?? []).sorted { CMTimeCompare($0.start, $1.start) < 0 }
+                if segs.isEmpty {
+                    inputParam.setVolume(1.0, at: .zero)
+                } else {
+                    let oneTick = CMTime(value: 1, timescale: 600)
+                    for seg in segs {
+                        let durSec = CMTimeGetSeconds(seg.duration)
+                        guard durSec > 0.01 else { continue }
+                        let fadeInSec = min(max(0.0, seg.fadeIn), durSec)
+                        let fadeOutSec = min(max(0.0, seg.fadeOut), max(0.0, durSec - fadeInSec))
+                        let gain = max(0.0, seg.gain)
+                        let segEnd = CMTimeAdd(seg.start, seg.duration)
+
+                        var outStart: CMTime? = nil
+                        var safeOutDur: CMTime = .zero
+                        if fadeOutSec > 0.005 {
+                            safeOutDur = max(oneTick, CMTimeSubtract(CMTime(seconds: fadeOutSec, preferredTimescale: 600), oneTick))
+                            let candidateStart = CMTimeSubtract(segEnd, CMTimeAdd(safeOutDur, oneTick))
+                            if CMTimeCompare(candidateStart, seg.start) >= 0 {
+                                outStart = candidateStart
+                            }
+                        }
+
+                        if fadeInSec > 0.005 {
+                            var inDur = max(oneTick, CMTime(seconds: fadeInSec, preferredTimescale: 600))
+                            if let oStart = outStart {
+                                let maxIn = CMTimeSubtract(oStart, seg.start)
+                                if CMTimeCompare(maxIn, oneTick) >= 0 && CMTimeCompare(inDur, maxIn) > 0 {
+                                    inDur = maxIn
+                                }
+                            }
+                            inputParam.setVolumeRamp(
+                                fromStartVolume: 0.0,
+                                toEndVolume: gain,
+                                timeRange: CMTimeRange(start: seg.start, duration: inDur)
+                            )
+                        } else {
+                            inputParam.setVolume(gain, at: seg.start)
+                        }
+
+                        if let oStart = outStart {
+                            inputParam.setVolumeRamp(
+                                fromStartVolume: gain,
+                                toEndVolume: 0.0,
+                                timeRange: CMTimeRange(start: oStart, duration: safeOutDur)
+                            )
+                        }
+                    }
+                }
                 audioMixParameters.append(inputParam)
             }
         }
@@ -318,6 +565,32 @@ public final class CompositionEngine {
             let mix = AVMutableAudioMix()
             mix.inputParameters = audioMixParameters
             audioMix = mix
+        }
+
+        // If timeline has offline audio-only clips extending beyond composition.duration, pad a silent video range so playback works
+        if CMTimeCompare(composition.duration, model.totalDuration) < 0 {
+            let anyOfflineAudio = model.audioTracks.contains { tr in
+                tr.isEnabled && tr.clips.contains { $0.isOrphan || !fileExistsCached($0.mediaItem.effectiveURL) }
+            }
+            if anyOfflineAudio,
+               let blankURL = await ensureOfflineBlankVideoURL(),
+               let blankMeta = try? await getMetadata(for: blankURL),
+               let blankTrack = blankMeta.videoTrack,
+               let padTrack = compVideoTracks[0] ?? composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) {
+                let targetTrackId = compVideoTracks.first(where: { $0.value === padTrack })?.key ?? 0
+                compVideoTracks[targetTrackId] = padTrack
+                let startT = composition.duration
+                let missingDur = CMTimeSubtract(model.totalDuration, startT)
+                if CMTimeGetSeconds(missingDur) > 0.01 {
+                    let baseRange = CMTimeRange(start: .zero, duration: CMTime(value: 1, timescale: 25))
+                    if (try? padTrack.insertTimeRange(baseRange, of: blankTrack, at: startT)) != nil {
+                        padTrack.scaleTimeRange(CMTimeRange(start: startT, duration: baseRange.duration), toDuration: missingDur)
+                        var arr = offlineVideoRanges[targetTrackId] ?? []
+                        arr.append(CMTimeRange(start: startT, duration: missingDur))
+                        offlineVideoRanges[targetTrackId] = arr
+                    }
+                }
+            }
         }
 
         // 3. Build Video Composition if we have active video tracks
@@ -331,37 +604,30 @@ public final class CompositionEngine {
             vComp.renderSize = renderSize
             vComp.frameDuration = CMTime(value: 1, timescale: Int32(frameRate > 0 ? frameRate : 30))
 
-            if LUTEngine.shared.currentLUTParameters() != nil {
-                var layers: [VisionLUTInstruction.TrackLayer] = []
-                for track in model.videoTracks where track.isEnabled {
-                    if let compTrack = compVideoTracks[track.id] {
-                        let segs = (clipTransforms[track.id] ?? []).map {
-                            VisionLUTInstruction.ClipTransformSegment(start: $0.start, end: $0.end, transform: $0.transform)
-                        }
-                        layers.append(VisionLUTInstruction.TrackLayer(trackID: compTrack.trackID, segments: segs))
+            // Always attach VisionLUTCompositor so live Color Grading, Auto-Sat x5 boost, LUT,
+            // Vectorscope, and Offline frames respond immediately without rebuilding the composition.
+            var layers: [VisionLUTInstruction.TrackLayer] = []
+            for track in model.videoTracks where track.isEnabled {
+                if let compTrack = compVideoTracks[track.id] {
+                    let segs = (clipTransforms[track.id] ?? []).map {
+                        VisionLUTInstruction.ClipTransformSegment(
+                            clipID: $0.clipID,
+                            start: $0.start,
+                            end: $0.end,
+                            transform: $0.transform,
+                            colorGrade: $0.colorGrade
+                        )
                     }
+                    let offRanges = offlineVideoRanges[track.id] ?? []
+                    layers.append(VisionLUTInstruction.TrackLayer(trackID: compTrack.trackID, segments: segs, offlineRanges: offRanges))
                 }
-                vComp.customVideoCompositorClass = VisionLUTCompositor.self
-                vComp.instructions = [VisionLUTInstruction(timeRange: CMTimeRange(start: .zero, duration: totalDuration), trackLayers: layers)]
-            } else {
-                let instruction = AVMutableVideoCompositionInstruction()
-                instruction.timeRange = CMTimeRange(start: .zero, duration: totalDuration)
-
-                var layerInstructions: [AVMutableVideoCompositionLayerInstruction] = []
-                for track in model.videoTracks.reversed() {
-                    if track.isEnabled, let compTrack = compVideoTracks[track.id] {
-                        let layerInst = AVMutableVideoCompositionLayerInstruction(assetTrack: compTrack)
-                        if let transforms = clipTransforms[track.id] {
-                            for item in transforms {
-                                layerInst.setTransform(item.transform, at: item.start)
-                            }
-                        }
-                        layerInstructions.append(layerInst)
-                    }
-                }
-                instruction.layerInstructions = layerInstructions
-                vComp.instructions = [instruction]
             }
+            if layers.isEmpty, let firstTrack = compVideoTracks.sorted(by: { $0.key < $1.key }).first {
+                let offRanges = offlineVideoRanges[firstTrack.key] ?? []
+                layers.append(VisionLUTInstruction.TrackLayer(trackID: firstTrack.value.trackID, segments: [], offlineRanges: offRanges))
+            }
+            vComp.customVideoCompositorClass = VisionLUTCompositor.self
+            vComp.instructions = [VisionLUTInstruction(timeRange: CMTimeRange(start: .zero, duration: totalDuration), trackLayers: layers)]
             videoComposition = vComp
         }
 

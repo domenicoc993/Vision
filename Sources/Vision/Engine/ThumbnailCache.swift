@@ -20,16 +20,6 @@ public final class ThumbnailCache: @unchecked Sendable {
     private var failedKeys: Set<String> = []
     private var lutObserver: Any?
 
-    private static let lutCIContext: CIContext = {
-        // Must match VisionLUTCompositor (CompositionEngine) working space (default Extended Linear sRGB)
-        if let device = MTLCreateSystemDefaultDevice() {
-            return CIContext(mtlDevice: device, options: [.cacheIntermediates: false, .useSoftwareRenderer: false])
-        }
-        return CIContext(options: [.cacheIntermediates: false])
-    }()
-
-    private static let renderColorSpace: CGColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
-
     private init() {
         ramCache.countLimit = 180
         ramCache.totalCostLimit = 24 * 1024 * 1024 // Strict ~24 MB RAM cap
@@ -85,9 +75,9 @@ public final class ThumbnailCache: @unchecked Sendable {
         guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
             return image
         }
-        let ci = CIImage(cgImage: cg)
+        let ci = LUTEngine.makeUnColorManagedImage(cgImage: cg)
         let filtered = LUTEngine.apply(lutParams, to: ci.clampedToExtent()).cropped(to: ci.extent)
-        guard let outCG = Self.lutCIContext.createCGImage(filtered, from: ci.extent, format: .RGBA8, colorSpace: Self.renderColorSpace) else {
+        guard let outCG = LUTEngine.unColorManagedCIContext.createCGImage(filtered, from: ci.extent, format: .RGBA8, colorSpace: LUTEngine.displayOutputColorSpace) else {
             return image
         }
         let outImg = NSImage(cgImage: outCG, size: image.size)

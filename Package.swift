@@ -17,7 +17,10 @@ let package = Package(
         .executableTarget(
             name: "Vision",
             dependencies: [],
-            path: "Sources/Vision"
+            path: "Sources/Vision",
+            resources: [
+                .process("Resources")
+            ]
         )
     ]
 )

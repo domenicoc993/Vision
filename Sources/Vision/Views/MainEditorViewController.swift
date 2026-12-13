@@ -9,6 +9,9 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
     private var mediaPoolVC: MediaPoolViewController!
     private var playerVC: PlayerViewController!
     private var timelineVC: TimelineViewController!
+    private var audioInspectorVC: AudioInspectorViewController!
+    private var inspectorWidthConstraint: NSLayoutConstraint?
+    private var isInspectorVisible: Bool = false
 
     private let mainSplit = NSSplitView()
     private let topSplit = NSSplitView()
@@ -29,6 +32,7 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
     private let historyBtn = IconActionButton(toolTip: "Cronologia Azioni (⌘Y)", isToggleMode: false)
     private let navUndoBtn = IconActionButton(toolTip: "Annulla (⌘Z)", isToggleMode: false)
     private let navRedoBtn = IconActionButton(toolTip: "Ripeti (⇧⌘Z)", isToggleMode: false)
+    private let inspectorBtn = IconActionButton(toolTip: "Mostra / nascondi Inspector Audio (⌘I)")
     private let keyboardBtn = IconActionButton(toolTip: "Scorciatoie da tastiera", isToggleMode: false)
 
     private var activeSection: FocusedSection = .timeline
@@ -181,6 +185,9 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         timelineVC.onRelinkMediaItemRequested = { [weak self] item in
             self?.mediaPoolVC.relinkOrReplaceMediaItems([item], allowSingleFile: true, forceManualReplace: false)
         }
+        timelineVC.onSelectionChanged = { [weak self] in
+            self?.audioInspectorVC.refreshFromModel()
+        }
         timelineVC.onAlbumModeToggled = { [weak self] isEnabled in
             guard let self = self else { return }
             if isEnabled {
@@ -191,11 +198,13 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
             } else {
                 self.playerVC.hideAlbumFrame(timelineFormatSize: self.timelineModel.format.size)
             }
+            self.audioInspectorVC.refreshFromModel()
         }
         timelineVC.onAlbumBlockSelected = { [weak self] block in
             guard let self = self, self.timelineModel.isAlbumMode else { return }
             let total = self.timelineModel.albumFrameBlocks().count
             self.playerVC.showAlbumFrame(block: block, totalCount: total)
+            self.audioInspectorVC.refreshFromModel()
         }
 
         print(">>> loadView: setting up splits and views...")
@@ -233,6 +242,14 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
             self.rebuildComposition(preserveVisualSnapshot: true)
             self.mediaPoolVC.refreshThumbnailsForLUTChange()
             ProjectDatabase.shared.scheduleRealtimeAutosave(project: EditorProject.shared, mediaItems: self.mediaPoolVC.mediaItems)
+        }
+
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.refreshDiskAvailabilityStatus()
         }
 
         playbackController.addTimeObserver(self) { [weak self] time in
@@ -286,16 +303,68 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         mainSplit.setHoldingPriority(.init(200), forSubviewAt: 0)
         mainSplit.setHoldingPriority(.init(200), forSubviewAt: 1)
 
+        audioInspectorVC = AudioInspectorViewController()
+        audioInspectorVC.timelineModel = timelineModel
+        audioInspectorVC.currentPlayheadProvider = { [weak self] in
+            self?.playbackController.accurateCurrentTime ?? .zero
+        }
+        audioInspectorVC.onLivePreviewChanged = { [weak self] in
+            self?.timelineVC.reloadTimelineUI()
+        }
+        audioInspectorVC.onLiveColorPreviewChanged = { [weak self] changedIds in
+            guard let self = self else { return }
+            let allVideo = self.timelineModel.videoTracks.flatMap(\.clips)
+            for id in changedIds {
+                if let clip = allVideo.first(where: { $0.id == id }) {
+                    LUTEngine.shared.updateLiveColorGrade(clip.colorGrade, for: id)
+                }
+            }
+            if self.timelineModel.isAlbumMode {
+                let blocks = self.timelineModel.albumFrameBlocks()
+                let active = self.timelineVC.resolvedSelectedAlbumBlock() ?? blocks.first
+                self.playerVC.showAlbumFrame(block: active, totalCount: blocks.count)
+            } else if self.playbackController.player.currentItem?.videoComposition?.customVideoCompositorClass === VisionLUTCompositor.self {
+                self.playbackController.refreshCurrentVideoFrame()
+            } else {
+                self.rebuildComposition(preserveVisualSnapshot: true)
+            }
+        }
+        audioInspectorVC.onCommittedColorEdit = { [weak self] title in
+            guard let self = self else { return }
+            let hasLiveCompositor = self.playbackController.player.currentItem?.videoComposition?.customVideoCompositorClass === VisionLUTCompositor.self
+            if hasLiveCompositor {
+                self.playbackController.refreshCurrentVideoFrame(forceImmediate: true)
+            }
+            self.commitTimelineEdit(title: title, rebuild: !hasLiveCompositor, preserveSelection: true)
+        }
+        audioInspectorVC.onCommittedEdit = { [weak self] title in
+            self?.commitTimelineEdit(title: title, rebuild: true, preserveSelection: true)
+        }
+        audioInspectorVC.onCloseRequested = { [weak self] in
+            self?.setAudioInspectorVisible(false)
+        }
+        audioInspectorVC.view.translatesAutoresizingMaskIntoConstraints = false
+        audioInspectorVC.view.isHidden = true
+
         setupBottomNavBar()
 
         root.addSubview(mainSplit)
+        root.addSubview(audioInspectorVC.view)
         root.addSubview(bottomNavBar)
+
+        let inspW = audioInspectorVC.view.widthAnchor.constraint(equalToConstant: 0)
+        self.inspectorWidthConstraint = inspW
 
         NSLayoutConstraint.activate([
             mainSplit.topAnchor.constraint(equalTo: root.topAnchor),
             mainSplit.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            mainSplit.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            mainSplit.trailingAnchor.constraint(equalTo: audioInspectorVC.view.leadingAnchor),
             mainSplit.bottomAnchor.constraint(equalTo: bottomNavBar.topAnchor),
+
+            audioInspectorVC.view.topAnchor.constraint(equalTo: root.topAnchor),
+            audioInspectorVC.view.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            audioInspectorVC.view.bottomAnchor.constraint(equalTo: bottomNavBar.topAnchor),
+            inspW,
 
             bottomNavBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             bottomNavBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
@@ -306,6 +375,7 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         addChild(mediaPoolVC)
         addChild(playerVC)
         addChild(timelineVC)
+        addChild(audioInspectorVC)
 
         self.view = root
 
@@ -512,7 +582,7 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
             return event
         }
 
-        // Keyboard monitor for professional editing shortcuts
+        // Keyboard monitor driven by customizable KeyboardShortcutManager bindings
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self = self else { return event }
             guard event.window == self.view.window, NSApp.modalWindow == nil else { return event }
@@ -522,15 +592,16 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
             let isCommand = mods.contains(.command)
             let isControl = mods.contains(.control)
             let isShift = mods.contains(.shift)
-            let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
 
             // Lascia sempre passare le scorciatoie di sistema macOS (es. ⌃⌘Q Blocca Schermo / MX Lock, ⌃⌘Space, ⌃⌘F)
             if isControl && isCommand {
                 return event
             }
 
-            // Command + S -> Salva progetto immediatamente ovunque (anche dentro campi di testo; mai Split 'S')
-            if isCommand && !isControl && !isOption && (event.keyCode == 1 || chars == "s") {
+            let matchedBinding = KeyboardShortcutManager.shared.matchingBinding(for: event)
+
+            // Salva progetto ovunque se usa un modificatore Command (anche dentro campi di testo)
+            if let mb = matchedBinding, mb.action == .saveProject, mb.modifiers.contains(.command) {
                 self.saveProjectWithFeedback()
                 return nil
             }
@@ -546,448 +617,58 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
                 return nil
             }
 
-            // Command + F -> Fullscreen Viewer from ANYWHERE in the app
-            if isCommand && !isControl && !isOption && !event.modifierFlags.contains(.shift) && (event.keyCode == 3 || chars == "f") {
-                self.playerVC.toggleFullScreen()
-                return nil
-            }
-
-            // Command + Z -> Undo, Command + Shift + Z -> Redo
-            if isCommand && event.keyCode == 6 {
-                if event.modifierFlags.contains(.shift) {
-                    self.performRedo()
-                } else {
-                    self.performUndo()
-                }
-                return nil
-            }
-
-            // Z senza modificatori -> Riporta Viewer su "Adatta"
-            if !isCommand && !isControl && !isOption && !event.modifierFlags.contains(.shift) && (event.keyCode == 6 || chars == "z") {
-                self.playerVC.setViewerZoomFit()
-                return nil
-            }
-
-            // Command + Y -> Redo
-            if isCommand && event.keyCode == 16 {
-                self.performRedo()
-                return nil
-            }
-
-            // Command + O -> Open Project Manager
-            if isCommand && event.keyCode == 31 {
-                self.openProjectManager()
-                return nil
-            }
-
-            // Priority tagging: 1 = Hero, 2 = Buona, 3 = Filler, 0 = Clear
-            if !isCommand && !isControl && !isOption {
-                var targetPriority: Int? = nil
-                var matchedPriorityKey = false
-
-                if chars == "1" || event.keyCode == 18 || event.keyCode == 83 {
-                    targetPriority = 1
-                    matchedPriorityKey = true
-                } else if chars == "2" || event.keyCode == 19 || event.keyCode == 84 {
-                    targetPriority = 2
-                    matchedPriorityKey = true
-                } else if chars == "3" || event.keyCode == 20 || event.keyCode == 85 {
-                    targetPriority = 3
-                    matchedPriorityKey = true
-                } else if chars == "4" || event.keyCode == 21 || event.keyCode == 86 {
-                    targetPriority = 4
-                    matchedPriorityKey = true
-                } else if chars == "0" || event.keyCode == 29 || event.keyCode == 82 {
-                    targetPriority = nil
-                    matchedPriorityKey = true
-                }
-
-                if matchedPriorityKey {
-                    let t = self.playbackController.accurateCurrentTime
-                    let res = self.timelineModel.setClipPriority(targetPriority, at: t)
-                    if res.updatedCount > 0 {
-                        let label: String
-                        switch targetPriority {
-                        case 1: label = "Priorità 1 — Hero"
-                        case 2: label = "Priorità 2 — Buona"
-                        case 3: label = "Priorità 3 — Filler"
-                        case 4: label = "Priorità 4 — Dialogo / Intera"
-                        default: label = "Rimuovi Priorità"
-                        }
-                        self.commitTimelineEdit(title: label, rebuild: false, preserveSelection: true)
-                        DebugLogger.shared.log(res.summary, level: .info)
-                    } else {
-                        DebugLogger.shared.log("Seleziona una clip o posiziona la testina su una clip per assegnare la priorità (1/2/3/4/0).", level: .warning)
-                    }
-                    return nil
-                }
-
-                // '\' (keyCode 10 ISO / 42 ANSI) -> Approva / rimuovi OK clip (verde, comportamento locked sbloccabile solo con '\')
-                if chars == "\\" || event.keyCode == 10 || event.keyCode == 42 {
-                    let res = self.timelineModel.toggleSelectedClipsApproved(at: self.playbackController.accurateCurrentTime)
-                    if res.toggledCount > 0 {
-                        let label = res.isNowApproved ? "Approva Clip (\\)" : "Rimuovi Approvazione (\\)"
-                        self.commitTimelineEdit(title: label, rebuild: false, preserveSelection: true)
-                        DebugLogger.shared.log(res.isNowApproved ? "Clip approvata OK ✓ (verde, bloccata)" : "Approvazione OK rimossa", level: .info)
-                    } else {
-                        DebugLogger.shared.log("Seleziona una clip o posiziona la testina su una clip per approvarla (\\).", level: .warning)
-                    }
-                    return nil
-                }
-
-                // 'M' -> Segna / rimuovi marcatore su clip audio/video under playhead or selected (in Album rimuove solo quel marcatore M)
-                if !isCommand && !isControl && !isOption && (chars == "m" || event.keyCode == 46) {
-                    if self.timelineModel.isAlbumMode {
-                        if self.timelineVC.deleteSelectedAlbumMarker() {
-                            self.commitTimelineEdit(title: "Rimuovi Marcatore Album (M)", rebuild: false)
-                        }
-                        return nil
-                    }
-                    let markTime = self.playbackController.accurateCurrentTime
-                    let res = self.timelineModel.toggleClipMarker(at: markTime)
-                    if res.added > 0 || res.removed > 0 {
-                        let title = res.added > 0 ? "Aggiungi Marcatore (M)" : "Rimuovi Marcatore (M)"
-                        self.commitTimelineEdit(title: title, rebuild: false)
-                        DebugLogger.shared.log("Marcatori (M): \(res.summary.joined(separator: " | "))", level: .info)
-                    } else {
-                        DebugLogger.shared.log("Nessuna clip sotto la testina o selezionata su cui segnare il marcatore (M).", level: .warning)
-                    }
-                    return nil
-                }
-            }
-
-            if isOption && !isCommand && !isControl && (chars == "m" || event.keyCode == 46) {
-                let markTime = self.playbackController.accurateCurrentTime
-                let cleared = self.timelineModel.clearAllClipMarkers(at: markTime)
-                if cleared > 0 {
-                    self.commitTimelineEdit(title: "Rimuovi Marcatori Clip (⌥M)", rebuild: false)
-                    DebugLogger.shared.log("Rimossi \(cleared) marcatori dalla clip.", level: .info)
-                }
-                return nil
-            }
-
-            // Supporto sia tastiera US (keyCode 24/27) che tastiera Italiana (keyCode 30/44) e tastierino numerico (69/78)
-            if isOption && !isCommand && !isControl && (chars == "+" || chars == "=" || event.keyCode == 24 || event.keyCode == 30 || event.keyCode == 69) {
-                self.timelineVC.onSpanClicked()
-                return nil
-            }
-            if isOption && !isCommand && !isControl && (chars == "-" || event.keyCode == 27 || event.keyCode == 44 || event.keyCode == 78) {
-                self.timelineVC.onDecreaseSpanClicked()
-                return nil
-            }
-
-            switch event.keyCode {
-            case 49: // Spacebar -> Play / Pause (o Source Preview se aperta; disabilitato in Modalità Album)
-                guard !isCommand && !isControl && !isOption else { break }
-                if self.timelineModel.isAlbumMode || self.playerVC.isAlbumPreviewActive {
-                    return nil
-                }
-                if self.playerVC.isSourcePreviewActive {
-                    self.playerVC.toggleSourcePlayPause()
-                } else {
-                    self.playbackController.togglePlayPause()
-                }
-                return nil
-
-            case 0: // 'A' key -> Select All (with Cmd/Ctrl) or Selection Mode / con scarto (plain A)
-                if isCommand || isControl {
-                    if self.activeSection == .timeline || self.mediaPoolVC.isTimelineGridVisible {
-                        var allIds: Set<UUID> = []
-                        for track in self.timelineModel.videoTracks {
-                            for clip in track.clips { allIds.insert(clip.id) }
-                        }
-                        for track in self.timelineModel.audioTracks {
-                            for clip in track.clips { allIds.insert(clip.id) }
-                        }
-                        self.timelineModel.selectedClipIds = allIds
-                        self.timelineVC.reloadTimelineUI()
-                        self.mediaPoolVC.refreshTimelineGrid()
-                        DebugLogger.shared.log("Timeline: selezionate tutte le \(allIds.count) clip.", level: .info)
-                        return nil
-                    } else {
-                        self.mediaPoolVC.selectAllMediaItems()
-                        DebugLogger.shared.log("Media Pool: selezionati tutti gli elementi.", level: .info)
-                        return nil
-                    }
-                } else if !isOption {
-                    self.timelineVC.setRippleTrimMode(false)
-                    return nil
-                }
-
-            case 7: // 'X' -> Taglia (⌘X / ⌃X)
-                if (isCommand || isControl) && !isOption {
-                    if self.performCut() { return nil }
-                }
-
-            case 8: // 'C' -> Copia (⌘C / ⌃C) oppure Palette Colore Clip (C)
-                if (isCommand || isControl) && !isOption {
-                    if self.performCopy() { return nil }
-                } else if !isCommand && !isControl && !isOption {
-                    self.timelineVC.presentColorPaletteForCurrentTarget()
-                    return nil
-                }
-
-            case 9: // 'V' -> Incolla (⌘V / ⌃V)
-                if (isCommand || isControl) && !isOption {
-                    if self.performPaste() { return nil }
-                }
-
-            case 12: // 'Q' key -> Trim start to playhead with playhead alignment
-                guard !isCommand && !isControl && !isOption else { break }
-                let editTime = self.timelineModel.isSmartFilterActive
-                    ? self.timelineModel.realTimelineTime(forDisplayedTime: self.playbackController.accurateCurrentTime)
-                    : self.playbackController.accurateCurrentTime
-                if let targetTime = self.timelineModel.trimClipStart(at: editTime) {
-                    let displayTarget = self.timelineModel.isSmartFilterActive
-                        ? self.timelineModel.displayedTime(forRealTime: targetTime)
-                        : targetTime
-                    self.playbackController.setPlayheadForPendingReload(displayTarget)
-                    self.commitTimelineEdit(title: "Trim Inizio Clip (Q)")
-                }
-                return nil
-
-            case 13: // 'W' key -> Cmd+Option+W: Svuotamento spazi, oppure W: Trim fine
-                if isCommand && isOption {
-                    if self.timelineModel.closeGapsBetweenSelectedClips() {
-                        self.commitTimelineEdit(title: "Chiudi Spazi (⌥⌘W)")
-                    }
-                    return nil
-                }
-                guard !isCommand && !isControl && !isOption else { break }
-                let editTime = self.timelineModel.isSmartFilterActive
-                    ? self.timelineModel.realTimelineTime(forDisplayedTime: self.playbackController.accurateCurrentTime)
-                    : self.playbackController.accurateCurrentTime
-                if self.timelineModel.trimClipEnd(at: editTime) {
-                    self.commitTimelineEdit(title: "Trim Fine Clip (W)")
-                }
-                return nil
-
-            case 1, 11: // 'S' or 'B' key
-                if isOption && !isCommand && !isControl, event.keyCode == 1, self.timelineModel.selectedClipId != nil {
-                    // Option + S -> Toggle 50% Slow Motion
-                    self.timelineVC.onToggleSpeedClicked()
-                    return nil
-                }
-                guard !isCommand && !isControl && !isOption else { break }
-                // S / B -> Spezza clip alla testina
-                let editTime = self.timelineModel.isSmartFilterActive
-                    ? self.timelineModel.realTimelineTime(forDisplayedTime: self.playbackController.accurateCurrentTime)
-                    : self.playbackController.accurateCurrentTime
-                if self.timelineModel.splitClip(at: editTime) {
-                    self.commitTimelineEdit(title: "Spezza Clip (S)")
-                }
-                return nil
-
-            case 24, 69: // '+' or '=' key
-                if isOption {
-                    self.timelineVC.onSpanClicked()
-                    return nil
-                }
-
-            case 27, 78: // '-' key
-                if isOption {
-                    self.timelineVC.onDecreaseSpanClicked()
-                    return nil
-                }
-
-            case 5: // 'G' key -> Toggle Modalità Gabbie, Option+G -> Allinea selezione alle Gabbie
-                if isOption && !isCommand && !isControl {
-                    let res = self.timelineModel.alignSelectedClipsToCages(at: self.playbackController.accurateCurrentTime)
-                    if res.alignedCount > 0 {
-                        self.commitTimelineEdit(title: "Allinea alle Gabbie (⌥G)", preserveSelection: true)
-                        DebugLogger.shared.log("Allineate \(res.alignedCount) clip alle gabbie ritmate (±6 frame).", level: .info)
-                    } else {
-                        self.timelineVC.showWarningToast("Nessuna clip entro ±6 frame da una sbarra (o bloccata/materiale insufficiente).")
-                    }
-                    return nil
-                }
-                if !isCommand && !isControl && !isOption {
-                    self.timelineVC.onCageLockToggleClicked()
-                    return nil
-                }
-
-            case 32: // 'U' key -> Alterna Sorgente come Selezione vs Clip Originale
-                if !isCommand && !isControl && !isOption {
-                    self.timelineVC.onSourceBoundsToggleClicked()
-                    return nil
-                }
-
-            case 45: // 'N' key -> Toggle Magnet Snapping (Resolve convention)
-                if !isCommand && !isControl && !isOption {
-                    self.timelineVC.onMagnetToggleClicked()
-                    return nil
-                }
-
-            case 37: // 'L' key -> Cmd/Opt: Link/Unlink, Shift+L: 2x->4x->1x, altrimenti Blocca/Sblocca clip
-                if isCommand || isOption {
-                    self.timelineVC.onLinkToggleClicked()
-                    return nil
-                }
-                if isShift && !isControl {
-                    if self.timelineModel.isAlbumMode || self.playerVC.isAlbumPreviewActive {
-                        return nil
-                    }
-                    if self.playerVC.isSourcePreviewActive {
-                        let rate = self.playerVC.cycleSourcePlaybackSpeed()
-                        DebugLogger.shared.log(rate > 1.05 ? "Anteprima Sorgente: velocità \(Int(rate))×" : "Anteprima Sorgente: velocità normale (1×)", level: .playback)
-                    } else {
-                        let rate = self.playbackController.cycleFastPlayback()
-                        DebugLogger.shared.log(rate > 1.05 ? "Riproduzione veloce: \(Int(rate))×" : "Riproduzione: velocità normale (1×)", level: .playback)
-                    }
-                    return nil
-                }
-                if !isControl {
-                    let res = self.timelineModel.toggleSelectedClipsLock(at: self.playbackController.accurateCurrentTime)
-                    if res.toggledCount > 0 {
-                        let label = res.isNowLocked ? "Blocca Clip (L)" : "Sblocca Clip (L)"
-                        self.commitTimelineEdit(title: label, rebuild: false, preserveSelection: true)
-                        DebugLogger.shared.log(res.isNowLocked ? "Clip bloccata 🔒 (protetta in Auto-Fill)" : "Clip sbloccata 🔓", level: .info)
-                    } else {
-                        DebugLogger.shared.log("Seleziona una clip o posiziona la testina su una clip per bloccarla/sbloccarla (L).", level: .warning)
-                    }
-                    return nil
-                }
-
-            case 35: // 'P' key -> Toggle Selection Follows Playhead if Option pressed
-                if isOption {
-                    self.timelineVC.onSelectionFollowsPlayheadClicked()
-                    return nil
-                }
-            case 17: // 'T' key -> Trim / Ripple Mode (senza scarto)
-                if !isCommand && !isControl && !isOption {
-                    self.timelineVC.setRippleTrimMode(true)
-                    return nil
-                }
-
-            case 123: // Left Arrow
-                if self.timelineModel.isAlbumMode && !isCommand && !isControl && !isOption && !self.isMediaPoolTableFocused() {
-                    self.timelineVC.stepAlbumBlock(direction: -1)
-                    return nil
-                }
-                if isShift && !isControl && !isOption {
-                    self.selectAdjacentClipFromKeyboard(direction: -1)
-                    return nil
-                }
-                if isOption, self.timelineModel.selectedClipId != nil {
-                    // Option + Left -> Slip corpo clip indietro (-0.25s)
-                    self.timelineVC.onSlipLeftClicked()
-                    return nil
-                }
-                if isCommand, !self.timelineModel.selectedClipIds.isEmpty {
-                    // Command + Left -> Sposta clip/gruppo in Selezione o scambia gabbia precedente
-                    if self.timelineModel.isSelection {
-                        if self.timelineModel.moveSelectedClipsInSelection(clipIds: self.timelineModel.selectedClipIds, direction: -1) {
-                            self.commitTimelineEdit(title: "Sposta Clip Selezione (←)", preserveSelection: true)
-                        }
-                    } else if let selId = self.timelineModel.selectedClipId,
-                              self.timelineModel.swapAdjacentCages(clipId: selId, direction: -1) {
-                        self.commitTimelineEdit(title: "Scambia Gabbia Ritmica (←)", preserveSelection: true)
-                    }
-                    return nil
-                }
-                if !isShift && !isCommand && !isControl && !isOption {
-                    self.playbackController.step(by: -1)
-                    return nil
-                }
-
-            case 124: // Right Arrow
-                if self.timelineModel.isAlbumMode && !isCommand && !isControl && !isOption && !self.isMediaPoolTableFocused() {
-                    self.timelineVC.stepAlbumBlock(direction: +1)
-                    return nil
-                }
-                if isShift && !isControl && !isOption {
-                    self.selectAdjacentClipFromKeyboard(direction: +1)
-                    return nil
-                }
-                if isOption, self.timelineModel.selectedClipId != nil {
-                    // Option + Right -> Slip corpo clip avanti (+0.25s)
-                    self.timelineVC.onSlipRightClicked()
-                    return nil
-                }
-                if isCommand, !self.timelineModel.selectedClipIds.isEmpty {
-                    // Command + Right -> Sposta clip/gruppo in Selezione o scambia gabbia successiva
-                    if self.timelineModel.isSelection {
-                        if self.timelineModel.moveSelectedClipsInSelection(clipIds: self.timelineModel.selectedClipIds, direction: +1) {
-                            self.commitTimelineEdit(title: "Sposta Clip Selezione (→)", preserveSelection: true)
-                        }
-                    } else if let selId = self.timelineModel.selectedClipId,
-                              self.timelineModel.swapAdjacentCages(clipId: selId, direction: +1) {
-                        self.commitTimelineEdit(title: "Scambia Gabbia Ritmica (→)", preserveSelection: true)
-                    }
-                    return nil
-                }
-                if !isShift && !isCommand && !isControl && !isOption {
-                    self.playbackController.step(by: 1)
-                    return nil
-                }
-
-            case 126: // Up Arrow -> Sposta traccia su (⌥↑) o punto focale precedente (↑)
-                if isOption, let id = self.timelineModel.selectedClipId {
-                    self.moveSelectedClipVertically(id: id, isMovingUp: true)
-                    return nil
-                }
-                if !isCommand && !isControl && !isOption && !isShift && !self.isMediaPoolTableFocused() {
-                    self.stepToAdjacentFocalPoint(direction: -1)
-                    return nil
-                }
-
-            case 125: // Down Arrow -> Sposta traccia giù (⌥↓) o punto focale successivo (↓)
-                if isOption, let id = self.timelineModel.selectedClipId {
-                    self.moveSelectedClipVertically(id: id, isMovingUp: false)
-                    return nil
-                }
-                if !isCommand && !isControl && !isOption && !isShift && !self.isMediaPoolTableFocused() {
-                    self.stepToAdjacentFocalPoint(direction: +1)
-                    return nil
-                }
-
-            case 36, 76: // Return / Numpad Enter -> Rinomina in-place l'elemento selezionato nel Media Pool
-                if !isCommand && !isControl && !isOption && !isShift && self.isMediaPoolFocusedForDeletion() {
-                    if self.mediaPoolVC.renameSelectedPoolItemInPlace() {
-                        return nil
-                    }
-                }
-
-            case 51, 117: // Backspace / Delete
-                if self.view.window?.firstResponder is NSTextView {
+            if let binding = matchedBinding {
+                // In Media Pool table focus, lascia che ↑/↓ navighino le righe della tabella
+                if (binding.action == .stepFocalPrev || binding.action == .stepFocalNext) && self.isMediaPoolTableFocused() {
                     return event
                 }
-                if self.isMediaPoolFocusedForDeletion() {
+
+                // In Media Pool focus, Backspace/Delete elimina elementi dal Pool invece che dalla timeline
+                if binding.action == .rippleDelete && self.isMediaPoolFocusedForDeletion() && (event.keyCode == 51 || event.keyCode == 117) {
                     if self.mediaPoolVC.deleteSelectedPoolItems(requireConfirmation: true) {
                         return nil
                     }
                     return event
                 }
-                if self.timelineModel.isAlbumMode {
-                    if self.timelineVC.deleteSelectedAlbumMarker() {
-                        self.commitTimelineEdit(title: "Rimuovi Marcatore Album", rebuild: false)
-                    }
-                    return nil
-                }
-                if self.performBackspaceOrRippleDelete(forceRipple: nil) {
-                    return nil
-                }
 
-            case 14: // 'E' key -> Elimina con scarto (Ripple Delete) su Timeline / Selezione / Gabbie
-                if !isCommand && !isControl && !isOption && (!self.isMediaPoolFocusedForDeletion() || !self.timelineModel.selectedClipIds.isEmpty) {
-                    if self.performBackspaceOrRippleDelete(forceRipple: true) {
+                // In Album mode, Backspace rimuove marcatore Album e ←/→ scorre gli scatti
+                if self.timelineModel.isAlbumMode {
+                    if binding.action == .rippleDelete || binding.action == .toggleMarker {
+                        if self.timelineVC.deleteSelectedAlbumMarker() {
+                            self.commitTimelineEdit(title: "Rimuovi Marcatore Album", rebuild: false)
+                        }
+                        return nil
+                    }
+                    if binding.action == .stepBack && !self.isMediaPoolTableFocused() {
+                        self.timelineVC.stepAlbumBlock(direction: -1)
+                        return nil
+                    }
+                    if binding.action == .stepForward && !self.isMediaPoolTableFocused() {
+                        self.timelineVC.stepAlbumBlock(direction: +1)
                         return nil
                     }
                 }
 
-            case 15: // 'R' key -> Slow-Mo in gabbia / Selezione (R) o Slow-Mo 2 gabbie (⌘R)
-                if !isOption && !isControl && self.timelineModel.resolvedVideoClipId() != nil {
-                    if isCommand {
-                        self.timelineVC.onToggleSlowMoMultiCageClicked()
-                    } else {
-                        self.timelineVC.onToggleSpeedClicked()
+                // Backspace/Canc senza override forza Ripple solo quando non è il tasto Backspace standard in modalità A
+                if binding.action == .rippleDelete && (event.keyCode == 51 || event.keyCode == 117) {
+                    if self.performBackspaceOrRippleDelete(forceRipple: nil) {
+                        return nil
                     }
-                    return nil
+                    return event
                 }
 
-            default:
-                break
+                self.executeCommand(binding.action)
+                return nil
             }
+
+            // Return / Numpad Enter -> Rinomina in-place l'elemento selezionato nel Media Pool
+            if (event.keyCode == 36 || event.keyCode == 76),
+               !isCommand && !isControl && !isOption && !isShift && self.isMediaPoolFocusedForDeletion() {
+                if self.mediaPoolVC.renameSelectedPoolItemInPlace() {
+                    return nil
+                }
+            }
+
             return event
         }
     }
@@ -1169,7 +850,21 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         case .none:
             break
         case .playPause:
-            playbackController.togglePlayPause()
+            if timelineModel.isAlbumMode || playerVC.isAlbumPreviewActive { break }
+            if playerVC.isSourcePreviewActive {
+                playerVC.toggleSourcePlayPause()
+            } else {
+                playbackController.togglePlayPause()
+            }
+        case .fastPlayback:
+            if timelineModel.isAlbumMode || playerVC.isAlbumPreviewActive { break }
+            if playerVC.isSourcePreviewActive {
+                let rate = playerVC.cycleSourcePlaybackSpeed()
+                DebugLogger.shared.log(rate > 1.05 ? "Anteprima Sorgente: velocità \(Int(rate))×" : "Anteprima Sorgente: velocità normale (1×)", level: .playback)
+            } else {
+                let rate = playbackController.cycleFastPlayback()
+                DebugLogger.shared.log(rate > 1.05 ? "Riproduzione veloce: \(Int(rate))×" : "Riproduzione: velocità normale (1×)", level: .playback)
+            }
         case .stepBack:
             playbackController.step(by: -1)
         case .stepForward:
@@ -1230,12 +925,97 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
             timelineVC.onMagnetToggleClicked()
         case .toggleSelectionFollowsPlayhead:
             timelineVC.onSelectionFollowsPlayheadClicked()
-        case .priority1, .priority2, .priority3, .priorityClear:
-            let p: Int? = (action == .priority1 ? 1 : (action == .priority2 ? 2 : (action == .priority3 ? 3 : nil)))
+        case .priority1, .priority2, .priority3, .priority4, .priorityClear:
+            let p: Int?
+            switch action {
+            case .priority1: p = 1
+            case .priority2: p = 2
+            case .priority3: p = 3
+            case .priority4: p = 4
+            default: p = nil
+            }
             let res = timelineModel.setClipPriority(p, at: playbackController.accurateCurrentTime)
             if res.updatedCount > 0 {
-                commitTimelineEdit(title: action.displayTitle, rebuild: false)
+                commitTimelineEdit(title: action.displayTitle, rebuild: false, preserveSelection: true)
+                DebugLogger.shared.log(res.summary, level: .info)
+            } else {
+                DebugLogger.shared.log("Seleziona una clip o posiziona la testina su una clip per assegnare la priorità.", level: .warning)
             }
+        case .toggleApproveClip:
+            let res = timelineModel.toggleSelectedClipsApproved(at: playbackController.accurateCurrentTime)
+            if res.toggledCount > 0 {
+                let label = res.isNowApproved ? "Approva Clip (\\)" : "Rimuovi Approvazione (\\)"
+                commitTimelineEdit(title: label, rebuild: false, preserveSelection: true)
+                DebugLogger.shared.log(res.isNowApproved ? "Clip approvata OK ✓ (verde, bloccata)" : "Approvazione OK rimossa", level: .info)
+            } else {
+                DebugLogger.shared.log("Seleziona una clip o posiziona la testina su una clip per approvarla.", level: .warning)
+            }
+        case .selectionMode:
+            timelineVC.setRippleTrimMode(false)
+        case .rippleTrimMode:
+            timelineVC.setRippleTrimMode(true)
+        case .colorPalette:
+            timelineVC.presentColorPaletteForCurrentTarget()
+        case .toggleCageLock:
+            timelineVC.onCageLockToggleClicked()
+        case .alignToCages:
+            let res = timelineModel.alignSelectedClipsToCages(at: playbackController.accurateCurrentTime)
+            if res.alignedCount > 0 {
+                commitTimelineEdit(title: "Allinea alle Gabbie (⌥G)", preserveSelection: true)
+                DebugLogger.shared.log("Allineate \(res.alignedCount) clip alle gabbie ritmate (±6 frame).", level: .info)
+            } else {
+                timelineVC.showWarningToast("Nessuna clip entro ±6 frame da una sbarra (o bloccata/materiale insufficiente).")
+            }
+        case .toggleSourceBounds:
+            timelineVC.onSourceBoundsToggleClicked()
+        case .slowMoMultiCage:
+            if timelineModel.resolvedVideoClipId() != nil {
+                timelineVC.onToggleSlowMoMultiCageClicked()
+            }
+        case .stepFocalPrev:
+            stepToAdjacentFocalPoint(direction: -1)
+        case .stepFocalNext:
+            stepToAdjacentFocalPoint(direction: +1)
+        case .selectPrevClip:
+            selectAdjacentClipFromKeyboard(direction: -1)
+        case .selectNextClip:
+            selectAdjacentClipFromKeyboard(direction: +1)
+        case .selectAll:
+            if activeSection == .timeline || mediaPoolVC.isTimelineGridVisible {
+                var allIds: Set<UUID> = []
+                for track in timelineModel.videoTracks {
+                    for clip in track.clips { allIds.insert(clip.id) }
+                }
+                for track in timelineModel.audioTracks {
+                    for clip in track.clips { allIds.insert(clip.id) }
+                }
+                timelineModel.selectedClipIds = allIds
+                timelineVC.reloadTimelineUI()
+                mediaPoolVC.refreshTimelineGrid()
+                audioInspectorVC.refreshFromModel()
+                DebugLogger.shared.log("Timeline: selezionate tutte le \(allIds.count) clip.", level: .info)
+            } else {
+                mediaPoolVC.selectAllMediaItems()
+                DebugLogger.shared.log("Media Pool: selezionati tutti gli elementi.", level: .info)
+            }
+        case .cut:
+            _ = performCut()
+        case .copy:
+            _ = performCopy()
+        case .paste:
+            _ = performPaste()
+        case .zoomFit:
+            playerVC.setViewerZoomFit()
+        case .saveProject:
+            saveProjectWithFeedback()
+        case .openProjectManager:
+            openProjectManager()
+        case .exportFCPXML:
+            exportActiveTimelineToFCPXML()
+        case .exportVisionProj:
+            exportCurrentProjectArchive()
+        case .toggleInspector:
+            toggleAudioInspector()
         case .slipLeft:
             if timelineModel.selectedClipId != nil { timelineVC.onSlipLeftClicked() }
         case .slipRight:
@@ -1272,9 +1052,9 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
                 commitTimelineEdit(title: "Scambia Gabbia (→)", preserveSelection: true)
             }
         case .moveClipUp:
-            if let id = timelineModel.selectedClipId { moveSelectedClipVertically(id: id, isMovingUp: true) }
+            if !timelineModel.selectedClipIds.isEmpty { moveSelectedClipsVertically(ids: timelineModel.selectedClipIds, isMovingUp: true) }
         case .moveClipDown:
-            if let id = timelineModel.selectedClipId { moveSelectedClipVertically(id: id, isMovingUp: false) }
+            if !timelineModel.selectedClipIds.isEmpty { moveSelectedClipsVertically(ids: timelineModel.selectedClipIds, isMovingUp: false) }
         case .toggleFullScreen:
             playerVC.toggleFullScreen()
         case .undo:
@@ -1377,6 +1157,14 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         historyBtn.widthAnchor.constraint(equalToConstant: 24).isActive = true
         historyBtn.heightAnchor.constraint(equalToConstant: 24).isActive = true
 
+        inspectorBtn.image = Lucide.template(.slidersHorizontal, size: 16)
+        inspectorBtn.activeTintColor = .systemCyan
+        inspectorBtn.isToggleActive = isInspectorVisible
+        inspectorBtn.target = self
+        inspectorBtn.action = #selector(toggleAudioInspector)
+        inspectorBtn.widthAnchor.constraint(equalToConstant: 24).isActive = true
+        inspectorBtn.heightAnchor.constraint(equalToConstant: 24).isActive = true
+
         keyboardBtn.image = Lucide.template(.keyboard, size: 16)
         keyboardBtn.activeTintColor = .white
         keyboardBtn.target = self
@@ -1384,7 +1172,7 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         keyboardBtn.widthAnchor.constraint(equalToConstant: 24).isActive = true
         keyboardBtn.heightAnchor.constraint(equalToConstant: 24).isActive = true
 
-        let rightStack = NSStackView(views: [navUndoBtn, navRedoBtn, historyBtn, keyboardBtn])
+        let rightStack = NSStackView(views: [navUndoBtn, navRedoBtn, historyBtn, inspectorBtn, keyboardBtn])
         rightStack.orientation = .horizontal
         rightStack.spacing = 10
         rightStack.alignment = .centerY
@@ -1427,46 +1215,92 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         }
     }
 
-    private func moveSelectedClipVertically(id: UUID, isMovingUp: Bool) {
+    private func moveSelectedClipsVertically(ids: Set<UUID>, isMovingUp: Bool) {
+        guard !ids.isEmpty else { return }
+        var moves: [(id: UUID, toTrack: Int, isVideo: Bool, newStartTime: CMTime)] = []
+        var anyBlocked = false
+
         for track in timelineModel.videoTracks {
-            if let clip = track.clips.first(where: { $0.id == id }) {
-                guard !track.isLocked else {
-                    DebugLogger.shared.log("Traccia V\(track.id + 1) bloccata 🔒. Spostamento impedito.", level: .warning)
-                    return
+            for clip in track.clips where ids.contains(clip.id) {
+                guard !track.isLocked && !clip.isEffectivelyLocked else {
+                    anyBlocked = true
+                    continue
                 }
                 let targetTrack = isMovingUp ? (clip.trackIndex + 1) : (clip.trackIndex - 1)
-                if targetTrack >= 0 && targetTrack < timelineModel.maxVideoTracks {
-                    timelineModel.ensureVideoTrack(id: targetTrack)
-                    guard !timelineModel.videoTracks[targetTrack].isLocked else {
-                        DebugLogger.shared.log("Traccia di destinazione V\(targetTrack + 1) bloccata 🔒. Spostamento impedito.", level: .warning)
-                        return
-                    }
-                    timelineModel.commitMoveClip(id: id, toTrack: targetTrack, isVideo: true)
-                    commitTimelineEdit(title: "Sposta Clip su V\(targetTrack + 1)", preserveSelection: true)
+                guard targetTrack >= 0 && targetTrack < timelineModel.maxVideoTracks else { return }
+                timelineModel.ensureVideoTrack(id: targetTrack)
+                guard !timelineModel.videoTracks[targetTrack].isLocked else {
+                    DebugLogger.shared.log("Traccia di destinazione V\(targetTrack + 1) bloccata 🔒. Spostamento impedito.", level: .warning)
+                    return
                 }
-                return
+                moves.append((id: clip.id, toTrack: targetTrack, isVideo: true, newStartTime: clip.timelineStart))
             }
         }
 
         for track in timelineModel.audioTracks {
-            if let clip = track.clips.first(where: { $0.id == id }) {
-                guard !track.isLocked else {
-                    DebugLogger.shared.log("Traccia A\(track.id + 1) bloccata 🔒. Spostamento impedito.", level: .warning)
-                    return
+            for clip in track.clips where ids.contains(clip.id) {
+                guard !track.isLocked && !clip.isEffectivelyLocked else {
+                    anyBlocked = true
+                    continue
                 }
                 let targetTrack = isMovingUp ? (clip.trackIndex - 1) : (clip.trackIndex + 1)
-                if targetTrack >= 0 && targetTrack < timelineModel.maxAudioTracks {
-                    timelineModel.ensureAudioTrack(id: targetTrack)
-                    guard !timelineModel.audioTracks[targetTrack].isLocked else {
-                        DebugLogger.shared.log("Traccia di destinazione A\(targetTrack + 1) bloccata 🔒. Spostamento impedito.", level: .warning)
-                        return
-                    }
-                    timelineModel.commitMoveClip(id: id, toTrack: targetTrack, isVideo: false)
-                    commitTimelineEdit(title: "Sposta Clip su A\(targetTrack + 1)", preserveSelection: true)
+                guard targetTrack >= 0 && targetTrack < timelineModel.maxAudioTracks else { return }
+                timelineModel.ensureAudioTrack(id: targetTrack)
+                guard !timelineModel.audioTracks[targetTrack].isLocked else {
+                    DebugLogger.shared.log("Traccia di destinazione A\(targetTrack + 1) bloccata 🔒. Spostamento impedito.", level: .warning)
+                    return
                 }
-                return
+                moves.append((id: clip.id, toTrack: targetTrack, isVideo: false, newStartTime: clip.timelineStart))
             }
         }
+
+        if anyBlocked && moves.isEmpty {
+            DebugLogger.shared.log("Clip o traccia bloccata 🔒. Spostamento impedito.", level: .warning)
+            return
+        }
+        guard !moves.isEmpty else { return }
+        if moves.count == 1, let only = moves.first {
+            timelineModel.commitMoveClip(id: only.id, toTrack: only.toTrack, isVideo: only.isVideo)
+            let prefix = only.isVideo ? "V" : "A"
+            commitTimelineEdit(title: "Sposta Clip su \(prefix)\(only.toTrack + 1)", preserveSelection: true)
+        } else {
+            timelineModel.commitMoveClips(moves)
+            commitTimelineEdit(title: "Sposta \(moves.count) Clip tra tracce", preserveSelection: true)
+        }
+    }
+
+    private var lastKnownAvailabilityByMediaId: [UUID: Bool] = [:]
+
+    private func refreshDiskAvailabilityStatus() {
+        var changed = false
+        for item in mediaPoolVC.mediaItems {
+            let avail = item.isMediaAvailableOnDisk
+            if (lastKnownAvailabilityByMediaId[item.id] ?? true) != avail {
+                changed = true
+            }
+            lastKnownAvailabilityByMediaId[item.id] = avail
+        }
+        if changed {
+            mediaPoolVC.refreshMediaPoolDisplay()
+            timelineVC.reloadTimelineUI()
+            rebuildComposition(preserveVisualSnapshot: true)
+        }
+    }
+
+    @objc public func toggleAudioInspector() {
+        setAudioInspectorVisible(!isInspectorVisible)
+    }
+
+    private func setAudioInspectorVisible(_ visible: Bool) {
+        isInspectorVisible = visible
+        inspectorBtn.isToggleActive = visible
+        audioInspectorVC.view.isHidden = !visible
+        inspectorWidthConstraint?.constant = visible ? 268 : 0
+        if visible {
+            audioInspectorVC.timelineModel = timelineModel
+            audioInspectorVC.refreshFromModel()
+        }
+        view.layoutSubtreeIfNeeded()
     }
 
     private func commitTimelineEdit(title: String, rebuild: Bool = true, preserveSelection: Bool = false) {
@@ -1475,6 +1309,7 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         }
         timelineVC.reloadTimelineUI()
         mediaPoolVC.refreshTimelineGrid()
+        audioInspectorVC.refreshFromModel()
         if rebuild {
             rebuildComposition()
         }
@@ -1566,6 +1401,7 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         self.playbackController.setPlayheadForPendingReload(restoredTime)
         self.timelineVC.switchModel(timeline)
         self.mediaPoolVC.timelineModel = timeline
+        self.audioInspectorVC.timelineModel = timeline
         self.playerVC.updateAspectRatio(formatSize: timeline.format.size)
         if timeline.isAlbumMode {
             let blocks = timeline.albumFrameBlocks()
@@ -1841,6 +1677,7 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
 
     public func didChangeSelectionFromGrid() {
         timelineVC.reloadTimelineUI()
+        audioInspectorVC.refreshFromModel()
     }
 
     private func isMediaPoolTableFocused() -> Bool {
@@ -1865,6 +1702,7 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
             timelineModel.updateSelectionAtPlayhead(time: targetDisplay)
         }
         timelineVC.reloadTimelineUI()
+        audioInspectorVC.refreshFromModel()
     }
 
     private func selectAdjacentClipFromKeyboard(direction: Int) {
@@ -1876,6 +1714,7 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         timelineVC.reloadTimelineUI()
         timelineVC.centerViewportOnPlayheadIfOutsideVisibleArea()
         mediaPoolVC.scrollToSelectedTimelineClipIfVisible(target.clip.id)
+        audioInspectorVC.refreshFromModel()
     }
 
     public func didReorderTimelineFromGrid() {
@@ -2022,13 +1861,15 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
                     let kindNote = result.isAlbumMode
                         ? "\(result.clipCount) scatti (1 frame ciascuno)"
                         : "\(result.clipCount) clip"
+                    let colorLog = result.colorNote.map { " | \($0)" } ?? ""
                     DebugLogger.shared.log(
-                        "Timeline '\(result.timelineName)' creata nel progetto DaVinci Resolve '\(result.projectName)' (\(kindNote)).",
+                        "Timeline '\(result.timelineName)' creata nel progetto DaVinci Resolve '\(result.projectName)' (\(kindNote))\(colorLog).",
                         level: .info
                     )
+                    let colorDetail = result.colorNote.map { "\n• Colore: \($0)" } ?? ""
                     let alert = NSAlert()
                     alert.messageText = "Inviato a DaVinci Resolve"
-                    alert.informativeText = "Nuova timeline creata nel progetto aperto:\n\n• Progetto Resolve: \(result.projectName)\n• Timeline: \(result.timelineName)\n• Elementi: \(kindNote)\n• Metodo: \(result.methodUsed)"
+                    alert.informativeText = "Nuova timeline creata nel progetto aperto:\n\n• Progetto Resolve: \(result.projectName)\n• Timeline: \(result.timelineName)\n• Elementi: \(kindNote)\n• Metodo: \(result.methodUsed)\(colorDetail)"
                     alert.addButton(withTitle: "Apri DaVinci Resolve")
                     alert.addButton(withTitle: "OK")
                     let resp = alert.runModal()

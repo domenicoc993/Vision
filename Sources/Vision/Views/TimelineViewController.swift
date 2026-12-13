@@ -27,8 +27,20 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
     public var onImportDroppedURLsToTimeline: ((_ urls: [URL], _ atTime: CMTime, _ targetTrackIndex: Int, _ isTargetVideo: Bool) -> Void)?
     public var onClipDoubleClicked: ((TimelineClip) -> Void)?
     public var onRelinkMediaItemRequested: ((MediaItem) -> Void)?
+    public var onSelectionChanged: (() -> Void)?
 
     public var selectedAlbumBlockId: String? = nil
+
+    private struct AudioFadeDragState {
+        let clipId: UUID
+        let isFadeIn: Bool
+        let clipStartSec: Double
+        let clipDurationSec: Double
+        let maxFadeSec: Double
+    }
+    private var hoveredFadeHandle: (clipId: UUID, isFadeIn: Bool)? = nil
+    private var draggingFadeState: AudioFadeDragState? = nil
+    private var didChangeFadeHandle: Bool = false
     private let albumBlockWidth: CGFloat = 120.0
     private let albumBlockHeight: CGFloat = 86.0
     private let albumBlockSpacing: CGFloat = 8.0
@@ -1261,7 +1273,8 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
                     let cx = self.headerWidth + CGFloat(CMTimeGetSeconds(dStart) * self.pixelsPerSecond)
                     let cw = max(3.0, CGFloat(CMTimeGetSeconds(clip.duration) * self.pixelsPerSecond))
                     if cx + cw < visibleRect.minX - 24 || cx > visibleRect.maxX + 24 { continue }
-                    let rect = CGRect(x: cx, y: trackY + 2, width: cw, height: trackH - 4)
+                    let seamInset: CGFloat = (cw > 6.0) ? 0.5 : 0.0
+                    let rect = CGRect(x: cx + seamInset, y: trackY + 2, width: max(2.0, cw - seamInset * 2), height: trackH - 4)
                     let path = CGPath(roundedRect: rect, cornerWidth: 3, cornerHeight: 3, transform: nil)
                     ctx.setStrokeColor(NSColor.systemRed.cgColor)
                     ctx.setLineWidth(clip.isOrphan ? 2.5 : 2.0)
@@ -1332,15 +1345,19 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
     ) {
         let startSec = CMTimeGetSeconds(displayStart)
         let durSec = CMTimeGetSeconds(clip.duration)
-        let x = headerWidth + CGFloat(startSec * pixelsPerSecond)
-        let w = max(3.0, CGFloat(durSec * pixelsPerSecond))
+        let rawX = headerWidth + CGFloat(startSec * pixelsPerSecond)
+        let rawW = max(3.0, CGFloat(durSec * pixelsPerSecond))
+        let seamInset: CGFloat = (rawW > 6.0) ? 0.5 : 0.0
+        let x = rawX + seamInset
+        let w = max(2.0, rawW - seamInset * 2)
         let rect = CGRect(x: x, y: y, width: w, height: height)
 
         let isSelected = model.selectedClipIds.contains(clip.id)
+        let isOffline = clip.isOrphan || !clip.mediaItem.isMediaAvailableOnDisk
 
         // Clip background (selection does NOT alter fill color; custom colorTag overrides priority/default)
         let baseColor: NSColor
-        if clip.isOrphan {
+        if isOffline {
             baseColor = NSColor(calibratedRed: 0.65, green: 0.15, blue: 0.15, alpha: 1.0)
         } else if !isTrackEnabled {
             baseColor = NSColor.darkGray.withAlphaComponent(0.4)
@@ -1364,8 +1381,13 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
         ctx.fillPath()
 
         // Audio Waveform rendering ONLY when track height >= defaultAudioRowHeight (hides below current default height)
-        if !isVideo && isTrackEnabled && !clip.isOrphan && trackHeight >= defaultAudioRowHeight - 0.5 {
+        if !isVideo && isTrackEnabled && !isOffline && trackHeight >= defaultAudioRowHeight - 0.5 {
             drawWaveform(for: clip, displayStart: displayStart, in: rect, ctx: ctx)
+        }
+
+        // Audio Fade In / Fade Out visual overlays & corner handles
+        if !isVideo && !isOffline && w > 12 {
+            drawAudioFades(for: clip, in: rect, isSelected: isSelected, ctx: ctx)
         }
 
         // Beat markers / gabbie segnate direttamente sul brano audio
@@ -1380,7 +1402,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
 
         // Unselected clip borders (selected red borders are drawn in a dedicated top overlay pass)
         if !isSelected {
-            if clip.isOrphan {
+            if isOffline {
                 ctx.setStrokeColor(NSColor.systemRed.withAlphaComponent(0.75).cgColor)
                 ctx.setLineWidth(1.5)
                 ctx.addPath(path)
@@ -1396,17 +1418,26 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
                 ctx.addPath(path)
                 ctx.strokePath()
             } else {
-                ctx.setStrokeColor(NSColor(calibratedWhite: 0.5, alpha: 0.4).cgColor)
-                ctx.setLineWidth(0.8)
+                ctx.setStrokeColor(NSColor(calibratedWhite: 0.05, alpha: 0.90).cgColor)
+                ctx.setLineWidth(1.1)
                 ctx.addPath(path)
                 ctx.strokePath()
+
+                if w > 5.0 {
+                    let innerRect = rect.insetBy(dx: 0.75, dy: 0.75)
+                    let innerPath = CGPath(roundedRect: innerRect, cornerWidth: 2.2, cornerHeight: 2.2, transform: nil)
+                    ctx.setStrokeColor(NSColor(calibratedWhite: 0.88, alpha: 0.22).cgColor)
+                    ctx.setLineWidth(0.75)
+                    ctx.addPath(innerPath)
+                    ctx.strokePath()
+                }
             }
         }
 
         // Clip label
         if w > 34 {
-            let label = clip.mediaItem.name as NSString
-            let attrs = clip.isOrphan
+            let label = (isOffline ? "[Offline] \(clip.mediaItem.name)" : clip.mediaItem.name) as NSString
+            let attrs = isOffline
                 ? Self.clipLabelAttrsOrphan
                 : (isTrackEnabled ? Self.clipLabelAttrsActive : Self.clipLabelAttrsMuted)
             let textRect = CGRect(x: x + 4, y: y + 2, width: max(10, w - 8), height: 14)
@@ -1535,6 +1566,23 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
                 ctx.addPath(CGPath(roundedRect: badgeRect, cornerWidth: 2, cornerHeight: 2, transform: nil))
                 ctx.fillPath()
                 (fpsText as NSString).draw(at: CGPoint(x: badgeX + 3, y: y + 2), withAttributes: Self.badgeDarkAttrs)
+                badgeX -= 3
+            }
+        }
+
+        if !isVideo && abs(clip.volumeDb) >= 0.1 && w > 44 {
+            let dbText = clip.volumeDb <= -99.0 ? "MUTE" : String(format: "%+.1fdB", clip.volumeDb)
+            let dSize = (dbText as NSString).size(withAttributes: Self.badgeWhiteAttrs)
+            if badgeX - (dSize.width + 6) > x + 4 {
+                badgeX -= (dSize.width + 6)
+                let badgeRect = CGRect(x: badgeX, y: y + 2, width: dSize.width + 6, height: 12)
+                let bg = clip.volumeDb <= -99.0
+                    ? NSColor.systemRed.withAlphaComponent(0.92).cgColor
+                    : NSColor.black.withAlphaComponent(0.55).cgColor
+                ctx.setFillColor(bg)
+                ctx.addPath(CGPath(roundedRect: badgeRect, cornerWidth: 2, cornerHeight: 2, transform: nil))
+                ctx.fillPath()
+                (dbText as NSString).draw(at: CGPoint(x: badgeX + 3, y: y + 2), withAttributes: Self.badgeWhiteAttrs)
             }
         }
 
@@ -1577,6 +1625,78 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
             ctx.strokePath()
             ctx.restoreGState()
         }
+    }
+
+    private func drawAudioFades(for clip: TimelineClip, in rect: CGRect, isSelected: Bool, ctx: CGContext) {
+        let durSec = max(0.05, CMTimeGetSeconds(clip.duration))
+        let fadeInW = min(rect.width, CGFloat(clip.fadeInSeconds / durSec) * rect.width)
+        let fadeOutW = min(rect.width - fadeInW, CGFloat(clip.fadeOutSeconds / durSec) * rect.width)
+
+        ctx.saveGState()
+        ctx.clip(to: rect)
+
+        if fadeInW > 1.5 {
+            let wedge = CGMutablePath()
+            wedge.move(to: CGPoint(x: rect.minX, y: rect.minY))
+            wedge.addLine(to: CGPoint(x: rect.minX + fadeInW, y: rect.minY))
+            wedge.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+            wedge.closeSubpath()
+            ctx.setFillColor(NSColor.black.withAlphaComponent(0.36).cgColor)
+            ctx.addPath(wedge)
+            ctx.fillPath()
+
+            ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.88).cgColor)
+            ctx.setLineWidth(1.35)
+            ctx.strokeLineSegments(between: [
+                CGPoint(x: rect.minX, y: rect.maxY),
+                CGPoint(x: rect.minX + fadeInW, y: rect.minY)
+            ])
+        }
+
+        if fadeOutW > 1.5 {
+            let wedge = CGMutablePath()
+            wedge.move(to: CGPoint(x: rect.maxX - fadeOutW, y: rect.minY))
+            wedge.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+            wedge.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+            wedge.closeSubpath()
+            ctx.setFillColor(NSColor.black.withAlphaComponent(0.36).cgColor)
+            ctx.addPath(wedge)
+            ctx.fillPath()
+
+            ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.88).cgColor)
+            ctx.setLineWidth(1.35)
+            ctx.strokeLineSegments(between: [
+                CGPoint(x: rect.maxX - fadeOutW, y: rect.minY),
+                CGPoint(x: rect.maxX, y: rect.maxY)
+            ])
+        }
+
+        let isHoveredClip = (hoveredClipId == clip.id) || (hoveredFadeHandle?.clipId == clip.id) || (draggingFadeState?.clipId == clip.id)
+        if (isSelected || isHoveredClip || fadeInW > 1.5 || fadeOutW > 1.5) && rect.width >= 26 {
+            let handleY = rect.minY + 4
+            let inHandleX = min(rect.maxX - 8, rect.minX + max(4, fadeInW))
+            let outHandleX = max(rect.minX + 8, rect.maxX - max(4, fadeOutW))
+
+            let drawHandle: (CGFloat, Bool) -> Void = { hx, isIn in
+                let isActive = (self.hoveredFadeHandle?.clipId == clip.id && self.hoveredFadeHandle?.isFadeIn == isIn)
+                    || (self.draggingFadeState?.clipId == clip.id && self.draggingFadeState?.isFadeIn == isIn)
+                let r: CGFloat = isActive ? 4.2 : 3.2
+                let dotRect = CGRect(x: hx - r, y: handleY - r, width: r * 2, height: r * 2)
+                ctx.setFillColor((isActive ? NSColor.systemCyan : NSColor.white.withAlphaComponent(0.92)).cgColor)
+                ctx.fillEllipse(in: dotRect)
+                ctx.setStrokeColor(NSColor.black.withAlphaComponent(0.75).cgColor)
+                ctx.setLineWidth(0.8)
+                ctx.strokeEllipse(in: dotRect)
+            }
+            if isSelected || isHoveredClip || fadeInW > 1.5 {
+                drawHandle(inHandleX, true)
+            }
+            if isSelected || isHoveredClip || fadeOutW > 1.5 {
+                drawHandle(outHandleX, false)
+            }
+        }
+
+        ctx.restoreGState()
     }
 
     private func priorityColor(for priority: Int) -> NSColor? {
@@ -1635,16 +1755,30 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
 
             let invPPS = 1.0 / pixelsPerSecond
             let stepSec = Double(stepPx) * invPPS
+            let clipDurSec = max(0.05, CMTimeGetSeconds(clip.duration))
+            let gainScale = min(2.0, CGFloat(clip.linearGain))
+            let fadeInSec = min(clipDurSec, max(0.0, clip.fadeInSeconds))
+            let fadeOutSec = min(max(0.0, clipDurSec - fadeInSec), max(0.0, clip.fadeOutSeconds))
             var px = startPx
             while px < endPx {
                 let x = CGFloat(px) + 0.5
                 let t0 = Double(CGFloat(px) - headerWidth) * invPPS
+                let localRel = max(0.0, min(clipDurSec, t0 - clipStartSec))
                 let src0 = sourceInSec + (t0 - clipStartSec) * speed
                 let src1 = src0 + stepSec * speed
 
+                var fadeMult: CGFloat = 1.0
+                if fadeInSec > 0.005 && localRel < fadeInSec {
+                    fadeMult *= CGFloat(localRel / fadeInSec)
+                }
+                if fadeOutSec > 0.005 && localRel > clipDurSec - fadeOutSec {
+                    fadeMult *= CGFloat(max(0.0, (clipDurSec - localRel) / fadeOutSec))
+                }
+                let effectiveScale = gainScale * fadeMult
+
                 let env = wf.displayEnvelope(from: src0, to: src1)
-                let pAmp = max(0.8, CGFloat(env.peak) * maxHalfH)
-                let rAmp = max(0.5, CGFloat(env.rms) * maxHalfH)
+                let pAmp = max(0.4, CGFloat(env.peak) * maxHalfH * effectiveScale)
+                let rAmp = max(0.25, CGFloat(env.rms) * maxHalfH * effectiveScale)
 
                 xs.append(x)
                 topPeakY.append(centerY - pAmp)
@@ -2273,12 +2407,28 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
             needsDisplay = true
         }
         if rollHit != nil {
+            if hoveredClipEdge != nil || hoveredClipId != nil || hoveredFadeHandle != nil {
+                hoveredClipId = nil
+                hoveredClipEdge = nil
+                hoveredFadeHandle = nil
+                needsDisplay = true
+            }
+            rollTrimCursor.set()
+            return
+        }
+
+        let fadeHit = audioFadeHandleHitTest(at: localPoint, sepY: sepY)
+        if fadeHit?.clipId != hoveredFadeHandle?.clipId || fadeHit?.isFadeIn != hoveredFadeHandle?.isFadeIn {
+            hoveredFadeHandle = fadeHit
+            needsDisplay = true
+        }
+        if fadeHit != nil {
             if hoveredClipEdge != nil || hoveredClipId != nil {
                 hoveredClipId = nil
                 hoveredClipEdge = nil
                 needsDisplay = true
             }
-            rollTrimCursor.set()
+            NSCursor.resizeLeftRight.set()
             return
         }
 
@@ -2576,7 +2726,31 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
             return
         }
 
-        // 2b. Straddling cut between two adjacent clips -> Dual-edge Roll Trim
+        // 2b. Fade In / Fade Out corner handle drag on audio clips
+        if !isShift && !isCommand && !isTabKeyHeld && event.clickCount == 1,
+           let fadeTarget = audioFadeHandleHitTest(at: localPoint, sepY: sepY) {
+            for track in model.audioTracks where !track.isLocked {
+                if let (clip, dStart) = model.displayedClips(isVideo: false, trackIndex: track.id).first(where: { $0.0.id == fadeTarget.clipId }) {
+                    let durSec = max(0.05, CMTimeGetSeconds(clip.duration))
+                    let maxFade = max(0.0, durSec - (fadeTarget.isFadeIn ? clip.fadeOutSeconds : clip.fadeInSeconds))
+                    draggingFadeState = AudioFadeDragState(
+                        clipId: clip.id,
+                        isFadeIn: fadeTarget.isFadeIn,
+                        clipStartSec: CMTimeGetSeconds(dStart),
+                        clipDurationSec: durSec,
+                        maxFadeSec: maxFade
+                    )
+                    didChangeFadeHandle = false
+                    model.selectedClipIds = [clip.id]
+                    onSelectionChanged?()
+                    NSCursor.resizeLeftRight.set()
+                    needsDisplay = true
+                    return
+                }
+            }
+        }
+
+        // 2c. Straddling cut between two adjacent clips -> Dual-edge Roll Trim
         if !isShift && !isCommand && !isTabKeyHeld && event.clickCount == 1,
            let rollTarget = rollCutHitTest(at: localPoint, sepY: sepY) {
             isTrimmingEdge = true
@@ -2594,6 +2768,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
             model.selectedClipIds = [rollTarget.leftClipId, rollTarget.rightClipId]
             rollTrimCursor.set()
             needsDisplay = true
+            onSelectionChanged?()
             return
         }
 
@@ -2637,6 +2812,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
                                     : "Clip '\(clip.mediaItem.name)' bloccata (L per sbloccare)."
                                 DebugLogger.shared.log(msg, level: .info)
                                 needsDisplay = true
+                                onSelectionChanged?()
                                 return
                             }
 
@@ -2689,6 +2865,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
 
                             if model.isSmartFilterActive {
                                 needsDisplay = true
+                                onSelectionChanged?()
                                 return
                             }
 
@@ -2726,6 +2903,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
                         }
 
                         needsDisplay = true
+                        onSelectionChanged?()
                         return
                     }
                 }
@@ -2772,6 +2950,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
                                     : "Clip '\(clip.mediaItem.name)' bloccata (L per sbloccare)."
                                 DebugLogger.shared.log(msg, level: .info)
                                 needsDisplay = true
+                                onSelectionChanged?()
                                 return
                             }
 
@@ -2824,6 +3003,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
 
                             if model.isSmartFilterActive {
                                 needsDisplay = true
+                                onSelectionChanged?()
                                 return
                             }
 
@@ -2858,6 +3038,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
                         }
 
                         needsDisplay = true
+                        onSelectionChanged?()
                         return
                     }
                 }
@@ -2875,6 +3056,35 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
             model.selectedClipIds.removeAll()
         }
         needsDisplay = true
+        onSelectionChanged?()
+    }
+
+    private func audioFadeHandleHitTest(at localPoint: CGPoint, sepY: CGFloat) -> (clipId: UUID, isFadeIn: Bool)? {
+        let stickyHeaderRight = max(0, visibleRect.minX) + headerWidth
+        guard localPoint.x >= stickyHeaderRight else { return nil }
+        for track in model.audioTracks where !track.isLocked {
+            let trackH = heightForAudioTrack(track.id)
+            let trackY = yForAudioTrack(track.id, sepY: sepY)
+            guard localPoint.y >= trackY + 1 && localPoint.y <= trackY + min(18.0, trackH * 0.45) else { continue }
+            for (clip, dStart) in model.displayedClips(isVideo: false, trackIndex: track.id) where !clip.isEffectivelyLocked {
+                let clipX = headerWidth + CGFloat(CMTimeGetSeconds(dStart) * pixelsPerSecond)
+                let clipW = CGFloat(CMTimeGetSeconds(clip.duration) * pixelsPerSecond)
+                guard clipW >= 26 else { continue }
+                let durSec = max(0.05, CMTimeGetSeconds(clip.duration))
+                let fadeInW = min(clipW, CGFloat(clip.fadeInSeconds / durSec) * clipW)
+                let fadeOutW = min(clipW - fadeInW, CGFloat(clip.fadeOutSeconds / durSec) * clipW)
+                let inHandleX = min(clipX + clipW - 8, clipX + max(4, fadeInW))
+                let outHandleX = max(clipX + 8, clipX + clipW - max(4, fadeOutW))
+
+                if abs(localPoint.x - inHandleX) <= 7.0 {
+                    return (clip.id, true)
+                }
+                if abs(localPoint.x - outHandleX) <= 7.0 {
+                    return (clip.id, false)
+                }
+            }
+        }
+        return nil
     }
 
     public override func otherMouseDown(with event: NSEvent) {
@@ -2982,6 +3192,29 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
                 slipCurrentSourceIn = res.newIn
                 emitSlipDualPreview(forClipId: clipId, currentSourceIn: res.newIn, sourceDur: slipSourceDur)
                 needsDisplay = true
+            }
+            return
+        }
+
+        if let fDrag = draggingFadeState {
+            let cursorSec = max(0.0, Double(max(headerWidth, localPoint.x) - headerWidth) / pixelsPerSecond)
+            let desiredFade: Double
+            if fDrag.isFadeIn {
+                desiredFade = max(0.0, min(fDrag.maxFadeSec, cursorSec - fDrag.clipStartSec))
+            } else {
+                let clipEndSec = fDrag.clipStartSec + fDrag.clipDurationSec
+                desiredFade = max(0.0, min(fDrag.maxFadeSec, clipEndSec - cursorSec))
+            }
+            let ok: Bool
+            if fDrag.isFadeIn {
+                ok = model.setAudioProperties(clipIds: [fDrag.clipId], fadeInSeconds: desiredFade, notify: false)
+            } else {
+                ok = model.setAudioProperties(clipIds: [fDrag.clipId], fadeOutSeconds: desiredFade, notify: false)
+            }
+            if ok {
+                didChangeFadeHandle = true
+                needsDisplay = true
+                onSelectionChanged?()
             }
             return
         }
@@ -3274,18 +3507,18 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
 
             // Target Track calculation (computed before snap so audio beat-snapping knows target track vs other tracks)
             var targetTrackIndex = dragInitialTrackIndex
-            let maxVAllowed = min(model.maxVideoTracks - 1, preDragVideoTrackCount)
-            let maxAAllowed = min(model.maxAudioTracks - 1, preDragAudioTrackCount)
+            let maxVAllowed = max(0, model.maxVideoTracks - 1)
+            let maxAAllowed = max(0, model.maxAudioTracks - 1)
 
             if draggedClipIsVideo {
                 targetTrackIndex = videoTrackIndex(atY: localPoint.y, sepY: sepY, maxTrackIndex: maxVAllowed)
-                if targetTrackIndex == model.videoTracks.count && targetTrackIndex <= maxVAllowed {
+                if targetTrackIndex >= model.videoTracks.count && targetTrackIndex <= maxVAllowed {
                     model.ensureVideoTrack(id: targetTrackIndex)
                     onCanvasWidthChanged?()
                 }
             } else {
                 targetTrackIndex = audioTrackIndex(atY: localPoint.y, sepY: sepY, maxTrackIndex: maxAAllowed)
-                if targetTrackIndex == model.audioTracks.count && targetTrackIndex <= maxAAllowed {
+                if targetTrackIndex >= model.audioTracks.count && targetTrackIndex <= maxAAllowed {
                     model.ensureAudioTrack(id: targetTrackIndex)
                     onCanvasWidthChanged?()
                 }
@@ -3486,6 +3719,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
 
             model.selectedClipIds = newlySelected
             needsDisplay = true
+            onSelectionChanged?()
         }
     }
 
@@ -3516,6 +3750,17 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
         if isHandPanning {
             isHandPanning = false
             NSCursor.arrow.set()
+            return
+        }
+
+        if draggingFadeState != nil {
+            draggingFadeState = nil
+            NSCursor.arrow.set()
+            if didChangeFadeHandle {
+                didChangeFadeHandle = false
+                notifyModified("Fade Audio")
+            }
+            needsDisplay = true
             return
         }
 
@@ -3636,6 +3881,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
 
             isMarqueeSelecting = false
             needsDisplay = true
+            onSelectionChanged?()
             }
         }
     }
@@ -4742,6 +4988,7 @@ public final class TimelineViewController: NSViewController {
     public var onExitCompareTimeline: (() -> Void)?
     public var onClipDoubleClicked: ((TimelineClip) -> Void)?
     public var onRelinkMediaItemRequested: ((MediaItem) -> Void)?
+    public var onSelectionChanged: (() -> Void)?
 
     private var canvasView: TimelineCanvasView!
     private let scrollView = NSScrollView()
@@ -4851,6 +5098,9 @@ public final class TimelineViewController: NSViewController {
         }
         canvasView.onRelinkMediaItemRequested = { [weak self] item in
             self?.onRelinkMediaItemRequested?(item)
+        }
+        canvasView.onSelectionChanged = { [weak self] in
+            self?.onSelectionChanged?()
         }
         canvasView.onCanvasWidthChanged = { [weak self] in
             self?.syncCanvasFrame()
@@ -5424,6 +5674,7 @@ public final class TimelineViewController: NSViewController {
         syncAdaptiveZoomBounds()
         canvasView.updateWidth()
         canvasView.needsDisplay = true
+        onSelectionChanged?()
         BeatAnalysisDialog.refreshAutoFillPanelIfOpen(
             for: model,
             playheadSeconds: max(0.0, CMTimeGetSeconds(playbackController.accurateCurrentTime))

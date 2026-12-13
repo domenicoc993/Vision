@@ -66,7 +66,12 @@ public final class PlayerViewController: NSViewController {
     private let sourceAudioArtworkView = NSImageView()
     private let sourceAudioTitleLabel = NSTextField(labelWithString: "")
     private let sourceAudioSubtitleLabel = NSTextField(labelWithString: "")
+    private let sourceAudioWaveformView = SourceAudioWaveformView()
     private let sourceAudioPlayButton = FlatButton(title: "▶  Riproduci")
+    private let sourceOfflineOverlay = NSView()
+    private let sourceOfflineTitleLabel = NSTextField(labelWithString: "MEDIA OFFLINE")
+    private let sourceOfflinePathLabel = NSTextField(labelWithString: "")
+    private var sourceWaveformObserver: Any?
     private let sourceTitlePill = NSView()
     private let sourceTitleLabel = NSTextField(labelWithString: "")
     private let sourceCloseButton = FlatButton(title: "✕")
@@ -630,40 +635,46 @@ public final class PlayerViewController: NSViewController {
             self?.updateLUTFilter()
             self?.updateLUTButtonState()
         }
+        NotificationCenter.default.addObserver(
+            forName: VectorscopeEngine.visibilityChangedNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.updateLUTFilter()
+        }
     }
 
     private func updateLUTButtonState() {
         lutToggleButton.isToggleActive = LUTEngine.shared.isEnabled
     }
 
-    private static let lutCIContext: CIContext = {
-        // Must match VisionLUTCompositor (CompositionEngine) working space so Media Pool Source Preview & Timeline Player render identical LUT colors
-        if let device = MTLCreateSystemDefaultDevice() {
-            return CIContext(mtlDevice: device, options: [.cacheIntermediates: false, .useSoftwareRenderer: false])
-        }
-        return CIContext(options: [.cacheIntermediates: false])
-    }()
-
-    private static let renderColorSpace: CGColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
-
     private func applyLUTToPlayerItemIfNeeded(_ playerItem: AVPlayerItem, hasVideo: Bool) {
-        guard hasVideo, let lutParams = LUTEngine.shared.currentLUTParameters() else {
+        let lutParams = LUTEngine.shared.currentLUTParameters()
+        guard hasVideo, (lutParams != nil || VectorscopeEngine.shared.isVisible) else {
             playerItem.videoComposition = nil
             return
         }
         let vComp = AVVideoComposition(asset: playerItem.asset) { request in
             let src = request.sourceImage
-            let filtered = LUTEngine.apply(lutParams, to: src.clampedToExtent()).cropped(to: src.extent)
-            request.finish(with: filtered, context: Self.lutCIContext)
+            let out: CIImage
+            if let params = lutParams {
+                out = LUTEngine.apply(params, to: src.clampedToExtent()).cropped(to: src.extent)
+            } else {
+                out = src
+            }
+            if VectorscopeEngine.shared.isVisible {
+                VectorscopeEngine.shared.submitFrame(ciImage: out, extent: src.extent)
+            }
+            request.finish(with: out, context: LUTEngine.unColorManagedCIContext)
         }
         playerItem.videoComposition = vComp
     }
 
     private func applyLUTToCGImageIfNeeded(_ cgImage: CGImage) -> CGImage {
         guard let lutParams = LUTEngine.shared.currentLUTParameters() else { return cgImage }
-        let ci = CIImage(cgImage: cgImage)
+        let ci = LUTEngine.makeUnColorManagedImage(cgImage: cgImage)
         let filtered = LUTEngine.apply(lutParams, to: ci.clampedToExtent()).cropped(to: ci.extent)
-        return Self.lutCIContext.createCGImage(filtered, from: ci.extent, format: .RGBA8, colorSpace: Self.renderColorSpace) ?? cgImage
+        return LUTEngine.unColorManagedCIContext.createCGImage(filtered, from: ci.extent, format: .RGBA8, colorSpace: LUTEngine.displayOutputColorSpace) ?? cgImage
     }
 
     private func updateLUTFilter() {
@@ -773,20 +784,44 @@ public final class PlayerViewController: NSViewController {
 
     @objc private func onPlayPauseClicked() {
         guard !isAlbumPreviewActive else { return }
-        hideSourcePreview()
+        if isSourcePreviewActive {
+            toggleSourcePlayPause()
+            return
+        }
         playbackController.togglePlayPause()
     }
 
     @objc private func onStepBackClicked() {
         guard !isAlbumPreviewActive else { return }
-        hideSourcePreview()
+        if isSourcePreviewActive {
+            stepSourcePreview(byFrames: -1)
+            return
+        }
         playbackController.step(by: -1)
     }
 
     @objc private func onStepForwardClicked() {
         guard !isAlbumPreviewActive else { return }
-        hideSourcePreview()
+        if isSourcePreviewActive {
+            stepSourcePreview(byFrames: 1)
+            return
+        }
         playbackController.step(by: 1)
+    }
+
+    private func stepSourcePreview(byFrames delta: Int) {
+        guard isSourcePreviewActive, let player = sourcePlayer else { return }
+        player.pause()
+        sourcePlaybackRate = 1.0
+        setSourcePlayingState(false)
+        let curSec = CMTimeGetSeconds(player.currentTime())
+        let stepSec = Double(delta) / 25.0
+        let nextSec = max(0.0, min(sourceDurationSeconds, (curSec.isFinite ? curSec : 0.0) + stepSec))
+        let target = CMTime(seconds: nextSec, preferredTimescale: 600)
+        player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+        sourceScrubBar.updateCurrentTime(nextSec)
+        sourceAudioWaveformView.updateCurrentTime(nextSec)
+        updatePlaybackSpeedBadge()
     }
 
     public func showAlbumFrame(block: TimelineModel.AlbumFrameBlock?, totalCount: Int) {
@@ -828,8 +863,9 @@ public final class PlayerViewController: NSViewController {
         let targetURL = FileManager.default.fileExists(atPath: originalURL.path) ? originalURL : block.clip.mediaItem.effectiveURL
         let seekSec = max(0.0, block.markerSourceSeconds)
         let lutParams = LUTEngine.shared.currentLUTParameters()
-        let ciContext = Self.lutCIContext
-        let colorSpace = Self.renderColorSpace
+        let colorGrade = block.clip.colorGrade
+        let ciContext = LUTEngine.unColorManagedCIContext
+        let colorSpace = LUTEngine.displayOutputColorSpace
 
         albumRenderTask = Task.detached(priority: .userInitiated) { [weak self] in
             let asset = AVURLAsset(url: targetURL)
@@ -852,15 +888,25 @@ public final class PlayerViewController: NSViewController {
             if Task.isCancelled { return }
 
             let resolvedCG: CGImage? = {
-                guard let cg = rawCG, let params = lutParams else { return rawCG }
-                let ciInput = CIImage(cgImage: cg)
-                let ciFiltered = LUTEngine.apply(params, to: ciInput.clampedToExtent()).cropped(to: ciInput.extent)
-                return ciContext.createCGImage(
-                    ciFiltered,
-                    from: ciInput.extent,
-                    format: .RGBA8,
-                    colorSpace: colorSpace
-                ) ?? cg
+                guard let cg = rawCG else { return nil }
+                let ciInput = LUTEngine.makeUnColorManagedImage(cgImage: cg)
+                if lutParams != nil || !colorGrade.isIdentity {
+                    let ciFiltered = LUTEngine.applyGradeAndLUT(colorGrade, lut: lutParams, to: ciInput.clampedToExtent()).cropped(to: ciInput.extent)
+                    if VectorscopeEngine.shared.isVisible {
+                        VectorscopeEngine.shared.submitFrame(ciImage: ciFiltered, extent: ciInput.extent, force: true)
+                    }
+                    return ciContext.createCGImage(
+                        ciFiltered,
+                        from: ciInput.extent,
+                        format: .RGBA8,
+                        colorSpace: colorSpace
+                    ) ?? cg
+                } else {
+                    if VectorscopeEngine.shared.isVisible {
+                        VectorscopeEngine.shared.submitFrame(ciImage: ciInput, extent: ciInput.extent, force: true)
+                    }
+                    return cg
+                }
             }()
 
             await MainActor.run { [weak self] in
@@ -1180,12 +1226,49 @@ public final class PlayerViewController: NSViewController {
         sourceAudioSubtitleLabel.lineBreakMode = .byTruncatingMiddle
         sourceAudioPlaceholder.addSubview(sourceAudioSubtitleLabel)
 
+        sourceAudioWaveformView.translatesAutoresizingMaskIntoConstraints = false
+        sourceAudioWaveformView.onScrubSeconds = { [weak self] sec, isStart in
+            guard let self = self, let player = self.sourcePlayer else { return }
+            if isStart {
+                self.isScrubbingSourceBar = true
+                player.pause()
+                self.sourcePlaybackRate = 1.0
+                self.setSourcePlayingState(false)
+            }
+            let target = CMTime(seconds: max(0.0, sec), preferredTimescale: 600)
+            player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+            self.sourceScrubBar.updateCurrentTime(sec)
+        }
+        sourceAudioWaveformView.onScrubEnded = { [weak self] in
+            self?.isScrubbingSourceBar = false
+        }
+        sourceAudioPlaceholder.addSubview(sourceAudioWaveformView)
+
         sourceAudioPlayButton.translatesAutoresizingMaskIntoConstraints = false
         sourceAudioPlayButton.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
         sourceAudioPlayButton.toolTip = "Riproduci / Pausa anteprima audio (Spazio, ⇧L per 2×/4×)"
         sourceAudioPlayButton.target = self
         sourceAudioPlayButton.action = #selector(onAudioPreviewPlayClicked)
         sourceAudioPlaceholder.addSubview(sourceAudioPlayButton)
+
+        sourceOfflineOverlay.translatesAutoresizingMaskIntoConstraints = false
+        sourceOfflineOverlay.wantsLayer = true
+        sourceOfflineOverlay.layer?.backgroundColor = NSColor(calibratedRed: 0.14, green: 0.02, blue: 0.03, alpha: 0.96).cgColor
+        sourceOfflineOverlay.isHidden = true
+        sourcePreviewContainer.addSubview(sourceOfflineOverlay)
+
+        sourceOfflineTitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        sourceOfflineTitleLabel.font = NSFont.systemFont(ofSize: 22, weight: .heavy)
+        sourceOfflineTitleLabel.textColor = NSColor.systemRed
+        sourceOfflineTitleLabel.alignment = .center
+        sourceOfflineOverlay.addSubview(sourceOfflineTitleLabel)
+
+        sourceOfflinePathLabel.translatesAutoresizingMaskIntoConstraints = false
+        sourceOfflinePathLabel.font = NSFont.monospacedSystemFont(ofSize: 10.5, weight: .regular)
+        sourceOfflinePathLabel.textColor = NSColor(calibratedRed: 1.0, green: 0.72, blue: 0.72, alpha: 0.9)
+        sourceOfflinePathLabel.alignment = .center
+        sourceOfflinePathLabel.lineBreakMode = .byTruncatingMiddle
+        sourceOfflineOverlay.addSubview(sourceOfflinePathLabel)
 
         sourceTitlePill.translatesAutoresizingMaskIntoConstraints = false
         sourceTitlePill.wantsLayer = true
@@ -1223,6 +1306,7 @@ public final class PlayerViewController: NSViewController {
             }
             let target = CMTime(seconds: max(0.0, sec), preferredTimescale: 600)
             player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+            self.sourceAudioWaveformView.updateCurrentTime(sec)
         }
         sourceScrubBar.onScrubEnded = { [weak self] in
             self?.isScrubbingSourceBar = false
@@ -1252,11 +1336,29 @@ public final class PlayerViewController: NSViewController {
             sourceAudioSubtitleLabel.leadingAnchor.constraint(equalTo: sourceAudioPlaceholder.leadingAnchor, constant: 20),
             sourceAudioSubtitleLabel.trailingAnchor.constraint(equalTo: sourceAudioPlaceholder.trailingAnchor, constant: -20),
 
-            sourceAudioPlayButton.topAnchor.constraint(equalTo: sourceAudioSubtitleLabel.bottomAnchor, constant: 14),
+            sourceAudioWaveformView.topAnchor.constraint(equalTo: sourceAudioSubtitleLabel.bottomAnchor, constant: 12),
+            sourceAudioWaveformView.leadingAnchor.constraint(equalTo: sourceAudioPlaceholder.leadingAnchor, constant: 20),
+            sourceAudioWaveformView.trailingAnchor.constraint(equalTo: sourceAudioPlaceholder.trailingAnchor, constant: -20),
+            sourceAudioWaveformView.widthAnchor.constraint(greaterThanOrEqualToConstant: 260),
+            sourceAudioWaveformView.heightAnchor.constraint(equalToConstant: 44),
+
+            sourceAudioPlayButton.topAnchor.constraint(equalTo: sourceAudioWaveformView.bottomAnchor, constant: 12),
             sourceAudioPlayButton.centerXAnchor.constraint(equalTo: sourceAudioPlaceholder.centerXAnchor),
             sourceAudioPlayButton.heightAnchor.constraint(equalToConstant: 28),
             sourceAudioPlayButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 120),
             sourceAudioPlayButton.bottomAnchor.constraint(equalTo: sourceAudioPlaceholder.bottomAnchor, constant: -20),
+
+            sourceOfflineOverlay.topAnchor.constraint(equalTo: sourcePreviewContainer.topAnchor),
+            sourceOfflineOverlay.leadingAnchor.constraint(equalTo: sourcePreviewContainer.leadingAnchor),
+            sourceOfflineOverlay.trailingAnchor.constraint(equalTo: sourcePreviewContainer.trailingAnchor),
+            sourceOfflineOverlay.bottomAnchor.constraint(equalTo: sourcePreviewContainer.bottomAnchor),
+
+            sourceOfflineTitleLabel.centerXAnchor.constraint(equalTo: sourceOfflineOverlay.centerXAnchor),
+            sourceOfflineTitleLabel.centerYAnchor.constraint(equalTo: sourceOfflineOverlay.centerYAnchor, constant: -10),
+
+            sourceOfflinePathLabel.topAnchor.constraint(equalTo: sourceOfflineTitleLabel.bottomAnchor, constant: 6),
+            sourceOfflinePathLabel.leadingAnchor.constraint(equalTo: sourceOfflineOverlay.leadingAnchor, constant: 24),
+            sourceOfflinePathLabel.trailingAnchor.constraint(equalTo: sourceOfflineOverlay.trailingAnchor, constant: -24),
 
             sourceTitleLabel.leadingAnchor.constraint(equalTo: sourceTitlePill.leadingAnchor, constant: 8),
             sourceTitleLabel.trailingAnchor.constraint(equalTo: sourceTitlePill.trailingAnchor, constant: -8),
@@ -1286,11 +1388,7 @@ public final class PlayerViewController: NSViewController {
         let durSec = max(0.05, CMTimeGetSeconds(item.duration))
         sourceDurationSeconds = durSec
         sourcePlaybackRate = 1.0
-        let playerItem = AVPlayerItem(url: item.effectiveURL)
-        applyLUTToPlayerItemIfNeeded(playerItem, hasVideo: item.hasVideo)
-        let player = AVPlayer(playerItem: playerItem)
-        sourcePlayer = player
-        sourcePlayerView.player = player
+        let isAvailable = FileManager.default.fileExists(atPath: item.effectiveURL.path)
 
         sourcePreviewMediaId = item.id
         isSourcePreviewActive = true
@@ -1298,10 +1396,32 @@ public final class PlayerViewController: NSViewController {
         sourceTitlePill.isHidden = false
         sourceCloseButton.isHidden = false
         sourceScrubBar.isHidden = false
-        sourceAudioPlaceholder.isHidden = item.hasVideo
-        sourcePlayerView.isHidden = !item.hasVideo
         zoomButton.isHidden = true
         proxyBadgeLabel.isHidden = true
+
+        if !isAvailable {
+            sourcePlayer = nil
+            sourcePlayerView.player = nil
+            sourcePlayerView.isHidden = true
+            sourceAudioPlaceholder.isHidden = true
+            sourceOfflineOverlay.isHidden = false
+            sourceOfflinePathLabel.stringValue = item.url.path
+            sourceTitleLabel.stringValue = "Offline: \(item.name)"
+            sourceScrubBar.configure(duration: durSec, current: 0.0, usedRanges: usedRangesInTimeline, isPlaying: false)
+            setSourcePlayingState(false)
+            updatePlaybackSpeedBadge()
+            return
+        }
+
+        sourceOfflineOverlay.isHidden = true
+        let playerItem = AVPlayerItem(url: item.effectiveURL)
+        applyLUTToPlayerItemIfNeeded(playerItem, hasVideo: item.hasVideo)
+        let player = AVPlayer(playerItem: playerItem)
+        sourcePlayer = player
+        sourcePlayerView.player = player
+
+        sourceAudioPlaceholder.isHidden = item.hasVideo
+        sourcePlayerView.isHidden = !item.hasVideo
 
         if !item.hasVideo {
             let accentColor: NSColor = isMusicLibrary ? .systemOrange : .systemGreen
@@ -1317,6 +1437,18 @@ public final class PlayerViewController: NSViewController {
                 let fmt = ext.isEmpty ? "Audio" : ext
                 sourceAudioSubtitleLabel.stringValue = "\(fmt) • \(item.formattedDuration)"
             }
+            let audioURL = item.effectiveURL
+            sourceAudioWaveformView.configure(url: audioURL, duration: durSec, accentColor: accentColor)
+            if AudioWaveformCache.shared.waveformData(for: audioURL) == nil {
+                AudioWaveformCache.shared.loadWaveform(for: audioURL, hasAudio: true)
+            }
+            sourceWaveformObserver = NotificationCenter.default.addObserver(
+                forName: .waveformReadyNotification,
+                object: audioURL,
+                queue: .main
+            ) { [weak self] _ in
+                self?.sourceAudioWaveformView.needsDisplay = true
+            }
         }
 
         sourceTitleLabel.stringValue = isMusicLibrary ? "Libreria Audio: \(item.name)" : "Sorgente: \(item.name)"
@@ -1329,6 +1461,7 @@ public final class PlayerViewController: NSViewController {
             guard let self = self, self.isSourcePreviewActive, !self.isScrubbingSourceBar else { return }
             let sec = max(0.0, CMTimeGetSeconds(time))
             self.sourceScrubBar.updateCurrentTime(sec)
+            self.sourceAudioWaveformView.updateCurrentTime(sec)
         }
         sourceEndObserver = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime,
@@ -1341,6 +1474,7 @@ public final class PlayerViewController: NSViewController {
             self.sourcePlaybackRate = 1.0
             self.setSourcePlayingState(false)
             self.sourceScrubBar.updateCurrentTime(0.0)
+            self.sourceAudioWaveformView.updateCurrentTime(0.0)
             self.updatePlaybackSpeedBadge()
         }
     }
@@ -1349,6 +1483,7 @@ public final class PlayerViewController: NSViewController {
         guard isSourcePreviewActive, sourcePreviewMediaId == mediaId, seconds.isFinite, seconds > 0.05 else { return }
         sourceDurationSeconds = seconds
         sourceScrubBar.updateDuration(seconds)
+        sourceAudioWaveformView.updateDuration(seconds)
     }
 
     public func updateSourceUsedRanges(_ ranges: [(start: Double, end: Double)], forMediaId mediaId: UUID) {
@@ -1443,6 +1578,10 @@ public final class PlayerViewController: NSViewController {
             NotificationCenter.default.removeObserver(endObs)
         }
         sourceEndObserver = nil
+        if let wfObs = sourceWaveformObserver {
+            NotificationCenter.default.removeObserver(wfObs)
+        }
+        sourceWaveformObserver = nil
     }
 }
 
@@ -1624,6 +1763,117 @@ private final class SourceClipScrubBar: NSView {
     }
 }
 
+private final class SourceAudioWaveformView: NSView {
+    var onScrubSeconds: ((Double, Bool) -> Void)?
+    var onScrubEnded: (() -> Void)?
+
+    private var audioURL: URL?
+    private var totalDuration: Double = 1.0
+    private var currentSeconds: Double = 0.0
+    private var accentColor: NSColor = .systemGreen
+    private var isDraggingWaveform: Bool = false
+
+    override var isFlipped: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor(calibratedWhite: 0.06, alpha: 0.92).cgColor
+        layer?.cornerRadius = 6
+        layer?.borderWidth = 1.0
+        layer?.borderColor = NSColor(calibratedWhite: 0.22, alpha: 0.9).cgColor
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(url: URL, duration: Double, accentColor: NSColor) {
+        self.audioURL = url
+        self.totalDuration = max(0.05, duration)
+        self.currentSeconds = 0.0
+        self.accentColor = accentColor
+        needsDisplay = true
+    }
+
+    func updateCurrentTime(_ sec: Double) {
+        currentSeconds = max(0.0, min(totalDuration, sec))
+        needsDisplay = true
+    }
+
+    func updateDuration(_ sec: Double) {
+        totalDuration = max(0.05, sec)
+        currentSeconds = max(0.0, min(totalDuration, currentSeconds))
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        let inset = bounds.insetBy(dx: 6, dy: 6)
+        guard inset.width > 8, inset.height > 8 else { return }
+
+        let midY = inset.midY
+        let halfH = inset.height * 0.5
+        let playedFrac = max(0.0, min(1.0, currentSeconds / totalDuration))
+        let playheadX = inset.minX + CGFloat(playedFrac) * inset.width
+
+        if let url = audioURL, let wf = AudioWaveformCache.shared.waveformData(for: url), !wf.displayPeaks.isEmpty {
+            let wfDur = max(0.05, wf.durationSeconds)
+            let barStep: CGFloat = 3.0
+            let barW: CGFloat = 2.0
+            var x = inset.minX
+            while x < inset.maxX {
+                let frac0 = Double((x - inset.minX) / inset.width)
+                let frac1 = Double((x + barStep - inset.minX) / inset.width)
+                let env = wf.displayEnvelope(from: frac0 * wfDur, to: frac1 * wfDur)
+                let barH = max(2.0, CGFloat(env.peak) * halfH * 1.9)
+                let rect = CGRect(x: x, y: midY - barH * 0.5, width: barW, height: barH)
+                let isPlayed = x <= playheadX
+                ctx.setFillColor((isPlayed ? accentColor : NSColor(calibratedWhite: 0.45, alpha: 0.72)).cgColor)
+                ctx.fill(rect)
+                x += barStep
+            }
+        } else {
+            ctx.setStrokeColor(NSColor(calibratedWhite: 0.35, alpha: 0.7).cgColor)
+            ctx.setLineWidth(1.0)
+            ctx.strokeLineSegments(between: [CGPoint(x: inset.minX, y: midY), CGPoint(x: inset.maxX, y: midY)])
+        }
+
+        ctx.setFillColor(NSColor.white.cgColor)
+        ctx.fill(CGRect(x: playheadX - 1.0, y: 3, width: 2.0, height: bounds.height - 6))
+    }
+
+    private func secondsAtPoint(_ pt: CGPoint) -> Double {
+        let inset = bounds.insetBy(dx: 6, dy: 6)
+        guard inset.width > 1 else { return 0 }
+        let norm = max(0.0, min(1.0, Double((pt.x - inset.minX) / inset.width)))
+        return norm * totalDuration
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        isDraggingWaveform = true
+        let pt = convert(event.locationInWindow, from: nil)
+        let sec = secondsAtPoint(pt)
+        updateCurrentTime(sec)
+        onScrubSeconds?(sec, true)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard isDraggingWaveform else { return }
+        let pt = convert(event.locationInWindow, from: nil)
+        let sec = secondsAtPoint(pt)
+        updateCurrentTime(sec)
+        onScrubSeconds?(sec, false)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        if isDraggingWaveform {
+            isDraggingWaveform = false
+            onScrubEnded?()
+        }
+    }
+}
+
 private final class ViewerZoomInteractionView: NSView {
     var onScrollZoom: ((CGFloat, CGPoint, Bool) -> Void)?
     var onPanDelta: ((CGFloat, CGFloat) -> Void)?
@@ -1702,6 +1952,7 @@ private final class LUTSelectorPopoverController: NSViewController {
     private let enabledSwitch = NSSwitch()
     private let presetPopUp = VisionDropdownButton()
     private let removeCustomBtn = FlatButton(title: "Rimuovi")
+    private let qtViewerCheck = NSButton(checkboxWithTitle: "Viewer QuickTime / Rec.709 Scene", target: nil, action: nil)
 
     private enum DropdownEntry {
         case preset(LUTPreset)
@@ -1721,7 +1972,7 @@ private final class LUTSelectorPopoverController: NSViewController {
     required init?(coder: NSCoder) { fatalError() }
 
     override func loadView() {
-        let root = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 155))
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 310, height: 184))
         root.wantsLayer = true
         root.layer?.backgroundColor = NSColor(calibratedWhite: 0.09, alpha: 1.0).cgColor
         self.view = root
@@ -1754,12 +2005,20 @@ private final class LUTSelectorPopoverController: NSViewController {
         let loadCubeBtn = FlatButton(title: "Carica file .cube...", target: self, action: #selector(onLoadCubeClicked))
         loadCubeBtn.translatesAutoresizingMaskIntoConstraints = false
 
+        qtViewerCheck.state = LUTEngine.shared.matchQuickTimeRec709Viewer ? .on : .off
+        qtViewerCheck.font = NSFont.systemFont(ofSize: 11, weight: .regular)
+        qtViewerCheck.toolTip = "Allinea il gamma viewer macOS a DaVinci Resolve ('Viewers match QuickTime player when using Rec.709 Scene')."
+        qtViewerCheck.target = self
+        qtViewerCheck.action = #selector(onQtViewerToggled)
+        qtViewerCheck.translatesAutoresizingMaskIntoConstraints = false
+
         root.addSubview(header)
         root.addSubview(enabledSwitch)
         root.addSubview(presetLbl)
         root.addSubview(presetPopUp)
         root.addSubview(removeCustomBtn)
         root.addSubview(loadCubeBtn)
+        root.addSubview(qtViewerCheck)
 
         NSLayoutConstraint.activate([
             header.topAnchor.constraint(equalTo: root.topAnchor, constant: 14),
@@ -1783,7 +2042,11 @@ private final class LUTSelectorPopoverController: NSViewController {
             loadCubeBtn.topAnchor.constraint(equalTo: presetPopUp.bottomAnchor, constant: 12),
             loadCubeBtn.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
             loadCubeBtn.heightAnchor.constraint(equalToConstant: 24),
-            loadCubeBtn.widthAnchor.constraint(equalToConstant: 136)
+            loadCubeBtn.widthAnchor.constraint(equalToConstant: 136),
+
+            qtViewerCheck.topAnchor.constraint(equalTo: loadCubeBtn.bottomAnchor, constant: 10),
+            qtViewerCheck.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
+            qtViewerCheck.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14)
         ])
     }
 
@@ -1852,5 +2115,9 @@ private final class LUTSelectorPopoverController: NSViewController {
 
     @objc private func onLoadCubeClicked() {
         onPresetSelected(.custom)
+    }
+
+    @objc private func onQtViewerToggled() {
+        LUTEngine.shared.matchQuickTimeRec709Viewer = (qtViewerCheck.state == .on)
     }
 }

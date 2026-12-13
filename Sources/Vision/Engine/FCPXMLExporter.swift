@@ -503,10 +503,11 @@ public final class FCPXMLExporter {
                     let aAssetTCStr = formatRationalSeconds(aInfo.startTC, fps: aInfo.itemFps)
                     let aAssetDurStr = formatRationalSeconds(aInfo.itemDur, fps: aInfo.itemFps)
                     let srcCh = node.linkedAudioSrcCh
+                    let adjVol = adjustVolumeXML(for: linkedA, fps: seqFps, indent: "                                                ")
                     innerXML += """
                                                 <clip lane="-1" name="\(xmlEscape(linkedA.mediaItem.name))" offset="\(startStr)" start="\(aStartStr)" duration="\(nodeDurStr)" enabled="1" tcFormat="NDF">
                                                     <audio ref="\(aInfo.assetId)" offset="\(aAssetTCStr)" start="\(aAssetTCStr)" duration="\(aAssetDurStr)" srcCh="\(srcCh)" role="dialogue"/>
-                                                </clip>
+                    \(adjVol)                            </clip>
 
                     """
                 }
@@ -602,6 +603,7 @@ public final class FCPXMLExporter {
                 let srcCh = entry.srcChSpec
                 let roleAttr = entry.role.map { " role=\"\(xmlEscape($0))\"" } ?? ""
                 nested += "\(indent)    <audio ref=\"\(info.assetId)\" offset=\"\(assetTCStr)\" start=\"\(assetTCStr)\" duration=\"\(assetDurStr)\" srcCh=\"\(srcCh)\"\(roleAttr)/>\n"
+                nested += adjustVolumeXML(for: clip, fps: seqFps, indent: indent + "    ")
             }
 
             if clip.speed > 0 && abs(clip.speed - 1.0) > 0.001 {
@@ -621,6 +623,28 @@ public final class FCPXMLExporter {
             out += nested
             out += "\(indent)</clip>\n"
         }
+        return out
+    }
+
+    private static func adjustVolumeXML(for clip: TimelineClip, fps: Double, indent: String) -> String {
+        let hasVol = abs(clip.volumeDb) > 0.01
+        let hasIn = clip.fadeInSeconds > 0.005
+        let hasOut = clip.fadeOutSeconds > 0.005
+        guard hasVol || hasIn || hasOut else { return "" }
+        let amountStr = String(format: "%.2fdB", clip.volumeDb)
+        if !hasIn && !hasOut {
+            return "\(indent)<adjust-volume amount=\"\(amountStr)\"/>\n"
+        }
+        var out = "\(indent)<adjust-volume amount=\"\(amountStr)\">\n"
+        if hasIn {
+            let inStr = formatRationalSeconds(clip.fadeInSeconds, fps: fps)
+            out += "\(indent)    <fadeIn type=\"linear\" duration=\"\(inStr)\"/>\n"
+        }
+        if hasOut {
+            let outStr = formatRationalSeconds(clip.fadeOutSeconds, fps: fps)
+            out += "\(indent)    <fadeOut type=\"linear\" duration=\"\(outStr)\"/>\n"
+        }
+        out += "\(indent)</adjust-volume>\n"
         return out
     }
 

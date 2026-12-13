@@ -107,6 +107,15 @@ public struct TimelineClipData: Codable {
     public var selectionSourceIn: Double?
     public var selectionSourceOut: Double?
     public var colorTag: String?
+    public var volumeDb: Double?
+    public var fadeInSeconds: Double?
+    public var fadeOutSeconds: Double?
+    public var exposureOffset: Double?
+    public var wbTemp: Double?
+    public var wbTint: Double?
+    public var contrastLum: Double?
+    public var contrastNorm: Double?
+    public var hsvSaturation: Double?
 
     public init(clip: TimelineClip) {
         self.id = clip.id
@@ -131,6 +140,15 @@ public struct TimelineClipData: Codable {
         self.selectionSourceIn = clip.selectionSourceIn
         self.selectionSourceOut = clip.selectionSourceOut
         self.colorTag = clip.colorTag?.rawValue
+        self.volumeDb = abs(clip.volumeDb) > 0.01 ? clip.volumeDb : nil
+        self.fadeInSeconds = clip.fadeInSeconds > 0.001 ? clip.fadeInSeconds : nil
+        self.fadeOutSeconds = clip.fadeOutSeconds > 0.001 ? clip.fadeOutSeconds : nil
+        self.exposureOffset = abs(clip.exposureOffset) > 0.0002 ? clip.exposureOffset : nil
+        self.wbTemp = abs(clip.wbTemp) > 0.1 ? clip.wbTemp : nil
+        self.wbTint = abs(clip.wbTint) > 0.1 ? clip.wbTint : nil
+        self.contrastLum = abs(clip.contrastLum - 1.0) > 0.001 ? clip.contrastLum : nil
+        self.contrastNorm = abs(clip.contrastNorm - 1.0) > 0.001 ? clip.contrastNorm : nil
+        self.hsvSaturation = abs(clip.hsvSaturation - 1.0) > 0.001 ? clip.hsvSaturation : nil
     }
 
     public func toClip(mediaItems: [UUID: MediaItem]) -> TimelineClip? {
@@ -159,7 +177,16 @@ public struct TimelineClipData: Codable {
             isApproved: isApproved ?? false,
             selectionSourceIn: selectionSourceIn,
             selectionSourceOut: selectionSourceOut,
-            colorTag: colorTag.flatMap { ClipColorTag(rawValue: $0) }
+            colorTag: colorTag.flatMap { ClipColorTag(rawValue: $0) },
+            volumeDb: volumeDb ?? 0.0,
+            fadeInSeconds: fadeInSeconds ?? 0.0,
+            fadeOutSeconds: fadeOutSeconds ?? 0.0,
+            exposureOffset: exposureOffset ?? 0.0,
+            wbTemp: wbTemp ?? 0.0,
+            wbTint: wbTint ?? 0.0,
+            contrastLum: contrastLum ?? 1.0,
+            contrastNorm: contrastNorm ?? 1.0,
+            hsvSaturation: hsvSaturation ?? 1.0
         )
     }
 }

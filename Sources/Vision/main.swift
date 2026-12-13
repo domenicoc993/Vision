@@ -3,6 +3,7 @@ import AppKit
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var window: NSWindow?
     private var startupProjectManagerWC: ProjectManagerWindowController?
+    private var menuBindingsByAction: [(item: NSMenuItem, action: VisionCommandAction)] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
@@ -206,14 +207,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let fileMenuItem = NSMenuItem()
         mainMenu.addItem(fileMenuItem)
         let fileMenu = NSMenu(title: "File")
-        fileMenu.addItem(withTitle: "Project Manager...", action: #selector(menuOpenProjectManager), keyEquivalent: "o")
+        let pmItem = fileMenu.addItem(withTitle: "Project Manager...", action: #selector(menuOpenProjectManager), keyEquivalent: "o")
         fileMenu.addItem(withTitle: "Importa Progetto (.visionproj)...", action: #selector(menuImportProject), keyEquivalent: "")
-        fileMenu.addItem(withTitle: "Salva Progetto", action: #selector(menuSaveProject), keyEquivalent: "s")
+        let saveItem = fileMenu.addItem(withTitle: "Salva Progetto", action: #selector(menuSaveProject), keyEquivalent: "s")
         fileMenu.addItem(NSMenuItem.separator())
         let exportProjectItem = NSMenuItem(title: "Esporta Progetto (.visionproj)...", action: #selector(menuExportProject), keyEquivalent: "E")
         exportProjectItem.keyEquivalentModifierMask = [.command, .shift]
         fileMenu.addItem(exportProjectItem)
-        fileMenu.addItem(withTitle: "Esporta Final Cut XML (.fcpxmld)...", action: #selector(menuExportFCPXML), keyEquivalent: "e")
+        let exportFCPXMLItem = fileMenu.addItem(withTitle: "Esporta Final Cut XML (.fcpxmld)...", action: #selector(menuExportFCPXML), keyEquivalent: "e")
         fileMenu.addItem(NSMenuItem.separator())
         fileMenu.addItem(withTitle: "Chiudi Finestra", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         fileMenuItem.submenu = fileMenu
@@ -222,16 +223,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let editMenuItem = NSMenuItem()
         mainMenu.addItem(editMenuItem)
         let editMenu = NSMenu(title: "Modifica")
-        editMenu.addItem(withTitle: "Annulla", action: #selector(menuUndo), keyEquivalent: "z")
+        let undoItem = editMenu.addItem(withTitle: "Annulla", action: #selector(menuUndo), keyEquivalent: "z")
         let redoItem = NSMenuItem(title: "Ripeti", action: #selector(menuRedo), keyEquivalent: "Z")
         editMenu.addItem(redoItem)
         editMenu.addItem(withTitle: "Cronologia Azioni...", action: #selector(menuToggleHistory), keyEquivalent: "y")
         editMenu.addItem(NSMenuItem.separator())
-        editMenu.addItem(withTitle: "Taglia", action: #selector(menuCut), keyEquivalent: "x")
-        editMenu.addItem(withTitle: "Copia", action: #selector(menuCopy), keyEquivalent: "c")
-        editMenu.addItem(withTitle: "Incolla", action: #selector(menuPaste), keyEquivalent: "v")
+        let cutItem = editMenu.addItem(withTitle: "Taglia", action: #selector(menuCut), keyEquivalent: "x")
+        let copyItem = editMenu.addItem(withTitle: "Copia", action: #selector(menuCopy), keyEquivalent: "c")
+        let pasteItem = editMenu.addItem(withTitle: "Incolla", action: #selector(menuPaste), keyEquivalent: "v")
         editMenu.addItem(withTitle: "Elimina", action: #selector(NSText.delete(_:)), keyEquivalent: "")
         editMenuItem.submenu = editMenu
+
+        menuBindingsByAction = [
+            (pmItem, .openProjectManager),
+            (saveItem, .saveProject),
+            (exportProjectItem, .exportVisionProj),
+            (exportFCPXMLItem, .exportFCPXML),
+            (undoItem, .undo),
+            (redoItem, .redo),
+            (cutItem, .cut),
+            (copyItem, .copy),
+            (pasteItem, .paste)
+        ]
+        syncMenuKeyEquivalents()
+        NotificationCenter.default.addObserver(
+            forName: KeyboardShortcutManager.shortcutsChangedNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.syncMenuKeyEquivalents()
+        }
 
         // Window Menu
         let windowMenuItem = NSMenuItem()
@@ -245,6 +266,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         NSApp.mainMenu = mainMenu
         NSApp.windowsMenu = windowMenu
+    }
+
+    private func syncMenuKeyEquivalents() {
+        let bindings = KeyboardShortcutManager.shared.bindings
+        for pair in menuBindingsByAction {
+            if let b = bindings.first(where: { $0.action == pair.action && !$0.primaryKeyIds.isEmpty }),
+               let keyId = b.primaryKeyIds.first,
+               b.modifiers.contains(.command),
+               let keyChar = menuKeyEquivalentChar(for: keyId) {
+                pair.item.keyEquivalent = keyChar
+                pair.item.keyEquivalentModifierMask = b.modifiers
+            } else {
+                pair.item.keyEquivalent = ""
+                pair.item.keyEquivalentModifierMask = []
+            }
+        }
+    }
+
+    private func menuKeyEquivalentChar(for keyId: String) -> String? {
+        guard keyId.hasPrefix("key-") else { return nil }
+        let suffix = String(keyId.dropFirst(4))
+        if suffix.count == 1 {
+            return suffix
+        }
+        return nil
     }
 }
 
