@@ -10,6 +10,7 @@ cd "$PROJECT_DIR"
 CONFIG="release"
 DO_RUN=false
 DO_INSTALL=false
+MAKE_ZIP=auto
 
 for arg in "$@"; do
     case "$arg" in
@@ -25,14 +26,22 @@ for arg in "$@"; do
         --install|-i)
             DO_INSTALL=true
             ;;
+        --zip|-z)
+            MAKE_ZIP=true
+            ;;
+        --no-zip)
+            MAKE_ZIP=false
+            ;;
         --help|-h)
             echo "Uso: ./build_app.sh [OPZIONI]"
             echo ""
             echo "Opzioni:"
-            echo "  --release        Compila in modalità Release (default, ottimizzata)"
+            echo "  --release        Compila in modalità Release (default, ottimizzata, aggiorna Vision-macOS.zip)"
             echo "  --debug, -d      Compila in modalità Debug"
             echo "  --run, -r        Avvia l'app al termine della compilazione"
             echo "  --install, -i    Installa Vision.app nella cartella /Applications"
+            echo "  --zip, -z        Genera comunque Vision-macOS.zip (default in --release)"
+            echo "  --no-zip         Salta la generazione di Vision-macOS.zip"
             echo "  --help, -h       Mostra questo messaggio di aiuto"
             exit 0
             ;;
@@ -43,6 +52,14 @@ for arg in "$@"; do
             ;;
     esac
 done
+
+if [[ "$MAKE_ZIP" == "auto" ]]; then
+    if [[ "$CONFIG" == "release" ]]; then
+        MAKE_ZIP=true
+    else
+        MAKE_ZIP=false
+    fi
+fi
 
 APP_NAME="Vision"
 OUTPUT_DIR="$PROJECT_DIR/build"
@@ -131,12 +148,22 @@ touch "$APP_BUNDLE"
 rm -rf "$PROJECT_DIR/$APP_NAME.app"
 cp -R "$APP_BUNDLE" "$PROJECT_DIR/$APP_NAME.app"
 
+ZIP_PATH="$PROJECT_DIR/${APP_NAME}-macOS.zip"
+if [[ "$MAKE_ZIP" == "true" ]]; then
+    echo "==> Creazione archivio portabile $(basename "$ZIP_PATH")..."
+    rm -f "$ZIP_PATH"
+    ditto -c -k --norsrc --keepParent "$PROJECT_DIR/$APP_NAME.app" "$ZIP_PATH"
+fi
+
 # 5. Completamento
 echo "==> [5/5] Bundle creato con successo!"
 echo "-----------------------------------------"
 echo "Percorso applicazione:"
 echo "  -> $PROJECT_DIR/$APP_NAME.app"
 echo "  -> $APP_BUNDLE"
+if [[ "$MAKE_ZIP" == "true" && -f "$ZIP_PATH" ]]; then
+    echo "  -> $ZIP_PATH ($(du -sh "$ZIP_PATH" | cut -f1))"
+fi
 echo "Dimensione: $(du -sh "$APP_BUNDLE" | cut -f1)"
 echo "-----------------------------------------"
 

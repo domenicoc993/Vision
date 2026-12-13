@@ -36,13 +36,15 @@ Vision è un editor video non-lineare (NLE) nativo per macOS, ottimizzato e acce
 
 ### Download Rapido (macOS Apple Silicon)
 
-Nel repository è incluso l'eseguibile precompilato **`Vision-macOS.zip`** (`Vision.app` per macOS 14.0+ su Apple Silicon M1/M2/M3/M4):
+Nel repository è incluso l'eseguibile precompilato **`Vision-macOS.zip`** (`Vision.app` per macOS 14.0+ su Apple Silicon M1/M2/M3/M4, rigenerato automaticamente ad ogni `./build_app.sh --release`):
 
-1. Estrai `Vision-macOS.zip` (doppio clic).
-2. Sposta `Vision.app` in `/Applications` (opzionale) e avviala.
-3. Se su un altro Mac Gatekeeper blocca il primo avvio (firma ad-hoc), esegui una sola volta nel Terminale oppure usa **Impostazioni di Sistema → Privacy e sicurezza → Apri comunque**:
+1. Estrai `Vision-macOS.zip` (doppio clic o `ditto -xk Vision-macOS.zip .`).
+2. Sposta `Vision.app` in `/Applications` (opzionale).
+3. Su qualsiasi Mac scaricato/copiato, per uscire dalla quarantena Gatekeeper (firma ad-hoc), esegui una sola volta nel Terminale:
    ```bash
    xattr -cr /Applications/Vision.app
+   # oppure, se la tieni nella cartella corrente:
+   xattr -cr ./Vision.app
    ```
 
 ### Creazione del Bundle Eseguibile (.app)
