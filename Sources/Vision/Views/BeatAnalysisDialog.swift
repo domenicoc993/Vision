@@ -63,6 +63,12 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
         target: nil,
         action: nil
     )
+    private let overflowSegmented = NSSegmentedControl(
+        labels: ["Escludi rimanenti", "Accoda rimanenti"],
+        trackingMode: .selectOne,
+        target: nil,
+        action: nil
+    )
     private let autoFillStatusLabel = NSTextField(labelWithString: "")
     private let autoFillForecastLabel = NSTextField(labelWithString: "")
     private let autoFillBtn = FlatButton(title: "Esegui Auto-Fill su V1")
@@ -632,6 +638,17 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
             fillScopeSegmented.action = #selector(onFillScopeChanged)
             autoFillCard.addSubview(fillScopeSegmented)
 
+            let overflowLabel = NSTextField(labelWithString: "Oltre gabbie:")
+            overflowLabel.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+            overflowLabel.textColor = NSColor(calibratedWhite: 0.72, alpha: 1.0)
+            overflowLabel.translatesAutoresizingMaskIntoConstraints = false
+            autoFillCard.addSubview(overflowLabel)
+
+            overflowSegmented.selectedSegment = 0
+            overflowSegmented.translatesAutoresizingMaskIntoConstraints = false
+            overflowSegmented.toolTip = "In 'Tutte le Clip', scegli se escludere o accodare le clip che superano le gabbie"
+            autoFillCard.addSubview(overflowSegmented)
+
             autoFillStatusLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
             autoFillStatusLabel.textColor = NSColor(calibratedWhite: 0.82, alpha: 1.0)
             autoFillStatusLabel.lineBreakMode = .byWordWrapping
@@ -688,7 +705,14 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
                 fillScopeSegmented.leadingAnchor.constraint(equalTo: selectionPopUp.leadingAnchor),
                 fillScopeSegmented.trailingAnchor.constraint(equalTo: autoFillCard.trailingAnchor, constant: -14),
 
-                autoFillStatusLabel.topAnchor.constraint(equalTo: fillScopeSegmented.bottomAnchor, constant: 12),
+                overflowLabel.topAnchor.constraint(equalTo: fillScopeSegmented.bottomAnchor, constant: 10),
+                overflowLabel.leadingAnchor.constraint(equalTo: autoFillCard.leadingAnchor, constant: 14),
+
+                overflowSegmented.centerYAnchor.constraint(equalTo: overflowLabel.centerYAnchor),
+                overflowSegmented.leadingAnchor.constraint(equalTo: selectionPopUp.leadingAnchor),
+                overflowSegmented.trailingAnchor.constraint(equalTo: autoFillCard.trailingAnchor, constant: -14),
+
+                autoFillStatusLabel.topAnchor.constraint(equalTo: overflowSegmented.bottomAnchor, constant: 12),
                 autoFillStatusLabel.leadingAnchor.constraint(equalTo: autoFillCard.leadingAnchor, constant: 14),
                 autoFillStatusLabel.trailingAnchor.constraint(equalTo: autoFillCard.trailingAnchor, constant: -14),
 
@@ -1378,6 +1402,10 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
         return AutoFillOrderMode.allCases[idx]
     }
 
+    private var currentOverflowMode: AutoFillOverflowMode {
+        AutoFillOverflowMode(rawValue: overflowSegmented.selectedSegment) ?? .excludeRemaining
+    }
+
     @objc private func onAutoFillClicked() {
         let effective = effectiveAutoFillCages()
         guard let sel = selectedSelectionTimeline, !effective.cages.isEmpty else { return }
@@ -1390,12 +1418,14 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
             overrideCages: effective.cages,
             orderMode: currentOrderMode,
             startFromPlayhead: activeStartPlayhead,
-            fillScope: currentFillScope
+            fillScope: currentFillScope,
+            overflowMode: currentOverflowMode
         )
         onModified?()
         updateAutoFillState()
         var detailParts = ["\(result.primaryUniqueCount) uniche"]
         if result.subsegmentCount > 0 { detailParts.append("\(result.subsegmentCount) sottospezzoni") }
+        if result.appendedCount > 0 { detailParts.append("\(result.appendedCount) accodate") }
         if result.lockedCagesCount > 0 { detailParts.append("\(result.lockedCagesCount) preservate") }
         if result.movedAudioToA2 { detailParts.append("traccia audio -> A2") }
         if result.remainingEmptyCages > 0 { detailParts.append("\(result.remainingEmptyCages) vuote") }

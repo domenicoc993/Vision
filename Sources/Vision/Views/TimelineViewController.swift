@@ -2159,7 +2159,9 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
         }
 
         // Static timeline cages (when audio clips don't drive beats directly and user drags/deletes a static bar)
-        let hasAudioBeats = model.audioTracks.filter { $0.isEnabled }.flatMap(\.clips).contains { !$0.visibleBeatTimelineTimes().isEmpty }
+        let hasAudioBeats = (model.audioTracks + model.videoTracks).contains { track in
+            track.clips.contains { model.clipGeneratesCages($0, onTrack: track) && !$0.visibleBeatTimelineTimes().isEmpty }
+        }
         if !hasAudioBeats && model.isRhythmicGridVisible && !model.rhythmicCages.isEmpty {
             let boundaries = model.activeCageBoundaries()
             for bSec in boundaries {
@@ -2654,7 +2656,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
                                 }
                             }
 
-                            let edgeMargin: CGFloat = 8.0
+                            let edgeMargin: CGFloat = min(8.0, max(2.0, clipW * 0.25))
                             if localPoint.x <= clipX + edgeMargin {
                                 isTrimmingEdge = true
                                 isRollTrimming = false
@@ -2703,8 +2705,8 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
                             lastValidMultiDragMoves = multiDragInitialStates.map {
                                 (id: $0.id, toTrack: $0.initialTrackIndex, isVideo: $0.isVideo, newStartTime: $0.initialStartTime)
                             }
-                            isCageReorderDrag = model.isCageLockActive && !model.activeCageIntervals().isEmpty && multiDragInitialStates.count <= 1
-                            cageReorderTargetIndex = clip.cageIndex ?? model.cageIndex(at: clip.timelineStart)
+                            isCageReorderDrag = false
+                            cageReorderTargetIndex = nil
                             cageReorderTargetBlocked = false
 
                             if model.isLinkActive, let lId = clip.linkGroupId {
@@ -2789,7 +2791,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
                                 }
                             }
 
-                            let edgeMargin: CGFloat = 8.0
+                            let edgeMargin: CGFloat = min(8.0, max(2.0, clipW * 0.25))
                             if localPoint.x <= clipX + edgeMargin {
                                 isTrimmingEdge = true
                                 isRollTrimming = false
@@ -3139,16 +3141,35 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
             }
 
             if let clipId = activeTrimClipId {
-                if model.isCageLockActive && model.isSnappingActive && activeTrimIsVideo && !model.activeCageIntervals().isEmpty {
-                    let targetX = max(headerWidth, localPoint.x)
-                    let cursorSec = max(0, Double(targetX - headerWidth) / pixelsPerSecond)
+                if model.isCageLockActive && activeTrimIsVideo && !model.activeCageIntervals().isEmpty {
+                    let snapThresholdSec = 14.0 / pixelsPerSecond
+                    var extraPts = model.timelineFocalPoints(excludingClipIds: [clipId])
+                    let playheadSec = CMTimeGetSeconds(playbackController.currentTime)
+                    if playheadSec.isFinite && playheadSec >= 0 {
+                        extraPts.append(playheadSec)
+                    }
                     let didTrim = model.trimClipEdgeInCages(
                         clipId: clipId,
                         isStart: activeTrimIsStart,
-                        targetTimeSeconds: cursorSec
+                        targetTimeSeconds: rawEdgeSec,
+                        snapThresholdSeconds: model.isSnappingActive ? snapThresholdSec : 0.0,
+                        extraSnapPoints: model.isSnappingActive ? extraPts : []
                     )
                     if didTrim {
                         didTrimCurrentEdge = true
+                    }
+                    // Mostra la linea guida magnetica se il bordo è agganciato a una sbarra/punto focale
+                    if model.isSnappingActive,
+                       let trimmedClip = model.videoTracks.lazy.flatMap(\.clips).first(where: { $0.id == clipId }) {
+                        let edgeSec = CMTimeGetSeconds(activeTrimIsStart ? trimmedClip.timelineStart : trimmedClip.timelineEnd)
+                        let allSnapPts = model.activeCageBoundaries() + extraPts
+                        if let snapped = allSnapPts.first(where: { abs($0 - edgeSec) <= 0.004 }) {
+                            activeSnapLineTime = CMTime(seconds: snapped, preferredTimescale: 600)
+                        } else {
+                            activeSnapLineTime = nil
+                        }
+                    } else {
+                        activeSnapLineTime = nil
                     }
                     updateWidth()
                     needsDisplay = true
@@ -3212,7 +3233,10 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
 
         if let clipId = draggedClipId {
             isDraggingClip = true
-            enclosingScrollView?.contentView.autoscroll(with: event)
+            if let vis = enclosingScrollView?.documentVisibleRect,
+               !vis.insetBy(dx: 16, dy: 0).contains(localPoint) {
+                enclosingScrollView?.contentView.autoscroll(with: event)
+            }
 
             if isCageReorderDrag {
                 let cursorSec = max(0.0, Double(max(headerWidth, localPoint.x) - headerWidth) / pixelsPerSecond)
@@ -3272,32 +3296,22 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
                 targetTrackIndex = dragInitialTrackIndex
             }
 
-            // Snapping / Cage Lock calculation
-            if model.isCageLockActive && draggedClipIsVideo && !model.activeCageBoundaries().isEmpty {
-                if let cage = model.nearestCageStart(to: rawSeconds) {
-                    newTime = cage.startTime
-                    activeSnapLineTime = newTime
-                } else if let boundary = model.nearestCageBoundary(to: rawSeconds) {
-                    newTime = CMTime(seconds: boundary, preferredTimescale: 600)
-                    activeSnapLineTime = newTime
-                }
+            // Snapping / Magnetic Cage snap calculation
+            let snapThreshold = (model.isCageLockActive ? 16.0 : 10.0) / pixelsPerSecond
+            let snapRes = model.snap(
+                startTime: newTime,
+                duration: clipDuration,
+                playhead: playbackController.currentTime,
+                thresholdSeconds: snapThreshold,
+                draggedClip: draggedClipObj,
+                targetTrackIndex: targetTrackIndex,
+                isVideo: draggedClipIsVideo
+            )
+            if snapRes.didSnap {
+                newTime = snapRes.snappedTime
+                activeSnapLineTime = snapRes.snapPoint
             } else {
-                let snapThreshold = 10.0 / pixelsPerSecond
-                let snapRes = model.snap(
-                    startTime: newTime,
-                    duration: clipDuration,
-                    playhead: playbackController.currentTime,
-                    thresholdSeconds: snapThreshold,
-                    draggedClip: draggedClipObj,
-                    targetTrackIndex: targetTrackIndex,
-                    isVideo: draggedClipIsVideo
-                )
-                if snapRes.didSnap {
-                    newTime = snapRes.snappedTime
-                    activeSnapLineTime = snapRes.snapPoint
-                } else {
-                    activeSnapLineTime = nil
-                }
+                activeSnapLineTime = nil
             }
 
             // Clamp group horizontal delta so no selected clip goes < 0s
@@ -3720,14 +3734,16 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
         }
 
         var clickedClip: (clip: TimelineClip, displayStart: CMTime, isVideo: Bool)? = nil
+        var clickedTrack: (isVideo: Bool, trackId: Int)? = nil
         let sepY = separatorY
         let stickyHeaderRight = max(0, visibleRect.minX) + headerWidth
 
-        if localPoint.x >= stickyHeaderRight {
-            for track in model.videoTracks {
-                let trackH = heightForVideoTrack(track.id)
-                let trackY = yForVideoTrack(track.id, sepY: sepY)
-                if localPoint.y >= trackY && localPoint.y <= trackY + trackH {
+        for track in model.videoTracks {
+            let trackH = heightForVideoTrack(track.id)
+            let trackY = yForVideoTrack(track.id, sepY: sepY)
+            if localPoint.y >= trackY && localPoint.y <= trackY + trackH {
+                clickedTrack = (true, track.id)
+                if localPoint.x >= stickyHeaderRight {
                     for (clip, dStart) in model.displayedClips(isVideo: true, trackIndex: track.id) {
                         let clipX = headerWidth + CGFloat(CMTimeGetSeconds(dStart) * pixelsPerSecond)
                         let clipW = CGFloat(CMTimeGetSeconds(clip.duration) * pixelsPerSecond)
@@ -3737,12 +3753,16 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
                         }
                     }
                 }
+                break
             }
-            if clickedClip == nil {
-                for track in model.audioTracks {
-                    let trackH = heightForAudioTrack(track.id)
-                    let trackY = yForAudioTrack(track.id, sepY: sepY)
-                    if localPoint.y >= trackY && localPoint.y <= trackY + trackH {
+        }
+        if clickedTrack == nil {
+            for track in model.audioTracks {
+                let trackH = heightForAudioTrack(track.id)
+                let trackY = yForAudioTrack(track.id, sepY: sepY)
+                if localPoint.y >= trackY && localPoint.y <= trackY + trackH {
+                    clickedTrack = (false, track.id)
+                    if localPoint.x >= stickyHeaderRight {
                         for (clip, dStart) in model.displayedClips(isVideo: false, trackIndex: track.id) {
                             let clipX = headerWidth + CGFloat(CMTimeGetSeconds(dStart) * pixelsPerSecond)
                             let clipW = CGFloat(CMTimeGetSeconds(clip.duration) * pixelsPerSecond)
@@ -3752,6 +3772,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
                             }
                         }
                     }
+                    break
                 }
             }
         }
@@ -3794,6 +3815,10 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
                     self.notifyModified("Elimina Sbarra Ritmica")
                 }
             })
+            trackItems.append(.separator)
+        }
+        if !model.isSelection, let t = clickedTrack, let trackItem = makeTrackCageMenuItem(isVideo: t.isVideo, trackId: t.trackId) {
+            trackItems.append(trackItem)
             trackItems.append(.separator)
         }
         trackItems.append(contentsOf: [
@@ -4106,6 +4131,10 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
             })
         }
 
+        if !model.isSelection, let trackCageItem = makeTrackCageMenuItem(isVideo: isVideo, trackId: clip.trackIndex) {
+            items.append(trackCageItem)
+        }
+
         items.append(.separator)
         items.append(.action(
             title: targetIds.count > 1 ? "Elimina clip selezionate" : "Elimina clip",
@@ -4133,6 +4162,67 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
         })
 
         VisionMenu(items: items).show(for: event, in: sourceView)
+    }
+
+    private func makeTrackCageMenuItem(isVideo: Bool, trackId: Int) -> VisionMenuItem? {
+        let trackList = isVideo ? model.videoTracks : model.audioTracks
+        guard let track = trackList.first(where: { $0.id == trackId }) else { return nil }
+        if isVideo {
+            let isActive = track.generatesCages == true
+            return .action(
+                title: "Crea gabbie da marcatori (\(track.name))",
+                icon: .tally3,
+                iconColor: isActive ? .systemCyan : .secondaryLabelColor,
+                isSelected: isActive
+            ) { [weak self] in
+                guard let self else { return }
+                self.model.setTrackGeneratesCages(isVideo: true, trackId: trackId, value: isActive ? nil : true)
+                self.needsDisplay = true
+                self.notifyModified("Gabbie da Marcatori (\(track.name))")
+            }
+        } else {
+            let iconColor: NSColor = track.generatesCages == false ? .secondaryLabelColor : .systemCyan
+            return .submenu(
+                title: "Crea gabbie da marcatori (\(track.name))",
+                icon: .tally3,
+                iconColor: iconColor,
+                items: [
+                    .action(
+                        title: "Default (solo audio senza video)",
+                        icon: .tally3,
+                        iconColor: .systemCyan,
+                        isSelected: track.generatesCages == nil
+                    ) { [weak self] in
+                        guard let self else { return }
+                        self.model.setTrackGeneratesCages(isVideo: false, trackId: trackId, value: nil)
+                        self.needsDisplay = true
+                        self.notifyModified("Gabbie da Marcatori (\(track.name): Default)")
+                    },
+                    .action(
+                        title: "Attivo su tutta la traccia (anche audio video)",
+                        icon: .check,
+                        iconColor: .systemGreen,
+                        isSelected: track.generatesCages == true
+                    ) { [weak self] in
+                        guard let self else { return }
+                        self.model.setTrackGeneratesCages(isVideo: false, trackId: trackId, value: true)
+                        self.needsDisplay = true
+                        self.notifyModified("Gabbie da Marcatori (\(track.name): Attivo)")
+                    },
+                    .action(
+                        title: "Disattivo su tutta la traccia",
+                        icon: .eyeOff,
+                        iconColor: .secondaryLabelColor,
+                        isSelected: track.generatesCages == false
+                    ) { [weak self] in
+                        guard let self else { return }
+                        self.model.setTrackGeneratesCages(isVideo: false, trackId: trackId, value: false)
+                        self.needsDisplay = true
+                        self.notifyModified("Gabbie da Marcatori (\(track.name): Disattivo)")
+                    }
+                ]
+            )
+        }
     }
 
     private func addVideoTrackFromContext() {
@@ -4450,17 +4540,9 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
         let rawSeconds = max(0, Double(targetX - headerWidth) / pixelsPerSecond)
         var proposedTime = CMTime(seconds: rawSeconds, preferredTimescale: 600)
 
-        if model.isCageLockActive && dropPreviewIsVideo && !model.activeCageBoundaries().isEmpty {
-            if let cage = model.nearestCageStart(to: rawSeconds) {
-                proposedTime = cage.startTime
-                activeSnapLineTime = proposedTime
-            } else if let boundary = model.nearestCageBoundary(to: rawSeconds) {
-                proposedTime = CMTime(seconds: boundary, preferredTimescale: 600)
-                activeSnapLineTime = proposedTime
-            }
-        } else if model.isSnappingActive {
+        if model.isSnappingActive {
             let totalDur = currentDraggingItems.reduce(CMTime.zero) { CMTimeAdd($0, $1.duration) }
-            let snapThreshold = 10.0 / pixelsPerSecond
+            let snapThreshold = (model.isCageLockActive ? 16.0 : 10.0) / pixelsPerSecond
             let snapRes = model.snap(startTime: proposedTime, duration: totalDur, playhead: playbackController.currentTime, thresholdSeconds: snapThreshold)
             if snapRes.didSnap {
                 proposedTime = snapRes.snappedTime

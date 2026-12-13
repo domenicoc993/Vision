@@ -171,6 +171,7 @@ public struct TimelineTrackData: Codable {
     public var clips: [TimelineClipData]
     public var isEnabled: Bool
     public var isLocked: Bool
+    public var generatesCages: Bool?
 
     public init(track: TimelineTrack) {
         self.id = track.id
@@ -179,6 +180,7 @@ public struct TimelineTrackData: Codable {
         self.clips = track.clips.map { TimelineClipData(clip: $0) }
         self.isEnabled = track.isEnabled
         self.isLocked = track.isLocked
+        self.generatesCages = track.generatesCages
     }
 
     public func toTrack(mediaItems: [UUID: MediaItem]) -> TimelineTrack {
@@ -190,7 +192,8 @@ public struct TimelineTrackData: Codable {
             mediaType: mType,
             clips: restoredClips,
             isEnabled: isEnabled,
-            isLocked: isLocked
+            isLocked: isLocked,
+            generatesCages: generatesCages
         )
     }
 }
