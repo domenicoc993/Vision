@@ -2639,9 +2639,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
             let targetSeconds = max(0, Double(targetX - headerWidth) / pixelsPerSecond)
             let targetTime = CMTime(seconds: targetSeconds, preferredTimescale: 600)
             playbackController.scrub(to: targetTime)
-            if model.isSelectionFollowsPlayhead {
-                model.updateSelectionAtPlayhead(time: targetTime)
-            }
+            notifySelectionAfterPlayheadMove(targetTime)
             needsDisplay = true
             return
         }
@@ -2846,6 +2844,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
                                 trimPreDragAudioTracks = model.audioTracks
                                 dragInitialPoint = localPoint
                                 needsDisplay = true
+                                onSelectionChanged?()
                                 return
                             } else if localPoint.x >= clipX + clipW - edgeMargin {
                                 isTrimmingEdge = true
@@ -2860,6 +2859,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
                                 trimPreDragAudioTracks = model.audioTracks
                                 dragInitialPoint = localPoint
                                 needsDisplay = true
+                                onSelectionChanged?()
                                 return
                             }
 
@@ -2984,6 +2984,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
                                 trimPreDragAudioTracks = model.audioTracks
                                 dragInitialPoint = localPoint
                                 needsDisplay = true
+                                onSelectionChanged?()
                                 return
                             } else if localPoint.x >= clipX + clipW - edgeMargin {
                                 isTrimmingEdge = true
@@ -2998,6 +2999,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
                                 trimPreDragAudioTracks = model.audioTracks
                                 dragInitialPoint = localPoint
                                 needsDisplay = true
+                                onSelectionChanged?()
                                 return
                             }
 
@@ -3457,9 +3459,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
             let targetSeconds = max(0, Double(targetX - headerWidth) / pixelsPerSecond)
             let targetTime = CMTime(seconds: targetSeconds, preferredTimescale: 600)
             playbackController.scrub(to: targetTime)
-            if model.isSelectionFollowsPlayhead {
-                model.updateSelectionAtPlayhead(time: targetTime)
-            }
+            notifySelectionAfterPlayheadMove(targetTime)
             needsDisplay = true
             return
         }
@@ -3803,9 +3803,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
         if isScrubbingRuler {
             isScrubbingRuler = false
             playbackController.seek(to: playbackController.currentTime, frameAccurate: true)
-            if model.isSelectionFollowsPlayhead {
-                model.updateSelectionAtPlayhead(time: playbackController.currentTime)
-            }
+            notifySelectionAfterPlayheadMove(playbackController.currentTime)
             needsDisplay = true
             return
         }
@@ -3914,6 +3912,30 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
         }
 
         super.scrollWheel(with: event)
+    }
+
+    private var lastPlayheadInspectorVideoIds: [UUID] = []
+    private var lastPlayheadInspectorAudioIds: [UUID] = []
+
+    public func resetPlayheadInspectorCache() {
+        lastPlayheadInspectorVideoIds.removeAll()
+        lastPlayheadInspectorAudioIds.removeAll()
+    }
+
+    public func notifySelectionAfterPlayheadMove(_ time: CMTime) {
+        let prevSelected = model.selectedClipIds
+        if model.isSelectionFollowsPlayhead {
+            model.updateSelectionAtPlayhead(time: time)
+        }
+        let vIds = model.resolvedInspectorVideoClips(playhead: time).map(\.id)
+        let aIds = model.resolvedInspectorAudioClips(playhead: time).map(\.id)
+        let targetChanged = (vIds != lastPlayheadInspectorVideoIds || aIds != lastPlayheadInspectorAudioIds)
+        lastPlayheadInspectorVideoIds = vIds
+        lastPlayheadInspectorAudioIds = aIds
+
+        if model.selectedClipIds != prevSelected || (model.selectedClipIds.isEmpty && targetChanged) || targetChanged {
+            onSelectionChanged?()
+        }
     }
 
     public override func menu(for event: NSEvent) -> NSMenu? {
@@ -5020,6 +5042,8 @@ public final class TimelineViewController: NSViewController {
 
     private var lastObservedPlayheadTime: CMTime = .invalid
     private var suppressPlayheadSelectionUntil: CFAbsoluteTime = 0
+    private var lastObserverVideoIds: [UUID] = []
+    private var lastObserverAudioIds: [UUID] = []
     private let maxZoomPPS: Double = 1800.0
     private let maxAdaptiveFitSeconds: Double = 7200.0 // 2 ore visibili max senza overflow
 
@@ -5236,6 +5260,15 @@ public final class TimelineViewController: NSViewController {
                 self.model.updateSelectionAtPlayhead(time: time)
                 if self.model.selectedClipIds != prevSelected {
                     self.canvasView.needsDisplay = true
+                    self.onSelectionChanged?()
+                }
+            } else if timeMoved && self.model.selectedClipIds.isEmpty {
+                let vIds = self.model.resolvedInspectorVideoClips(playhead: time).map(\.id)
+                let aIds = self.model.resolvedInspectorAudioClips(playhead: time).map(\.id)
+                if vIds != self.lastObserverVideoIds || aIds != self.lastObserverAudioIds {
+                    self.lastObserverVideoIds = vIds
+                    self.lastObserverAudioIds = aIds
+                    self.onSelectionChanged?()
                 }
             }
             if self.playbackController.isPlaying || timeMoved {
@@ -5726,7 +5759,11 @@ public final class TimelineViewController: NSViewController {
         self.canvasView.model = newModel
         self.canvasView.selectedAlbumBlockId = nil
         self.lastObservedPlayheadTime = .invalid
+        self.lastObserverVideoIds.removeAll()
+        self.lastObserverAudioIds.removeAll()
+        self.canvasView.resetPlayheadInspectorCache()
         reloadTimelineUI()
+        onSelectionChanged?()
     }
 
     @objc private func onAlbumModeToggleClicked() {
@@ -5835,6 +5872,7 @@ public final class TimelineViewController: NSViewController {
             model.updateSelectionAtPlayhead(time: playbackController.currentTime)
         }
         canvasView.needsDisplay = true
+        onSelectionChanged?()
         DebugLogger.shared.log("Selezione sotto testina (Resolve style): \(model.isSelectionFollowsPlayhead ? "ATTIVA" : "DISATTIVATA")", level: .info)
     }
 

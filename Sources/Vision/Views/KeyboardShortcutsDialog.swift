@@ -140,6 +140,13 @@ public final class KeyboardShortcutsDialog: NSViewController, NSSearchFieldDeleg
                 ShortcutEntry(keys: "⌥ ← / ⌥ →", description: "Slip contenuto interno clip (±0.25s)"),
                 ShortcutEntry(keys: "⌘ ← / ⌘ →", description: "Scambia clip tra gabbie adiacenti")
             ]
+        ),
+        ShortcutSection(
+            title: "COLORE & MEMORIE",
+            entries: [
+                ShortcutEntry(keys: "⌥ 1 … ⌥ 6", description: "Salva Memoria Colore 1–6 (Copia Tutto dalla clip attiva)"),
+                ShortcutEntry(keys: "⌘ 1 … ⌘ 6", description: "Incolla Memoria Colore 1–6 su clip selezionate o sotto testina")
+            ]
         )
     ]
 

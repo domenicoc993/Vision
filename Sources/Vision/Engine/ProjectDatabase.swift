@@ -294,6 +294,7 @@ public struct TimelineModelData: Codable {
             model.peakSensitivity = savedSens
         }
         model.playheadSeconds = max(0.0, playheadSeconds ?? 0.0)
+        _ = model.sanitizeTrackOverlaps(respectingLocks: false)
         return model
     }
 }

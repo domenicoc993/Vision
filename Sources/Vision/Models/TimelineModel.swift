@@ -708,6 +708,9 @@ public final class TimelineModel {
                     selectedClipIds = newSelection
                     onModelChanged?()
                 }
+            } else if !selectedClipIds.isEmpty {
+                selectedClipIds.removeAll()
+                onModelChanged?()
             }
             return
         }
@@ -757,6 +760,9 @@ public final class TimelineModel {
                 selectedClipIds = newSelection
                 onModelChanged?()
             }
+        } else if !selectedClipIds.isEmpty {
+            selectedClipIds.removeAll()
+            onModelChanged?()
         }
     }
 
@@ -1112,7 +1118,7 @@ public final class TimelineModel {
                     let item = unlocked.remove(at: uFrom)
                     unlocked.insert(item, at: max(0, min(unlocked.count, uTo)))
                     if applyCageOrderedSequence(unlockedClips: unlocked, trackIndex: trackIndex, activeCages: activeCages) {
-                        onModelChanged?()
+                        commitTimelineChange()
                         return
                     }
                 }
@@ -1161,7 +1167,7 @@ public final class TimelineModel {
             audioTracks[trackIndex].clips = clips
         }
 
-        onModelChanged?()
+        commitTimelineChange()
         DebugLogger.shared.log("Clip riordinate sulla traccia \(isVideo ? "V\(trackIndex + 1)" : "A\(trackIndex + 1)"): spostata da #\(fromIndex + 1) a #\(toIndex + 1)", level: .info)
     }
 
@@ -1202,7 +1208,7 @@ public final class TimelineModel {
                 remainingUnlocked.insert(contentsOf: movingUnlocked, at: insertIdx)
                 guard remainingUnlocked.map(\.id) != oldUnlockedOrder else { return false }
                 if applyCageOrderedSequence(unlockedClips: remainingUnlocked, trackIndex: trackIndex, activeCages: activeCages) {
-                    onModelChanged?()
+                    commitTimelineChange()
                     return true
                 }
                 return false
@@ -1219,7 +1225,7 @@ public final class TimelineModel {
             if isSelection {
                 repackSelectionContiguously()
             }
-            onModelChanged?()
+            commitTimelineChange()
             return true
         }
         return false
@@ -1309,7 +1315,7 @@ public final class TimelineModel {
             audioTracks[newAudioClips[0].trackIndex].clips.sort { CMTimeCompare($0.timelineStart, $1.timelineStart) < 0 }
         }
         selectedClipIds = Set(newVideoClips.map(\.id) + newAudioClips.map(\.id))
-        onModelChanged?()
+        commitTimelineChange()
         return true
     }
 
@@ -1488,7 +1494,7 @@ public final class TimelineModel {
 
         if !pastedIds.isEmpty {
             selectedClipIds = pastedIds
-            onModelChanged?()
+            commitTimelineChange()
         }
         return (pastedIds.count, maxEnd)
     }
@@ -1671,7 +1677,16 @@ public final class TimelineModel {
                         isApproved: clip.isApproved,
                         selectionSourceIn: clip.selectionSourceIn,
                         selectionSourceOut: clip.selectionSourceOut,
-                        colorTag: clip.colorTag
+                        colorTag: clip.colorTag,
+                        volumeDb: clip.volumeDb,
+                        fadeInSeconds: 0.0,
+                        fadeOutSeconds: min(clip.fadeOutSeconds, CMTimeGetSeconds(CMTimeSubtract(origEnd, newStart))),
+                        exposureOffset: clip.exposureOffset,
+                        wbTemp: clip.wbTemp,
+                        wbTint: clip.wbTint,
+                        contrastLum: clip.contrastLum,
+                        contrastNorm: clip.contrastNorm,
+                        hsvSaturation: clip.hsvSaturation
                     )
                     result.append(rightClip)
                 }
@@ -1815,7 +1830,7 @@ public final class TimelineModel {
             )
             overwriteAndInsert(incoming: aClip, trackIndex: 0, isVideo: false)
         }
-        onModelChanged?()
+        commitTimelineChange()
     }
 
     public func insertClip(mediaItem: MediaItem, atTime time: CMTime, targetTrackIndex: Int, isTargetVideo: Bool) {
@@ -1909,7 +1924,7 @@ public final class TimelineModel {
                 }
             }
         }
-        onModelChanged?()
+        commitTimelineChange()
     }
 
     public func previewMoveClip(id: UUID, toTrack targetTrack: Int, isVideo: Bool, newStartTime: CMTime) {
@@ -2093,7 +2108,7 @@ public final class TimelineModel {
                 }
             }
         }
-        onModelChanged?()
+        commitTimelineChange()
     }
 
     /// Moves a batch of clips atomically (used for multi-selection drag / ⌘A drag),
@@ -2217,7 +2232,7 @@ public final class TimelineModel {
             }
         }
 
-        onModelChanged?()
+        commitTimelineChange()
     }
 
     private func findCompanionId(for linkId: UUID?, isVideo: Bool) -> UUID? {
@@ -2734,7 +2749,7 @@ public final class TimelineModel {
             if isSelection {
                 repackSelectionContiguously()
             }
-            onModelChanged?()
+            commitTimelineChange()
             DebugLogger.shared.log("Clip rimossa lasciando lo spazio (modalità con scarto).", level: .info)
         }
     }
@@ -2833,7 +2848,7 @@ public final class TimelineModel {
             if isSelection {
                 repackSelectionContiguously()
             }
-            onModelChanged?()
+            commitTimelineChange()
             DebugLogger.shared.log("Eliminazione con scarto (Ripple Delete) completata: rimosso spazio vuoto.", level: .info)
         }
     }
@@ -3036,7 +3051,7 @@ public final class TimelineModel {
             if isSelection {
                 repackSelectionContiguously()
             }
-            onModelChanged?()
+            commitTimelineChange()
             if useRipple {
                 DebugLogger.shared.log("Trim Inizio Senza Scarto (Q) eseguito a \(String(format: "%.2f", CMTimeGetSeconds(time)))s (Ripple: \(String(format: "%.2f", totalDeltaSec))s)", level: .info)
                 return targetTimelineStart
@@ -3148,7 +3163,7 @@ public final class TimelineModel {
             if isSelection {
                 repackSelectionContiguously()
             }
-            onModelChanged?()
+            commitTimelineChange()
             if useRipple {
                 DebugLogger.shared.log("Trim Fine Senza Scarto (W) eseguito a \(String(format: "%.2f", CMTimeGetSeconds(time)))s (Ripple: \(String(format: "%.2f", totalDeltaSec))s)", level: .info)
             } else {
@@ -3285,7 +3300,7 @@ public final class TimelineModel {
         split(in: &videoTracks)
         split(in: &audioTracks)
         if didSplit {
-            onModelChanged?()
+            commitTimelineChange()
             DebugLogger.shared.log("Spezza (S) eseguito a \(String(format: "%.2f", CMTimeGetSeconds(time)))s", level: .info)
         }
         return didSplit
@@ -3365,7 +3380,7 @@ public final class TimelineModel {
         }
 
         if didClose {
-            onModelChanged?()
+            commitTimelineChange()
             DebugLogger.shared.log("Svuotamento spazi tra le clip completato (⌥⌘W)", level: .info)
         }
         return didClose
@@ -3659,7 +3674,7 @@ public final class TimelineModel {
                 applyNonRippleEnd(to: &audioTracks)
             }
 
-            onModelChanged?()
+            commitTimelineChange()
             return true
         }
 
@@ -3823,7 +3838,7 @@ public final class TimelineModel {
         if isSelection {
             repackSelectionContiguously()
         }
-        onModelChanged?()
+        commitTimelineChange()
         return true
     }
 
@@ -4086,7 +4101,7 @@ public final class TimelineModel {
         if isSelection {
             repackSelectionContiguously()
         }
-        onModelChanged?()
+        commitTimelineChange()
         return true
     }
 
@@ -6079,7 +6094,16 @@ public final class TimelineModel {
                 isApproved: false,
                 selectionSourceIn: entry.selectionOriginIn,
                 selectionSourceOut: entry.selectionOriginOut,
-                colorTag: sClip.colorTag
+                colorTag: sClip.colorTag,
+                volumeDb: sClip.volumeDb,
+                fadeInSeconds: sClip.fadeInSeconds,
+                fadeOutSeconds: sClip.fadeOutSeconds,
+                exposureOffset: sClip.exposureOffset,
+                wbTemp: sClip.wbTemp,
+                wbTint: sClip.wbTint,
+                contrastLum: sClip.contrastLum,
+                contrastNorm: sClip.contrastNorm,
+                hsvSaturation: sClip.hsvSaturation
             )
             videoTracks[targetTrackIndex].clips.append(vClip)
 
@@ -6102,7 +6126,10 @@ public final class TimelineModel {
                     isApproved: false,
                     selectionSourceIn: entry.selectionOriginIn,
                     selectionSourceOut: entry.selectionOriginOut,
-                    colorTag: sClip.colorTag
+                    colorTag: sClip.colorTag,
+                    volumeDb: sClip.volumeDb,
+                    fadeInSeconds: sClip.fadeInSeconds,
+                    fadeOutSeconds: sClip.fadeOutSeconds
                 )
                 audioTracks[0].clips.append(aClip)
             }
@@ -6134,7 +6161,16 @@ public final class TimelineModel {
                 isApproved: false,
                 selectionSourceIn: entry.selectionOriginIn,
                 selectionSourceOut: entry.selectionOriginOut,
-                colorTag: sClip.colorTag
+                colorTag: sClip.colorTag,
+                volumeDb: sClip.volumeDb,
+                fadeInSeconds: sClip.fadeInSeconds,
+                fadeOutSeconds: sClip.fadeOutSeconds,
+                exposureOffset: sClip.exposureOffset,
+                wbTemp: sClip.wbTemp,
+                wbTint: sClip.wbTint,
+                contrastLum: sClip.contrastLum,
+                contrastNorm: sClip.contrastNorm,
+                hsvSaturation: sClip.hsvSaturation
             )
             videoTracks[targetTrackIndex].clips.append(vClip)
 
@@ -6157,7 +6193,10 @@ public final class TimelineModel {
                     isApproved: false,
                     selectionSourceIn: entry.selectionOriginIn,
                     selectionSourceOut: entry.selectionOriginOut,
-                    colorTag: sClip.colorTag
+                    colorTag: sClip.colorTag,
+                    volumeDb: sClip.volumeDb,
+                    fadeInSeconds: sClip.fadeInSeconds,
+                    fadeOutSeconds: sClip.fadeOutSeconds
                 )
                 audioTracks[0].clips.append(aClip)
             }
@@ -6183,7 +6222,7 @@ public final class TimelineModel {
             "Auto-Fill (\(modeLabel), \(scopeLabel)): \(filledCount)/\(plan.unlockedCages.count) gabbie riempite (\(plan.primaryUniqueCount) uniche, \(plan.subsegmentCount) sottospezzoni, \(plan.lockedCagesCount) preservate\(movedAudioToA2 ? ", tracce audio scalate di 1 gradino" : "")). Modalità Gabbie ATTIVA.",
             level: .info
         )
-        onModelChanged?()
+        commitTimelineChange()
 
         return AutoFillResult(
             filledCount: filledCount,
@@ -6342,7 +6381,7 @@ public final class TimelineModel {
         audioTracks.indices.forEach { aIdx in
             audioTracks[aIdx].clips.sort { CMTimeCompare($0.timelineStart, $1.timelineStart) < 0 }
         }
-        onModelChanged?()
+        commitTimelineChange()
         DebugLogger.shared.log("Clip '\(draggedClip.mediaItem.name)' riordinata nella gabbia #\(targetCageIndex + 1).", level: .info)
         return true
     }
@@ -6428,7 +6467,7 @@ public final class TimelineModel {
         if isSelection {
             repackSelectionContiguously()
         }
-        onModelChanged?()
+        commitTimelineChange()
         return true
     }
 
@@ -6790,7 +6829,7 @@ public final class TimelineModel {
             }
 
             DebugLogger.shared.log("Clip '\(clip.mediaItem.name)' estesa su \(newSpan) gabbie ritmate (\(String(format: "%.2f", combinedDur))s).", level: .info)
-            onModelChanged?()
+            commitTimelineChange()
             return (true, nil)
         }
         return (false, nil)
@@ -6915,7 +6954,7 @@ public final class TimelineModel {
         }
 
         if alignedCount > 0 {
-            onModelChanged?()
+            commitTimelineChange()
         }
         return (alignedCount, skippedCount)
     }
@@ -7035,9 +7074,9 @@ public final class TimelineModel {
                 if isRippleTrimMode {
                     // Chiude un vuoto senza toccare il successivo se non lo raggiunge/supera; se accorcia o supera `nextClipStart`, shifta le sbloccate successive con delta CMTime esatto
                     let exactShift: CMTime
-                    if actualEndSec < curEndSec - 0.001 {
+                    if actualEndSec < curEndSec - 0.0005 {
                         exactShift = CMTimeSubtract(newClipEnd, oldClipEnd)
-                    } else if actualEndSec > nextClipStart + 0.002 {
+                    } else if actualEndSec > nextClipStart + 0.0005 {
                         let nextStartTime = (cIdx + 1) < videoTracks[tIdx].clips.count
                             ? videoTracks[tIdx].clips[cIdx + 1].timelineStart
                             : CMTime(seconds: nextClipStart, preferredTimescale: 600)
@@ -7086,7 +7125,7 @@ public final class TimelineModel {
                             }
                         }
                     }
-                } else if bestEndSec > nextClipStart + 0.002 {
+                } else if actualEndSec > nextClipStart + 0.0005 {
                     // Modalità Con Scarto (A): sovrascrivi clip sbloccate coperte fino a `newClipEnd` mantenendo fisso il fine-clip della sopravvissuta
                     var removedLinkIds: Set<UUID> = []
                     var nextClips: [TimelineClip] = []
@@ -7134,7 +7173,7 @@ public final class TimelineModel {
                     }
                 }
 
-                onModelChanged?()
+                commitTimelineChange()
                 return true
             } else {
                 // Bordo sinistro: aggancia alla sbarra più vicina valida (chiude micro-vuoti a sinistra o espande su gabbie precedenti)
@@ -7242,7 +7281,7 @@ public final class TimelineModel {
                     }
                 }
 
-                onModelChanged?()
+                commitTimelineChange()
                 return true
             }
         }
@@ -7296,7 +7335,7 @@ public final class TimelineModel {
 
                 syncLinkedAudioClip(for: clip, startTime: clip.timelineStart, sourceIn: clip.sourceIn, sourceOut: clip.sourceOut, speed: newSpeed, cageIndex: clip.cageIndex, span: clip.span)
                 DebugLogger.shared.log("Velocità clip '\(clip.mediaItem.name)' in gabbia impostata a \(Int(newSpeed * 100))%.", level: .info)
-                onModelChanged?()
+                commitTimelineChange()
                 return (newSpeed, nil)
             }
         }
@@ -7450,7 +7489,7 @@ public final class TimelineModel {
             if isSelection {
                 repackSelectionContiguously()
             }
-            onModelChanged?()
+            commitTimelineChange()
             DebugLogger.shared.log("Velocità clip '\(clip.mediaItem.name)' impostata a \(Int(newSpeed * 100))% con scarto (inizio fisso).", level: .info)
             return (true, newSpeed, clip.span, nil)
         }
@@ -7570,7 +7609,7 @@ public final class TimelineModel {
             syncLinkedAudioClip(for: updatedRight, startTime: updatedRight.timelineStart, sourceIn: updatedRight.sourceIn, sourceOut: updatedRight.sourceOut, speed: updatedRight.speed, cageIndex: updatedRight.cageIndex, span: updatedRight.span)
         }
 
-        onModelChanged?()
+        commitTimelineChange()
         return (finalTimelineSec, updatedMarkerSource)
     }
 
@@ -7629,7 +7668,7 @@ public final class TimelineModel {
                         fitClip(&clipA, intoCageStart: startA - 1, desiredSpan: spanA, in: activeCages)
                         videoTracks[tIdx].clips[cIdx] = clipA
                         syncLinkedAudioClip(for: clipA, startTime: clipA.timelineStart, sourceIn: clipA.sourceIn, sourceOut: clipA.sourceOut, speed: clipA.speed, cageIndex: clipA.cageIndex, span: clipA.span)
-                        onModelChanged?()
+                        commitTimelineChange()
                         return true
                     }
 
@@ -7641,14 +7680,14 @@ public final class TimelineModel {
                     videoTracks[tIdx].clips[cIdx] = clipB
                     syncLinkedAudioClip(for: clipA, startTime: clipA.timelineStart, sourceIn: clipA.sourceIn, sourceOut: clipA.sourceOut, speed: clipA.speed, cageIndex: clipA.cageIndex, span: clipA.span)
                     syncLinkedAudioClip(for: clipB, startTime: clipB.timelineStart, sourceIn: clipB.sourceIn, sourceOut: clipB.sourceOut, speed: clipB.speed, cageIndex: clipB.cageIndex, span: clipB.span)
-                    onModelChanged?()
+                    commitTimelineChange()
                     return true
                 } else {
                     // Prima clip della traccia con gabbie vuote prima: sposta di 1 gabbia a sinistra
                     fitClip(&clipA, intoCageStart: startA - 1, desiredSpan: spanA, in: activeCages)
                     videoTracks[tIdx].clips[cIdx] = clipA
                     syncLinkedAudioClip(for: clipA, startTime: clipA.timelineStart, sourceIn: clipA.sourceIn, sourceOut: clipA.sourceOut, speed: clipA.speed, cageIndex: clipA.cageIndex, span: clipA.span)
-                    onModelChanged?()
+                    commitTimelineChange()
                     return true
                 }
             } else {
@@ -7664,7 +7703,7 @@ public final class TimelineModel {
                         fitClip(&clipA, intoCageStart: startA + 1, desiredSpan: spanA, in: activeCages)
                         videoTracks[tIdx].clips[cIdx] = clipA
                         syncLinkedAudioClip(for: clipA, startTime: clipA.timelineStart, sourceIn: clipA.sourceIn, sourceOut: clipA.sourceOut, speed: clipA.speed, cageIndex: clipA.cageIndex, span: clipA.span)
-                        onModelChanged?()
+                        commitTimelineChange()
                         return true
                     }
 
@@ -7676,14 +7715,14 @@ public final class TimelineModel {
                     videoTracks[tIdx].clips[cIdx + 1] = clipA
                     syncLinkedAudioClip(for: clipB, startTime: clipB.timelineStart, sourceIn: clipB.sourceIn, sourceOut: clipB.sourceOut, speed: clipB.speed, cageIndex: clipB.cageIndex, span: clipB.span)
                     syncLinkedAudioClip(for: clipA, startTime: clipA.timelineStart, sourceIn: clipA.sourceIn, sourceOut: clipA.sourceOut, speed: clipA.speed, cageIndex: clipA.cageIndex, span: clipA.span)
-                    onModelChanged?()
+                    commitTimelineChange()
                     return true
                 } else {
                     // Ultima clip della traccia con gabbie vuote dopo: sposta di 1 gabbia a destra
                     fitClip(&clipA, intoCageStart: startA + 1, desiredSpan: spanA, in: activeCages)
                     videoTracks[tIdx].clips[cIdx] = clipA
                     syncLinkedAudioClip(for: clipA, startTime: clipA.timelineStart, sourceIn: clipA.sourceIn, sourceOut: clipA.sourceOut, speed: clipA.speed, cageIndex: clipA.cageIndex, span: clipA.span)
-                    onModelChanged?()
+                    commitTimelineChange()
                     return true
                 }
             }
@@ -7810,7 +7849,16 @@ public final class TimelineModel {
                     isLocked: false,
                     selectionSourceIn: vClip.selectionSourceIn,
                     selectionSourceOut: vClip.selectionSourceOut,
-                    colorTag: vClip.colorTag
+                    colorTag: vClip.colorTag,
+                    volumeDb: vClip.volumeDb,
+                    fadeInSeconds: vClip.fadeInSeconds,
+                    fadeOutSeconds: vClip.fadeOutSeconds,
+                    exposureOffset: vClip.exposureOffset,
+                    wbTemp: vClip.wbTemp,
+                    wbTint: vClip.wbTint,
+                    contrastLum: vClip.contrastLum,
+                    contrastNorm: vClip.contrastNorm,
+                    hsvSaturation: vClip.hsvSaturation
                 )
                 compareTL.videoTracks[0].clips.append(newV)
 
@@ -7830,7 +7878,10 @@ public final class TimelineModel {
                         isLocked: false,
                         selectionSourceIn: vClip.selectionSourceIn,
                         selectionSourceOut: vClip.selectionSourceOut,
-                        colorTag: vClip.colorTag
+                        colorTag: vClip.colorTag,
+                        volumeDb: vClip.volumeDb,
+                        fadeInSeconds: vClip.fadeInSeconds,
+                        fadeOutSeconds: vClip.fadeOutSeconds
                     )
                     compareTL.audioTracks[0].clips.append(newA)
                 }
@@ -7868,7 +7919,10 @@ public final class TimelineModel {
                     isLocked: false,
                     selectionSourceIn: diff.start,
                     selectionSourceOut: diff.end,
-                    colorTag: aClip.colorTag
+                    colorTag: aClip.colorTag,
+                    volumeDb: aClip.volumeDb,
+                    fadeInSeconds: aClip.fadeInSeconds,
+                    fadeOutSeconds: aClip.fadeOutSeconds
                 )
                 compareTL.audioTracks[0].clips.append(newA)
                 cursorSec += dur
@@ -7993,7 +8047,7 @@ public final class TimelineModel {
             audioTracks[0].clips = newAudio
         }
         selectedClipIds = resolveSelectionCompanionClipIds(for: expandedIds)
-        onModelChanged?()
+        commitTimelineChange()
         return true
     }
 
@@ -8027,7 +8081,14 @@ public final class TimelineModel {
                     speed: 1.0,
                     priority: block.clip.priority,
                     isLocked: block.clip.isLocked,
-                    isApproved: block.clip.isApproved
+                    isApproved: block.clip.isApproved,
+                    colorTag: block.clip.colorTag,
+                    exposureOffset: block.clip.exposureOffset,
+                    wbTemp: block.clip.wbTemp,
+                    wbTint: block.clip.wbTint,
+                    contrastLum: block.clip.contrastLum,
+                    contrastNorm: block.clip.contrastNorm,
+                    hsvSaturation: block.clip.hsvSaturation
                 )
                 clips.append(singleFrameClip)
             }
@@ -8147,7 +8208,7 @@ public final class TimelineModel {
                 }
             }
             repackSelectionContiguously()
-            onModelChanged?()
+            commitTimelineChange()
             return (true, adjustedCount)
         }
 
@@ -8216,7 +8277,139 @@ public final class TimelineModel {
             audioTracks[tIdx].clips = sorted
         }
 
-        onModelChanged?()
+        commitTimelineChange()
         return (true, adjustedCount)
+    }
+
+    private func commitTimelineChange() {
+        _ = sanitizeTrackOverlaps()
+        onModelChanged?()
+    }
+
+    /// Garantisce l'assenza di sovrapposizioni tra clip adiacenti sulla stessa traccia (video o audio).
+    /// Se due clip si sovrappongono oltre `tolerance` secondi, taglia la coda della clip precedente al punto di inizio della successiva
+    /// (o avanza la testa della successiva se la precedente è bloccata), spostando su una traccia libera solo duplicati con inizio identico.
+    @discardableResult
+    public func sanitizeTrackOverlaps(tolerance: Double = 0.0005, respectingLocks: Bool = true) -> Bool {
+        let minClipDur = 0.04
+        var didModify = false
+
+        func sortClips(_ clips: [TimelineClip]) -> [TimelineClip] {
+            clips.sorted { a, b in
+                let asSec = CMTimeGetSeconds(a.timelineStart)
+                let bsSec = CMTimeGetSeconds(b.timelineStart)
+                if abs(asSec - bsSec) > 0.0005 { return asSec < bsSec }
+                if a.isEffectivelyLocked != b.isEffectivelyLocked { return a.isEffectivelyLocked }
+                return CMTimeGetSeconds(a.timelineEnd) > CMTimeGetSeconds(b.timelineEnd)
+            }
+        }
+
+        func canPlace(_ candidate: TimelineClip, on clips: [TimelineClip]) -> Bool {
+            let cs = CMTimeGetSeconds(candidate.timelineStart)
+            let ce = CMTimeGetSeconds(candidate.timelineEnd)
+            for other in clips {
+                let os = CMTimeGetSeconds(other.timelineStart)
+                let oe = CMTimeGetSeconds(other.timelineEnd)
+                if max(cs, os) < min(ce, oe) - tolerance {
+                    return false
+                }
+            }
+            return true
+        }
+
+        func resolveTrackList(_ tracks: inout [TimelineTrack], isVideo: Bool) {
+            var spilloverByOrigin: [(originTrackIdx: Int, clip: TimelineClip)] = []
+
+            for tIdx in 0..<tracks.count {
+                if respectingLocks && tracks[tIdx].isLocked { continue }
+                guard tracks[tIdx].clips.count > 1 else { continue }
+
+                var clips = sortClips(tracks[tIdx].clips)
+                var i = 0
+                while i + 1 < clips.count {
+                    var left = clips[i]
+                    var right = clips[i + 1]
+                    let lStart = CMTimeGetSeconds(left.timelineStart)
+                    let lEnd = CMTimeGetSeconds(left.timelineEnd)
+                    let rStart = CMTimeGetSeconds(right.timelineStart)
+                    let rEnd = CMTimeGetSeconds(right.timelineEnd)
+
+                    if lEnd <= rStart + tolerance {
+                        i += 1
+                        continue
+                    }
+
+                    didModify = true
+                    let leftLocked = respectingLocks && left.isEffectivelyLocked
+                    let rightLocked = respectingLocks && right.isEffectivelyLocked
+
+                    if (rStart - lStart >= minClipDur) && !(leftLocked && !rightLocked) {
+                        let lSpd = left.speed > 0 ? left.speed : 1.0
+                        let clampedDur = max(minClipDur, rStart - lStart)
+                        if abs(lSpd - 1.0) < 0.0001 {
+                            left.sourceOut = CMTimeAdd(left.sourceIn, CMTimeSubtract(right.timelineStart, left.timelineStart))
+                        } else {
+                            let targetOutTicks = Int64(floor((CMTimeGetSeconds(left.sourceIn) + clampedDur * lSpd) * 600.0))
+                            let minOutTicks = Int64(ceil((CMTimeGetSeconds(left.sourceIn) + 0.004 * lSpd) * 600.0))
+                            left.sourceOut = CMTime(value: max(minOutTicks, targetOutTicks), timescale: 600)
+                        }
+                        if CMTimeGetSeconds(left.timelineEnd) > rStart + 0.0001 {
+                            let fallbackTicks = Int64(floor((CMTimeGetSeconds(left.sourceIn) + max(0.004, rStart - lStart) * lSpd) * 600.0))
+                            if fallbackTicks > left.sourceIn.value && fallbackTicks < left.sourceOut.value {
+                                left.sourceOut = CMTime(value: fallbackTicks, timescale: 600)
+                            }
+                        }
+                        let updatedDur = max(0.0, CMTimeGetSeconds(left.duration))
+                        left.fadeInSeconds = min(left.fadeInSeconds, updatedDur)
+                        left.fadeOutSeconds = min(left.fadeOutSeconds, updatedDur)
+                        clips[i] = left
+                        i += 1
+                    } else if !rightLocked && (rEnd - lEnd >= minClipDur) {
+                        let rSpd = right.speed > 0 ? right.speed : 1.0
+                        let shiftSec = max(0.0, lEnd - rStart)
+                        let maxOut = CMTimeGetSeconds(right.sourceOut)
+                        let newInSec = min(maxOut - 0.004 * rSpd, CMTimeGetSeconds(right.sourceIn) + shiftSec * rSpd)
+                        right.timelineStart = left.timelineEnd
+                        right.sourceIn = CMTime(seconds: max(0.0, newInSec), preferredTimescale: 600)
+                        let updatedDur = max(0.0, CMTimeGetSeconds(right.duration))
+                        right.fadeInSeconds = min(right.fadeInSeconds, updatedDur)
+                        right.fadeOutSeconds = min(right.fadeOutSeconds, updatedDur)
+                        clips[i + 1] = right
+                        let tail = sortClips(Array(clips[(i + 1)...]))
+                        clips.replaceSubrange((i + 1)..., with: tail)
+                    } else {
+                        let displaced = clips.remove(at: i + 1)
+                        spilloverByOrigin.append((originTrackIdx: tIdx, clip: displaced))
+                    }
+                }
+                tracks[tIdx].clips = clips
+            }
+
+            for entry in spilloverByOrigin {
+                var moved = entry.clip
+                var placedIdx: Int? = nil
+                for candIdx in (entry.originTrackIdx + 1)..<tracks.count {
+                    if respectingLocks && tracks[candIdx].isLocked { continue }
+                    if canPlace(moved, on: tracks[candIdx].clips) {
+                        placedIdx = candIdx
+                        break
+                    }
+                }
+                if let dest = placedIdx {
+                    moved.trackIndex = dest
+                    tracks[dest].clips.append(moved)
+                    tracks[dest].clips = sortClips(tracks[dest].clips)
+                } else {
+                    let newId = tracks.count
+                    let prefix = isVideo ? "V" : "A"
+                    moved.trackIndex = newId
+                    tracks.append(TimelineTrack(id: newId, name: "\(prefix)\(newId + 1)", mediaType: isVideo ? .video : .audio, clips: [moved]))
+                }
+            }
+        }
+
+        resolveTrackList(&videoTracks, isVideo: true)
+        resolveTrackList(&audioTracks, isVideo: false)
+        return didModify
     }
 }

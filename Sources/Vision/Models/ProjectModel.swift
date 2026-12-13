@@ -81,66 +81,37 @@ public final class EditorProject {
         copy.isSelectionFollowsPlayhead = orig.isSelectionFollowsPlayhead
         copy.isRippleTrimMode = orig.isRippleTrimMode
         copy.isCageLockActive = orig.isCageLockActive
+        copy.isSelectionSourceConstrained = orig.isSelectionSourceConstrained
+        copy.isEmptyGapsHighlighted = orig.isEmptyGapsHighlighted
         copy.rhythmicCages = orig.rhythmicCages
         copy.detectedBPM = orig.detectedBPM
         copy.beatIntervalMode = orig.beatIntervalMode
         copy.peakSensitivity = orig.peakSensitivity
+        copy.isRhythmicGridVisible = orig.isRhythmicGridVisible
         copy.playheadSeconds = orig.playheadSeconds
+        copy.videoTrackHeights = orig.videoTrackHeights
+        copy.audioTrackHeights = orig.audioTrackHeights
+
+        var remappedLinks: [UUID: UUID] = [:]
+        func remapLink(_ id: UUID?) -> UUID? {
+            guard let id = id else { return nil }
+            if let mapped = remappedLinks[id] { return mapped }
+            let fresh = UUID()
+            remappedLinks[id] = fresh
+            return fresh
+        }
+
         copy.videoTracks = orig.videoTracks.map { track in
             var t = track
             t.clips = track.clips.map { clip in
-                TimelineClip(
-                    id: UUID(),
-                    mediaItem: clip.mediaItem,
-                    sourceIn: clip.sourceIn,
-                    sourceOut: clip.sourceOut,
-                    timelineStart: clip.timelineStart,
-                    trackIndex: clip.trackIndex,
-                    mediaType: clip.mediaType,
-                    orientation: clip.orientation,
-                    linkGroupId: clip.linkGroupId,
-                    isOrphan: clip.isOrphan,
-                    speed: clip.speed,
-                    cageIndex: clip.cageIndex,
-                    span: clip.span,
-                    beatMarkers: clip.beatMarkers,
-                    beatBPM: clip.beatBPM,
-                    markers: clip.markers,
-                    priority: clip.priority,
-                    isLocked: clip.isLocked,
-                    selectionSourceIn: clip.selectionSourceIn,
-                    selectionSourceOut: clip.selectionSourceOut,
-                    colorTag: clip.colorTag
-                )
+                clip.duplicated(withNewId: UUID(), linkGroupId: remapLink(clip.linkGroupId))
             }
             return t
         }
         copy.audioTracks = orig.audioTracks.map { track in
             var t = track
             t.clips = track.clips.map { clip in
-                TimelineClip(
-                    id: UUID(),
-                    mediaItem: clip.mediaItem,
-                    sourceIn: clip.sourceIn,
-                    sourceOut: clip.sourceOut,
-                    timelineStart: clip.timelineStart,
-                    trackIndex: clip.trackIndex,
-                    mediaType: clip.mediaType,
-                    orientation: clip.orientation,
-                    linkGroupId: clip.linkGroupId,
-                    isOrphan: clip.isOrphan,
-                    speed: clip.speed,
-                    cageIndex: clip.cageIndex,
-                    span: clip.span,
-                    beatMarkers: clip.beatMarkers,
-                    beatBPM: clip.beatBPM,
-                    markers: clip.markers,
-                    priority: clip.priority,
-                    isLocked: clip.isLocked,
-                    selectionSourceIn: clip.selectionSourceIn,
-                    selectionSourceOut: clip.selectionSourceOut,
-                    colorTag: clip.colorTag
-                )
+                clip.duplicated(withNewId: UUID(), linkGroupId: remapLink(clip.linkGroupId))
             }
             return t
         }

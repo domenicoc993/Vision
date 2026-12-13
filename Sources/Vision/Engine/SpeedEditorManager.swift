@@ -59,6 +59,18 @@ public enum VisionCommandAction: String, CaseIterable, Codable, Sendable {
     case undo = "undo"
     case redo = "redo"
     case openRhythmicStudio = "open_rhythmic_studio"
+    case saveColorMemory1 = "save_color_memory_1"
+    case saveColorMemory2 = "save_color_memory_2"
+    case saveColorMemory3 = "save_color_memory_3"
+    case saveColorMemory4 = "save_color_memory_4"
+    case saveColorMemory5 = "save_color_memory_5"
+    case saveColorMemory6 = "save_color_memory_6"
+    case applyColorMemory1 = "apply_color_memory_1"
+    case applyColorMemory2 = "apply_color_memory_2"
+    case applyColorMemory3 = "apply_color_memory_3"
+    case applyColorMemory4 = "apply_color_memory_4"
+    case applyColorMemory5 = "apply_color_memory_5"
+    case applyColorMemory6 = "apply_color_memory_6"
     case wheelModeJog = "wheel_mode_jog"
     case wheelModeShuttle = "wheel_mode_shuttle"
     case wheelModeScroll = "wheel_mode_scroll"
@@ -121,6 +133,18 @@ public enum VisionCommandAction: String, CaseIterable, Codable, Sendable {
         case .undo: return "Annulla (Undo)"
         case .redo: return "Ripeti (Redo)"
         case .openRhythmicStudio: return "Apri Auto-Fill Ritmico"
+        case .saveColorMemory1: return "Salva Memoria Colore 1 (Copia Tutto)"
+        case .saveColorMemory2: return "Salva Memoria Colore 2 (Copia Tutto)"
+        case .saveColorMemory3: return "Salva Memoria Colore 3 (Copia Tutto)"
+        case .saveColorMemory4: return "Salva Memoria Colore 4 (Copia Tutto)"
+        case .saveColorMemory5: return "Salva Memoria Colore 5 (Copia Tutto)"
+        case .saveColorMemory6: return "Salva Memoria Colore 6 (Copia Tutto)"
+        case .applyColorMemory1: return "Incolla Memoria Colore 1"
+        case .applyColorMemory2: return "Incolla Memoria Colore 2"
+        case .applyColorMemory3: return "Incolla Memoria Colore 3"
+        case .applyColorMemory4: return "Incolla Memoria Colore 4"
+        case .applyColorMemory5: return "Incolla Memoria Colore 5"
+        case .applyColorMemory6: return "Incolla Memoria Colore 6"
         case .wheelModeJog: return "Rotella: Modalità JOG (Frame)"
         case .wheelModeShuttle: return "Rotella: Modalità SHTL (Shuttle)"
         case .wheelModeScroll: return "Rotella: Modalità SCRL (Scroll Timeline)"
@@ -135,10 +159,37 @@ public enum VisionCommandAction: String, CaseIterable, Codable, Sendable {
             return "RIPRODUZIONE"
         case .toggleCageLock, .alignToCages, .selectPrevClip, .selectNextClip, .toggleSlowMotion, .slowMoMultiCage, .spanUp, .spanDown, .slipLeft, .slipRight, .swapLeft, .swapRight, .openRhythmicStudio:
             return "GABBIE RITMATE"
+        case .saveColorMemory1, .saveColorMemory2, .saveColorMemory3, .saveColorMemory4, .saveColorMemory5, .saveColorMemory6,
+             .applyColorMemory1, .applyColorMemory2, .applyColorMemory3, .applyColorMemory4, .applyColorMemory5, .applyColorMemory6:
+            return "COLORE & MEMORIE"
         case .wheelModeJog, .wheelModeShuttle, .wheelModeScroll, .none:
             return "GENERALE"
         default:
             return "MONTAGGIO & SELEZIONE (TIMELINE)"
+        }
+    }
+
+    public var saveColorMemorySlot: Int? {
+        switch self {
+        case .saveColorMemory1: return 1
+        case .saveColorMemory2: return 2
+        case .saveColorMemory3: return 3
+        case .saveColorMemory4: return 4
+        case .saveColorMemory5: return 5
+        case .saveColorMemory6: return 6
+        default: return nil
+        }
+    }
+
+    public var applyColorMemorySlot: Int? {
+        switch self {
+        case .applyColorMemory1: return 1
+        case .applyColorMemory2: return 2
+        case .applyColorMemory3: return 3
+        case .applyColorMemory4: return 4
+        case .applyColorMemory5: return 5
+        case .applyColorMemory6: return 6
+        default: return nil
         }
     }
 

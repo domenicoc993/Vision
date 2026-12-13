@@ -174,6 +174,43 @@ public struct TimelineClip: Identifiable, Hashable {
         self.hsvSaturation = max(0.0, min(5.0, hsvSaturation))
     }
 
+    /// Duplica la clip preservando integralmente montaggio, marker, tag, audio e color grading.
+    public func duplicated(withNewId newId: UUID = UUID(), linkGroupId mappedLinkGroupId: UUID?) -> TimelineClip {
+        TimelineClip(
+            id: newId,
+            mediaItem: mediaItem,
+            sourceIn: sourceIn,
+            sourceOut: sourceOut,
+            timelineStart: timelineStart,
+            trackIndex: trackIndex,
+            mediaType: mediaType,
+            orientation: orientation,
+            linkGroupId: mappedLinkGroupId,
+            isOrphan: isOrphan,
+            speed: speed,
+            cageIndex: cageIndex,
+            span: span,
+            beatMarkers: beatMarkers,
+            beatBPM: beatBPM,
+            markers: markers,
+            priority: priority,
+            isLocked: isLocked,
+            isApproved: isApproved,
+            selectionSourceIn: selectionSourceIn,
+            selectionSourceOut: selectionSourceOut,
+            colorTag: colorTag,
+            volumeDb: volumeDb,
+            fadeInSeconds: fadeInSeconds,
+            fadeOutSeconds: fadeOutSeconds,
+            exposureOffset: exposureOffset,
+            wbTemp: wbTemp,
+            wbTint: wbTint,
+            contrastLum: contrastLum,
+            contrastNorm: contrastNorm,
+            hsvSaturation: hsvSaturation
+        )
+    }
+
     /// Limiti sorgente disponibili (in Selezione se tracciati, altrimenti intera durata media).
     public var effectiveSourceBounds: (minSec: Double, maxSec: Double) {
         let total = max(0.0, CMTimeGetSeconds(mediaItem.duration))

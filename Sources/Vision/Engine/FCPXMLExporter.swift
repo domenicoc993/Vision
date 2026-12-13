@@ -504,10 +504,19 @@ public final class FCPXMLExporter {
                     let aAssetDurStr = formatRationalSeconds(aInfo.itemDur, fps: aInfo.itemFps)
                     let srcCh = node.linkedAudioSrcCh
                     let adjVol = adjustVolumeXML(for: linkedA, fps: seqFps, indent: "                                                ")
+                    let aTimeMap = (linkedA.speed > 0 && abs(linkedA.speed - 1.0) > 0.001)
+                        ? speedTimeMapXML(
+                            sourceStartSec: aLocalStartSec,
+                            sourceDurationSec: CMTimeGetSeconds(linkedA.sourceDuration),
+                            timelineDurationSec: node.durationSec,
+                            fps: seqFps,
+                            indent: "                                                "
+                        )
+                        : ""
                     innerXML += """
                                                 <clip lane="-1" name="\(xmlEscape(linkedA.mediaItem.name))" offset="\(startStr)" start="\(aStartStr)" duration="\(nodeDurStr)" enabled="1" tcFormat="NDF">
                                                     <audio ref="\(aInfo.assetId)" offset="\(aAssetTCStr)" start="\(aAssetTCStr)" duration="\(aAssetDurStr)" srcCh="\(srcCh)" role="dialogue"/>
-                    \(adjVol)                            </clip>
+                    \(adjVol)\(aTimeMap)                            </clip>
 
                     """
                 }

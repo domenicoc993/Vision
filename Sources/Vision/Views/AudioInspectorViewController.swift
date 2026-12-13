@@ -79,10 +79,11 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
     private let conNormSlider = VisionSlider(value: 1.0, minValue: 0.50, maxValue: 1.75, defaultValue: 1.0)
     private let resetConNormButton = FlatButton(title: "↺")
 
-    // Propagation Copy / Paste controls
+    // Propagation Copy / Paste controls & Color Memories (Opt+1..6 save, Cmd+1..6 paste)
     private let copyAllColorBtn = FlatButton(title: "Copia Tutto")
     private let copySubsetColorBtn = FlatButton(title: "Copia ▾")
     private let pasteColorBtn = FlatButton(title: "Incolla")
+    private let memoryButtons: [FlatButton] = (1...6).map { FlatButton(title: "\($0)") }
     private let resetColorBtn = FlatButton(title: "Reset Colore")
 
     // Vectorscope Card
@@ -111,6 +112,7 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
     private var activeTargetVideoClipIds: [UUID] = []
     private var isRefreshingUI = false
     private var colorClipboardObserver: Any?
+    private var colorMemoryObserver: Any?
     private var scopeVisibilityObserver: Any?
     private var docViewBottomColorConstraint: NSLayoutConstraint?
     private var colorStackTopToScopeConstraint: NSLayoutConstraint?
@@ -118,6 +120,7 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
 
     deinit {
         if let obs = colorClipboardObserver { NotificationCenter.default.removeObserver(obs) }
+        if let obs = colorMemoryObserver { NotificationCenter.default.removeObserver(obs) }
         if let obs = scopeVisibilityObserver { NotificationCenter.default.removeObserver(obs) }
         LUTEngine.shared.endTemporaryWBSatBoost()
     }
@@ -235,6 +238,13 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
 
         colorClipboardObserver = NotificationCenter.default.addObserver(
             forName: ColorGradeClipboard.changedNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.updatePropagationButtons()
+        }
+        colorMemoryObserver = NotificationCenter.default.addObserver(
+            forName: ColorGradeMemoryBank.changedNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
@@ -581,6 +591,25 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         propCard.addSubview(copyRow)
         propCard.addSubview(pasteColorBtn)
 
+        let memTitle = NSTextField(labelWithString: "MEMORIE (⌥1-6 Salva • ⌘1-6 Incolla)")
+        memTitle.translatesAutoresizingMaskIntoConstraints = false
+        memTitle.font = NSFont.systemFont(ofSize: 9, weight: .bold)
+        memTitle.textColor = NSColor(calibratedWhite: 0.56, alpha: 1.0)
+        propCard.addSubview(memTitle)
+
+        for (idx, btn) in memoryButtons.enumerated() {
+            btn.tag = idx + 1
+            btn.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .bold)
+            btn.target = self
+            btn.action = #selector(onColorMemoryButtonClicked(_:))
+        }
+        let memRow = NSStackView(views: memoryButtons)
+        memRow.translatesAutoresizingMaskIntoConstraints = false
+        memRow.orientation = .horizontal
+        memRow.distribution = .fillEqually
+        memRow.spacing = 4
+        propCard.addSubview(memRow)
+
         NSLayoutConstraint.activate([
             propTitle.topAnchor.constraint(equalTo: propCard.topAnchor, constant: 8),
             propTitle.leadingAnchor.constraint(equalTo: propCard.leadingAnchor, constant: 10),
@@ -595,7 +624,16 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
             pasteColorBtn.leadingAnchor.constraint(equalTo: propCard.leadingAnchor, constant: 10),
             pasteColorBtn.trailingAnchor.constraint(equalTo: propCard.trailingAnchor, constant: -10),
             pasteColorBtn.heightAnchor.constraint(equalToConstant: 23),
-            pasteColorBtn.bottomAnchor.constraint(equalTo: propCard.bottomAnchor, constant: -8)
+
+            memTitle.topAnchor.constraint(equalTo: pasteColorBtn.bottomAnchor, constant: 8),
+            memTitle.leadingAnchor.constraint(equalTo: propCard.leadingAnchor, constant: 10),
+            memTitle.trailingAnchor.constraint(equalTo: propCard.trailingAnchor, constant: -10),
+
+            memRow.topAnchor.constraint(equalTo: memTitle.bottomAnchor, constant: 4),
+            memRow.leadingAnchor.constraint(equalTo: propCard.leadingAnchor, constant: 10),
+            memRow.trailingAnchor.constraint(equalTo: propCard.trailingAnchor, constant: -10),
+            memRow.heightAnchor.constraint(equalToConstant: 22),
+            memRow.bottomAnchor.constraint(equalTo: propCard.bottomAnchor, constant: -8)
         ])
 
         // 2) Exposure Card
@@ -925,6 +963,13 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         guard isViewLoaded else { return }
         refreshResolveConfigCard()
 
+        // Non sovrascrivere i controlli mentre l'utente sta trascinando uno slider dell'Inspector
+        if volumeSlider.isTrackingDrag || fadeInSlider.isTrackingDrag || fadeOutSlider.isTrackingDrag ||
+           exposureSlider.isTrackingDrag || wbTempSlider.isTrackingDrag || wbTintSlider.isTrackingDrag ||
+           hsvSatSlider.isTrackingDrag || conLumSlider.isTrackingDrag || conNormSlider.isTrackingDrag {
+            return
+        }
+
         guard let model = timelineModel else {
             activeTargetClipIds = []
             activeTargetVideoClipIds = []
@@ -1103,6 +1148,19 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
             pasteColorBtn.isEnabled = false
             pasteColorBtn.title = "Incolla (appunti vuoti)"
             pasteColorBtn.isAccentActive = false
+        }
+
+        for btn in memoryButtons {
+            let slot = btn.tag
+            if let summary = ColorGradeMemoryBank.shared.summaryText(forSlot: slot) {
+                btn.isAccentActive = true
+                btn.isEnabled = true
+                btn.toolTip = "Memoria \(slot) salvata\n\(summary)\n\n• Click o ⌘\(slot): Incolla su clip selezionate\n• ⌥+Click o ⌥\(slot): Sovrascrivi con clip corrente"
+            } else {
+                btn.isAccentActive = false
+                btn.isEnabled = hasTargets
+                btn.toolTip = "Memoria \(slot) vuota\n• ⌥\(slot) o ⌥+Click per salvare la color corrente"
+            }
         }
     }
 
@@ -1487,6 +1545,48 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
             DebugLogger.shared.log("Incollato \(entry.summaryLabel) su \(ids.count) clip video.", level: .info)
         } else {
             DebugLogger.shared.log("Nessuna variazione incollata (valori già identici o traccia bloccata 🔒).", level: .info)
+        }
+    }
+
+    @objc private func onColorMemoryButtonClicked(_ sender: NSButton) {
+        let slot = sender.tag
+        guard (1...6).contains(slot) else { return }
+        let isOptionHeld = NSEvent.modifierFlags.contains(.option)
+
+        if isOptionHeld {
+            guard !activeTargetVideoClipIds.isEmpty else { return }
+            let snapshot = currentGradeSnapshotForCopy()
+            ColorGradeMemoryBank.shared.save(snapshot, toSlot: slot)
+            let summary = ColorGradeMemoryBank.shared.summaryText(forSlot: slot) ?? ""
+            DebugLogger.shared.log("Memoria Colore \(slot) salvata: \(summary)", level: .info)
+            return
+        }
+
+        guard let model = timelineModel, let grade = ColorGradeMemoryBank.shared.grade(forSlot: slot) else {
+            DebugLogger.shared.log("Memoria Colore \(slot) vuota: premi ⌥\(slot) o ⌥+Click per salvarla.", level: .warning)
+            return
+        }
+        guard !activeTargetVideoClipIds.isEmpty else {
+            DebugLogger.shared.log("Seleziona una o più clip video per applicare Memoria \(slot).", level: .warning)
+            return
+        }
+        let ids = activeTargetVideoClipIds
+        let entry = ColorGradeClipboard.Entry(
+            exposureOffset: grade.exposureOffset,
+            wbTemp: grade.wbTemp,
+            wbTint: grade.wbTint,
+            contrastLum: grade.contrastLum,
+            contrastNorm: grade.contrastNorm,
+            hsvSaturation: grade.hsvSaturation,
+            summaryLabel: "Mem \(slot)"
+        )
+        if model.applyColorGradeClipboard(entry, to: ids) {
+            onLiveColorPreviewChanged?(ids)
+            refreshFromModel()
+            (onCommittedColorEdit ?? onCommittedEdit)?("Incolla Memoria Colore \(slot) su \(ids.count) clip")
+            DebugLogger.shared.log("Incollata Memoria Colore \(slot) su \(ids.count) clip video.", level: .info)
+        } else {
+            DebugLogger.shared.log("Memoria Colore \(slot) già applicata (nessuna modifica o traccia bloccata 🔒).", level: .info)
         }
     }
 

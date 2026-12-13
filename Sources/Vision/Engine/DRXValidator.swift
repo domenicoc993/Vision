@@ -23,6 +23,14 @@ public enum DRXValidator {
         public let nodes: [NodeSummary]
     }
 
+    private struct CacheKey: Hashable {
+        let path: String
+        let modTime: TimeInterval
+        let fileSize: Int64
+    }
+    private static let cacheLock = NSLock()
+    private static var validationCache: [CacheKey: ValidationResult] = [:]
+
     public static func validate(atPath path: String?) -> ValidationResult {
         guard let path = path, !path.isEmpty else {
             return ValidationResult(
@@ -40,6 +48,25 @@ public enum DRXValidator {
                 nodes: []
             )
         }
+        let attrs = try? FileManager.default.attributesOfItem(atPath: path)
+        let modTime = (attrs?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        let fileSize = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+        let cacheKey = CacheKey(path: path, modTime: modTime, fileSize: fileSize)
+        cacheLock.lock()
+        if let cached = validationCache[cacheKey] {
+            cacheLock.unlock()
+            return cached
+        }
+        cacheLock.unlock()
+
+        let result = computeValidation(atPath: path)
+        cacheLock.lock()
+        validationCache[cacheKey] = result
+        cacheLock.unlock()
+        return result
+    }
+
+    private static func computeValidation(atPath path: String) -> ValidationResult {
         guard let xml = try? String(contentsOfFile: path, encoding: .utf8),
               xml.contains("Gallery::GyStill") else {
             return ValidationResult(

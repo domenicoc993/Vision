@@ -1065,6 +1065,74 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
             timelineVC.onRhythmicStudioClicked()
         case .wheelModeJog, .wheelModeShuttle, .wheelModeScroll:
             break
+        case .saveColorMemory1, .saveColorMemory2, .saveColorMemory3, .saveColorMemory4, .saveColorMemory5, .saveColorMemory6:
+            if let slot = action.saveColorMemorySlot {
+                saveColorMemory(slot: slot)
+            }
+        case .applyColorMemory1, .applyColorMemory2, .applyColorMemory3, .applyColorMemory4, .applyColorMemory5, .applyColorMemory6:
+            if let slot = action.applyColorMemorySlot {
+                applyColorMemory(slot: slot)
+            }
+        }
+    }
+
+    private func saveColorMemory(slot: Int) {
+        let playhead = playbackController.accurateCurrentTime
+        let videoClips = timelineModel.resolvedInspectorVideoClips(playhead: playhead)
+        guard let first = videoClips.first else {
+            DebugLogger.shared.log("Seleziona o posiziona la testina su una clip video per salvare Memoria \(slot) (⌥\(slot)).", level: .warning)
+            return
+        }
+        ColorGradeMemoryBank.shared.save(first.colorGrade, toSlot: slot)
+        let summary = ColorGradeMemoryBank.shared.summaryText(forSlot: slot) ?? ""
+        DebugLogger.shared.log("Memoria Colore \(slot) salvata (⌥\(slot)) da '\(first.mediaItem.name)': \(summary)", level: .info)
+        timelineVC.showWarningToast("Memoria \(slot) salvata (⌥\(slot))")
+    }
+
+    private func applyColorMemory(slot: Int) {
+        guard let grade = ColorGradeMemoryBank.shared.grade(forSlot: slot) else {
+            DebugLogger.shared.log("Memoria Colore \(slot) vuota: premi ⌥\(slot) su una clip per salvarla.", level: .warning)
+            timelineVC.showWarningToast("Memoria \(slot) vuota (premi ⌥\(slot) per salvare)")
+            return
+        }
+        let playhead = playbackController.accurateCurrentTime
+        let targetClips = timelineModel.resolvedInspectorVideoClips(playhead: playhead)
+        let ids = targetClips.map(\.id)
+        guard !ids.isEmpty else {
+            DebugLogger.shared.log("Seleziona una o più clip video (o posiziona la testina su una clip) per incollare Memoria \(slot).", level: .warning)
+            return
+        }
+        let entry = ColorGradeClipboard.Entry(
+            exposureOffset: grade.exposureOffset,
+            wbTemp: grade.wbTemp,
+            wbTint: grade.wbTint,
+            contrastLum: grade.contrastLum,
+            contrastNorm: grade.contrastNorm,
+            hsvSaturation: grade.hsvSaturation,
+            summaryLabel: "Mem \(slot)"
+        )
+        if timelineModel.applyColorGradeClipboard(entry, to: ids) {
+            for clipId in ids {
+                LUTEngine.shared.updateLiveColorGrade(grade, for: clipId)
+            }
+            let hasLiveCompositor = playbackController.player.currentItem?.videoComposition?.customVideoCompositorClass === VisionLUTCompositor.self
+            if timelineModel.isAlbumMode {
+                let blocks = timelineModel.albumFrameBlocks()
+                let active = timelineVC.resolvedSelectedAlbumBlock() ?? blocks.first
+                playerVC.showAlbumFrame(block: active, totalCount: blocks.count)
+            } else if hasLiveCompositor {
+                playbackController.refreshCurrentVideoFrame(forceImmediate: true)
+            }
+            audioInspectorVC.refreshFromModel()
+            commitTimelineEdit(
+                title: "Incolla Memoria Colore \(slot) (\(ids.count) clip)",
+                rebuild: !hasLiveCompositor,
+                preserveSelection: true
+            )
+            DebugLogger.shared.log("Incollata Memoria Colore \(slot) (⌘\(slot)) su \(ids.count) clip video.", level: .info)
+            timelineVC.showWarningToast("Memoria \(slot) incollata su \(ids.count) clip")
+        } else {
+            DebugLogger.shared.log("Memoria Colore \(slot) già applicata (nessuna modifica o traccia bloccata 🔒).", level: .info)
         }
     }
 
@@ -2160,6 +2228,7 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         let savedPlayhead = CMTime(seconds: max(0.0, self.timelineModel.playheadSeconds), preferredTimescale: 600)
         self.playbackController.setPlayheadForPendingReload(savedPlayhead)
         self.timelineVC.switchModel(self.timelineModel)
+        self.audioInspectorVC.timelineModel = self.timelineModel
         self.mediaPoolVC.timelineModel = self.timelineModel
         self.mediaPoolVC.updateTimelinePopUp()
         self.mediaPoolVC.updateFolderPopUp()

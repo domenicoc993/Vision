@@ -27,7 +27,7 @@ public enum LUTParameters: Sendable, Equatable {
     case cube(dimension: Int, data: Data)
 }
 
-public struct ClipColorGrade: Equatable, Sendable {
+public struct ClipColorGrade: Equatable, Codable, Sendable {
     public var exposureOffset: Double
     public var wbTemp: Double
     public var wbTint: Double
@@ -130,6 +130,82 @@ public final class ColorGradeClipboard: @unchecked Sendable {
         currentEntry = e
         lock.unlock()
         NotificationCenter.default.post(name: Self.changedNotification, object: nil)
+    }
+}
+
+/// 6 banchi di memoria persistenti (stile Memorie di DaVinci Resolve):
+/// `⌥1..⌥6` salva tutti gli attributi colore della clip selezionata (`Copia Tutto`);
+/// `⌘1..⌘6` li incolla istantaneamente sulle clip selezionate o sotto testina.
+public final class ColorGradeMemoryBank: @unchecked Sendable {
+    public static let shared = ColorGradeMemoryBank()
+    public static let slotRange = 1...6
+    public static let changedNotification = Notification.Name("ColorGradeMemoryBank.changed")
+
+    private static let defaultsKey = "com.vision.colorGradeMemories.v1"
+    private let lock = NSLock()
+    private var slots: [Int: ClipColorGrade] = [:]
+
+    private init() {
+        loadFromDefaults()
+    }
+
+    public func grade(forSlot slot: Int) -> ClipColorGrade? {
+        guard Self.slotRange.contains(slot) else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        return slots[slot]
+    }
+
+    public func hasMemory(inSlot slot: Int) -> Bool {
+        grade(forSlot: slot) != nil
+    }
+
+    public func save(_ grade: ClipColorGrade, toSlot slot: Int) {
+        guard Self.slotRange.contains(slot) else { return }
+        lock.lock()
+        slots[slot] = grade
+        persistLocked()
+        lock.unlock()
+        NotificationCenter.default.post(name: Self.changedNotification, object: nil)
+    }
+
+    public func clearSlot(_ slot: Int) {
+        guard Self.slotRange.contains(slot) else { return }
+        lock.lock()
+        slots.removeValue(forKey: slot)
+        persistLocked()
+        lock.unlock()
+        NotificationCenter.default.post(name: Self.changedNotification, object: nil)
+    }
+
+    public func summaryText(forSlot slot: Int) -> String? {
+        guard let g = grade(forSlot: slot) else { return nil }
+        let ev = g.exposureOffset * 17.52
+        return String(
+            format: "EXP %+.2f EV • WB %.0f/%.0f • CON %.2f/%.2f • SAT %.2f×",
+            ev, g.wbTemp, g.wbTint, g.contrastLum, g.contrastNorm, g.hsvSaturation
+        )
+    }
+
+    private func loadFromDefaults() {
+        guard let data = UserDefaults.standard.data(forKey: Self.defaultsKey),
+              let decoded = try? JSONDecoder().decode([String: ClipColorGrade].self, from: data) else {
+            return
+        }
+        var loaded: [Int: ClipColorGrade] = [:]
+        for (k, v) in decoded {
+            if let slot = Int(k), Self.slotRange.contains(slot) {
+                loaded[slot] = v
+            }
+        }
+        slots = loaded
+    }
+
+    private func persistLocked() {
+        let encodable = Dictionary(uniqueKeysWithValues: slots.map { (String($0.key), $0.value) })
+        if let data = try? JSONEncoder().encode(encodable) {
+            UserDefaults.standard.set(data, forKey: Self.defaultsKey)
+        }
     }
 }
 

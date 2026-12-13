@@ -577,7 +577,7 @@ def append_clips_direct(resolve, project, media_pool, tl_name, width, height, tl
     paths = [c["path"] for c in clips if c.get("path")]
     items_by_path = ensure_media_items(resolve, media_pool, paths)
     if not items_by_path:
-        return None, 0
+        return None, 0, []
 
     tl = media_pool.CreateEmptyTimeline(tl_name)
     if not tl:
@@ -609,7 +609,7 @@ def append_clips_direct(resolve, project, media_pool, tl_name, width, height, tl
         )
     )
 
-    batch = []
+    prepared = []
     for c in ordered:
         rp = os.path.realpath(c["path"])
         mp_item = items_by_path.get(rp)
@@ -623,52 +623,90 @@ def append_clips_direct(resolve, project, media_pool, tl_name, width, height, tl
         aligned_sf = max(0, int(c.get("alignedStartFrame", round(c.get("timelineStartSeconds", 0.0) * tl_fps))))
         aligned_df = max(1, int(c.get("alignedDurationFrames", round(max(1.0 / max(1.0, tl_fps), c.get("sourceOutSeconds", 0.0) - c.get("sourceInSeconds", 0.0)) * tl_fps))))
 
+        spd = float(c.get("speed", 1.0) or 1.0)
+        has_speed = (spd > 0.01 and abs(spd - 1.0) > 0.001)
+
         sf = max(0, int(round(c["sourceInSeconds"] * src_fps)))
-        src_len_f = max(1, int(round(aligned_df * src_fps / max(1.0, tl_fps))))
-        if total_frames > 0:
-            sf = min(sf, max(0, total_frames - src_len_f))
-            ef = min(total_frames, sf + src_len_f)
+        init_src_len_f = max(1, int(round(aligned_df * src_fps / max(1.0, tl_fps))))
+
+        near_eof = False
+        if has_speed and spd < 1.0 and total_frames > 0 and (sf + init_src_len_f) > total_frames:
+            # Slow-mo vicino a fine file: non c'e' abbastanza coda sorgente al 100%, quindi inseriamo la durata sorgente reale
+            # e applichiamo SetSpeed(RippleTimeline=True) isolando la traccia prima di inserire clip successive sulla stessa traccia.
+            near_eof = True
+            actual_src_len_f = max(1, int(round(aligned_df * spd * src_fps / max(1.0, tl_fps))))
+            sf = min(sf, max(0, total_frames - 1))
+            ef = min(total_frames, sf + actual_src_len_f)
+        elif total_frames > 0:
+            if has_speed:
+                sf = min(sf, max(0, total_frames - 1))
+                ef = min(total_frames, sf + init_src_len_f)
+            else:
+                sf = min(sf, max(0, total_frames - init_src_len_f))
+                ef = min(total_frames, sf + init_src_len_f)
         else:
-            ef = sf + src_len_f
+            ef = sf + init_src_len_f
 
         rec_frame = tl_start_frame + aligned_sf
-        batch.append({
-            "mediaPoolItem": mp_item,
-            "startFrame": sf,
-            "endFrame": max(sf + 1, ef),
-            "mediaType": 1 if c.get("isVideo", True) else 2,
-            "trackIndex": max(1, int(c.get("trackIndex", 1))),
-            "recordFrame": rec_frame,
+        prepared.append({
+            "meta": c,
+            "info": {
+                "mediaPoolItem": mp_item,
+                "startFrame": sf,
+                "endFrame": max(sf + 1, ef),
+                "mediaType": 1 if c.get("isVideo", True) else 2,
+                "trackIndex": max(1, int(c.get("trackIndex", 1))),
+                "recordFrame": rec_frame,
+            },
+            "speed": spd,
+            "has_speed": has_speed,
+            "near_eof": near_eof,
+            "rec_frame": rec_frame,
         })
 
-    if not batch:
+    if not prepared:
         try:
             media_pool.DeleteTimelines([tl])
         except Exception:
             pass
         return None, 0, []
 
-    added = 0
-    created_pairs = []
-    res = media_pool.AppendToTimeline(batch)
-    if res and len(res) == len(batch):
-        added = len(res)
-        created_pairs = list(zip(ordered, res))
-    elif res:
-        added = len(res)
-    else:
-        for c_meta, info in zip(ordered, batch):
-            single = media_pool.AppendToTimeline([info])
-            if single:
-                added += len(single)
-                created_pairs.append((c_meta, single[0]))
+    waves = []
+    current_wave = []
+    pending_ripple_tracks = set()
+    for entry in prepared:
+        c = entry["meta"]
+        is_v = bool(c.get("isVideo", True))
+        t_idx = max(1, int(c.get("trackIndex", 1)))
+        span = 1 if is_v else max(1, int(c.get("audioTrackSpan", 1)))
+        slot_keys = [(is_v, t_idx + off) for off in range(span)]
+        if any(k in pending_ripple_tracks for k in slot_keys):
+            if current_wave:
+                waves.append(current_wave)
+            current_wave = []
+            pending_ripple_tracks.clear()
+        current_wave.append(entry)
+        if entry["near_eof"]:
+            for k in slot_keys:
+                pending_ripple_tracks.add(k)
+    if current_wave:
+        waves.append(current_wave)
 
-    if added == 0:
-        try:
-            media_pool.DeleteTimelines([tl])
-        except Exception:
-            pass
-        return None, 0, []
+    def set_other_tracks_locked(keep_video_tracks, keep_audio_tracks, locked):
+        vc_now = tl.GetTrackCount("video") or 0
+        ac_now = tl.GetTrackCount("audio") or 0
+        for vk in range(1, vc_now + 1):
+            if vk not in keep_video_tracks:
+                try:
+                    tl.SetTrackLock("video", vk, locked)
+                except Exception:
+                    pass
+        for ak in range(1, ac_now + 1):
+            if ak not in keep_audio_tracks:
+                try:
+                    tl.SetTrackLock("audio", ak, locked)
+                except Exception:
+                    pass
 
     def apply_audio_props(tl_item, c_meta):
         if not tl_item or c_meta.get("isVideo", True):
@@ -689,28 +727,110 @@ def append_clips_direct(resolve, project, media_pool, tl_name, width, height, tl
             except Exception:
                 pass
 
-    if created_pairs:
-        for c_meta, tl_item in created_pairs:
-            apply_audio_props(tl_item, c_meta)
-    else:
-        # Fallback match by track + start frame if multi-channel AppendToTimeline expanded items
-        acount = tl.GetTrackCount("audio") or 0
-        audio_metas = [c for c in ordered if not c.get("isVideo", True)]
-        items_by_track_start = {}
-        for ak in range(1, acount + 1):
-            for it in (tl.GetItemListInTrack("audio", ak) or []):
-                try:
-                    items_by_track_start[(ak, int(round(it.GetStart())))] = it
-                except Exception:
-                    pass
-        for c_meta in audio_metas:
-            sf_rec = tl_start_frame + max(0, int(c_meta.get("alignedStartFrame", round(c_meta.get("timelineStartSeconds", 0.0) * tl_fps))))
-            t_base = max(1, int(c_meta.get("trackIndex", 1)))
-            span = max(1, int(c_meta.get("audioTrackSpan", 1)))
-            for offset in range(span):
-                tl_item = items_by_track_start.get((t_base + offset, sf_rec))
-                if tl_item:
-                    apply_audio_props(tl_item, c_meta)
+    added = 0
+    created_pairs = []
+    for wave in waves:
+        batch_infos = [e["info"] for e in wave]
+        wave_pairs = []
+        res = media_pool.AppendToTimeline(batch_infos)
+        if res and len(res) == len(batch_infos):
+            added += len(res)
+            wave_pairs = [(e, it) for e, it in zip(wave, res)]
+        elif res:
+            added += len(res)
+        else:
+            for e in wave:
+                single = media_pool.AppendToTimeline([e["info"]])
+                if single:
+                    added += len(single)
+                    wave_pairs.append((e, single[0]))
+
+        if wave_pairs:
+            for e, tl_item in wave_pairs:
+                c_meta = e["meta"]
+                created_pairs.append((c_meta, tl_item))
+                if e["has_speed"] and tl_item:
+                    pct = max(1.0, min(8000.0, e["speed"] * 100.0))
+                    if e["near_eof"]:
+                        is_v = bool(c_meta.get("isVideo", True))
+                        t_base = max(1, int(c_meta.get("trackIndex", 1)))
+                        keep_v = {t_base} if is_v else set()
+                        keep_a = set() if is_v else set(range(t_base, t_base + max(1, int(c_meta.get("audioTrackSpan", 1)))))
+                        set_other_tracks_locked(keep_v, keep_a, True)
+                        try:
+                            tl_item.SetSpeed({"Percentage": pct, "RippleTimeline": True})
+                        except Exception:
+                            pass
+                        finally:
+                            set_other_tracks_locked(keep_v, keep_a, False)
+                    else:
+                        try:
+                            tl_item.SetSpeed({"Percentage": pct, "RippleTimeline": False})
+                        except Exception:
+                            pass
+                apply_audio_props(tl_item, c_meta)
+        else:
+            # Fallback match by track + start frame if multi-channel AppendToTimeline expanded items
+            vc_now = tl.GetTrackCount("video") or 0
+            ac_now = tl.GetTrackCount("audio") or 0
+            v_by_slot = {}
+            a_by_slot = {}
+            for vk in range(1, vc_now + 1):
+                for it in (tl.GetItemListInTrack("video", vk) or []):
+                    try:
+                        v_by_slot[(vk, int(round(it.GetStart())))] = it
+                    except Exception:
+                        pass
+            for ak in range(1, ac_now + 1):
+                for it in (tl.GetItemListInTrack("audio", ak) or []):
+                    try:
+                        a_by_slot[(ak, int(round(it.GetStart())))] = it
+                    except Exception:
+                        pass
+            for e in wave:
+                c_meta = e["meta"]
+                sf_rec = e["rec_frame"]
+                t_base = max(1, int(c_meta.get("trackIndex", 1)))
+                is_v = bool(c_meta.get("isVideo", True))
+                matched_items = []
+                if is_v:
+                    it = v_by_slot.get((t_base, sf_rec))
+                    if it:
+                        matched_items.append(it)
+                else:
+                    span = max(1, int(c_meta.get("audioTrackSpan", 1)))
+                    for offset in range(span):
+                        it = a_by_slot.get((t_base + offset, sf_rec))
+                        if it:
+                            matched_items.append(it)
+                for it in matched_items:
+                    if it == matched_items[0] or is_v:
+                        created_pairs.append((c_meta, it))
+                    if e["has_speed"]:
+                        pct = max(1.0, min(8000.0, e["speed"] * 100.0))
+                        if e["near_eof"]:
+                            keep_v = {t_base} if is_v else set()
+                            keep_a = set() if is_v else {t_base + max(0, matched_items.index(it))}
+                            set_other_tracks_locked(keep_v, keep_a, True)
+                            try:
+                                it.SetSpeed({"Percentage": pct, "RippleTimeline": True})
+                            except Exception:
+                                pass
+                            finally:
+                                set_other_tracks_locked(keep_v, keep_a, False)
+                        else:
+                            try:
+                                it.SetSpeed({"Percentage": pct, "RippleTimeline": False})
+                            except Exception:
+                                pass
+                    apply_audio_props(it, c_meta)
+
+    if added == 0:
+        try:
+            media_pool.DeleteTimelines([tl])
+        except Exception:
+            pass
+        return None, 0, []
 
     for v_idx in (disabled_v or []):
         try:
@@ -725,10 +845,38 @@ def append_clips_direct(resolve, project, media_pool, tl_name, width, height, tl
 
     return tl, added, created_pairs
 
+def ensure_aces_project_color_settings(project):
+    desired = [
+        ("colorScienceMode", "davinciYRGB"),
+        ("separateColorSpaceAndGamma", "0"),
+        ("colorSpaceTimeline", "ACEScct"),
+        ("colorSpaceOutput", "Rec.709 (Scene)"),
+    ]
+    changed = False
+    mismatched = []
+    for k, target in desired:
+        cur = str(project.GetSetting(k) or "").strip()
+        if cur != target:
+            try:
+                project.SetSetting(k, target)
+            except Exception:
+                pass
+            after = str(project.GetSetting(k) or "").strip()
+            if after == target:
+                changed = True
+            else:
+                mismatched.append(f"{k}={after or '?'} (atteso {target})")
+    return changed, mismatched
+
 def apply_color_pipeline(project, tl, video_pairs, payload):
     apply_cfg = bool(payload.get("applyColorConfig", True))
     cg_name = (payload.get("colorGroupName") or "").strip()
     drx_path = (payload.get("drxPath") or "").strip()
+
+    color_space_changed = False
+    color_space_mismatched = []
+    if apply_cfg:
+        color_space_changed, color_space_mismatched = ensure_aces_project_color_settings(project)
 
     target_cg = None
     cg_missing = False
@@ -863,6 +1011,11 @@ def apply_color_pipeline(project, tl, video_pairs, payload):
                 pass
 
     notes = []
+    if apply_cfg:
+        if color_space_changed and not color_space_mismatched:
+            notes.append("Color Management Resolve impostato (DaVinci YRGB / ACEScct / Rec.709 Scene)")
+        elif color_space_mismatched:
+            notes.append("⚠ Spazio colore Resolve non allineato: " + ", ".join(color_space_mismatched))
     if cg_count > 0:
         notes.append(f"ColorGroup '{cg_name}' ({cg_count} clip)")
     elif cg_missing:

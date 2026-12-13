@@ -27,7 +27,8 @@ public enum KeyboardShortcutCatalog {
         "GENERALE",
         "RIPRODUZIONE",
         "MONTAGGIO & SELEZIONE (TIMELINE)",
-        "GABBIE RITMATE"
+        "GABBIE RITMATE",
+        "COLORE & MEMORIE"
     ]
 
     public static var bindings: [KeyboardShortcutBinding] {

@@ -146,7 +146,21 @@ public final class KeyboardShortcutManager {
         KeyboardShortcutBinding(id: "def_slip_left", action: .slipLeft, section: "GABBIE RITMATE", primaryKeyIds: ["key-arrow-left"], modifiers: [.option]),
         KeyboardShortcutBinding(id: "def_slip_right", action: .slipRight, section: "GABBIE RITMATE", primaryKeyIds: ["key-arrow-right"], modifiers: [.option]),
         KeyboardShortcutBinding(id: "def_swap_left", action: .swapLeft, section: "GABBIE RITMATE", primaryKeyIds: ["key-arrow-left"], modifiers: [.command]),
-        KeyboardShortcutBinding(id: "def_swap_right", action: .swapRight, section: "GABBIE RITMATE", primaryKeyIds: ["key-arrow-right"], modifiers: [.command])
+        KeyboardShortcutBinding(id: "def_swap_right", action: .swapRight, section: "GABBIE RITMATE", primaryKeyIds: ["key-arrow-right"], modifiers: [.command]),
+
+        // COLORE & MEMORIE (Resolve Style: Opt+1..6 salva, Cmd+1..6 incolla)
+        KeyboardShortcutBinding(id: "def_color_mem_save_1", action: .saveColorMemory1, section: "COLORE & MEMORIE", primaryKeyIds: ["key-1", "key-numpad-1"], modifiers: [.option]),
+        KeyboardShortcutBinding(id: "def_color_mem_save_2", action: .saveColorMemory2, section: "COLORE & MEMORIE", primaryKeyIds: ["key-2", "key-numpad-2"], modifiers: [.option]),
+        KeyboardShortcutBinding(id: "def_color_mem_save_3", action: .saveColorMemory3, section: "COLORE & MEMORIE", primaryKeyIds: ["key-3", "key-numpad-3"], modifiers: [.option]),
+        KeyboardShortcutBinding(id: "def_color_mem_save_4", action: .saveColorMemory4, section: "COLORE & MEMORIE", primaryKeyIds: ["key-4", "key-numpad-4"], modifiers: [.option]),
+        KeyboardShortcutBinding(id: "def_color_mem_save_5", action: .saveColorMemory5, section: "COLORE & MEMORIE", primaryKeyIds: ["key-5", "key-numpad-5"], modifiers: [.option]),
+        KeyboardShortcutBinding(id: "def_color_mem_save_6", action: .saveColorMemory6, section: "COLORE & MEMORIE", primaryKeyIds: ["key-6", "key-numpad-6"], modifiers: [.option]),
+        KeyboardShortcutBinding(id: "def_color_mem_apply_1", action: .applyColorMemory1, section: "COLORE & MEMORIE", primaryKeyIds: ["key-1", "key-numpad-1"], modifiers: [.command]),
+        KeyboardShortcutBinding(id: "def_color_mem_apply_2", action: .applyColorMemory2, section: "COLORE & MEMORIE", primaryKeyIds: ["key-2", "key-numpad-2"], modifiers: [.command]),
+        KeyboardShortcutBinding(id: "def_color_mem_apply_3", action: .applyColorMemory3, section: "COLORE & MEMORIE", primaryKeyIds: ["key-3", "key-numpad-3"], modifiers: [.command]),
+        KeyboardShortcutBinding(id: "def_color_mem_apply_4", action: .applyColorMemory4, section: "COLORE & MEMORIE", primaryKeyIds: ["key-4", "key-numpad-4"], modifiers: [.command]),
+        KeyboardShortcutBinding(id: "def_color_mem_apply_5", action: .applyColorMemory5, section: "COLORE & MEMORIE", primaryKeyIds: ["key-5", "key-numpad-5"], modifiers: [.command]),
+        KeyboardShortcutBinding(id: "def_color_mem_apply_6", action: .applyColorMemory6, section: "COLORE & MEMORIE", primaryKeyIds: ["key-6", "key-numpad-6"], modifiers: [.command])
     ]
 
     private func loadFromDefaults() {
