@@ -71,6 +71,7 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
     )
     private let autoFillStatusLabel = NSTextField(labelWithString: "")
     private let autoFillForecastLabel = NSTextField(labelWithString: "")
+    private let autoFillPacingLabel = NSTextField(labelWithString: "")
     private let autoFillBtn = FlatButton(title: "Esegui Auto-Fill su V1")
 
     /// Apre Beat Finder su una specifica traccia audio già su timeline (dal menu contestuale).
@@ -109,7 +110,7 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
             mode: .autoFillOnly,
             playheadSeconds: playheadSeconds,
             title: "Auto-Fill Ritmico",
-            size: NSSize(width: 535, height: 376),
+            size: NSSize(width: 560, height: 432),
             relativeTo: parentWindow,
             onModified: onModified
         )
@@ -263,7 +264,7 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
         let initialSize: NSSize
         switch studioMode {
         case .beatFinder: initialSize = NSSize(width: 520, height: 304)
-        case .autoFillOnly: initialSize = NSSize(width: 535, height: 376)
+        case .autoFillOnly: initialSize = NSSize(width: 560, height: 432)
         }
         let root = NSView(frame: NSRect(origin: .zero, size: initialSize))
         root.wantsLayer = true
@@ -646,6 +647,8 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
 
             overflowSegmented.selectedSegment = 0
             overflowSegmented.translatesAutoresizingMaskIntoConstraints = false
+            overflowSegmented.target = self
+            overflowSegmented.action = #selector(onOverflowModeChanged)
             overflowSegmented.toolTip = "In 'Tutte le Clip', scegli se escludere o accodare le clip che superano le gabbie"
             autoFillCard.addSubview(overflowSegmented)
 
@@ -662,6 +665,13 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
             autoFillForecastLabel.maximumNumberOfLines = 2
             autoFillForecastLabel.translatesAutoresizingMaskIntoConstraints = false
             autoFillCard.addSubview(autoFillForecastLabel)
+
+            autoFillPacingLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .medium)
+            autoFillPacingLabel.textColor = NSColor(calibratedWhite: 0.66, alpha: 1.0)
+            autoFillPacingLabel.lineBreakMode = .byWordWrapping
+            autoFillPacingLabel.maximumNumberOfLines = 3
+            autoFillPacingLabel.translatesAutoresizingMaskIntoConstraints = false
+            autoFillCard.addSubview(autoFillPacingLabel)
 
             autoFillBtn.translatesAutoresizingMaskIntoConstraints = false
             autoFillBtn.isAccentActive = true
@@ -720,7 +730,11 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
                 autoFillForecastLabel.leadingAnchor.constraint(equalTo: autoFillCard.leadingAnchor, constant: 14),
                 autoFillForecastLabel.trailingAnchor.constraint(equalTo: autoFillCard.trailingAnchor, constant: -14),
 
-                autoFillBtn.topAnchor.constraint(equalTo: autoFillForecastLabel.bottomAnchor, constant: 12),
+                autoFillPacingLabel.topAnchor.constraint(equalTo: autoFillForecastLabel.bottomAnchor, constant: 6),
+                autoFillPacingLabel.leadingAnchor.constraint(equalTo: autoFillCard.leadingAnchor, constant: 14),
+                autoFillPacingLabel.trailingAnchor.constraint(equalTo: autoFillCard.trailingAnchor, constant: -14),
+
+                autoFillBtn.topAnchor.constraint(equalTo: autoFillPacingLabel.bottomAnchor, constant: 10),
                 autoFillBtn.trailingAnchor.constraint(equalTo: autoFillCard.trailingAnchor, constant: -14),
                 autoFillBtn.bottomAnchor.constraint(equalTo: autoFillCard.bottomAnchor, constant: -12),
                 autoFillBtn.widthAnchor.constraint(equalToConstant: 176),
@@ -1058,12 +1072,24 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
         AutoFillTargetScope(rawValue: fillScopeSegmented.selectedSegment) ?? .emptyCagesOnly
     }
 
+    private func formatPacingDuration(_ seconds: Double) -> String {
+        let total = max(0, Int(seconds.rounded()))
+        let h = total / 3600
+        let m = (total % 3600) / 60
+        let s = total % 60
+        if h > 0 {
+            return String(format: "%d:%02d:%02d", h, m, s)
+        }
+        return String(format: "%d:%02d", m, s)
+    }
+
     private func updateAutoFillState() {
         let effective = effectiveAutoFillCages()
         guard let sel = selectedSelectionTimeline else {
             autoFillStatusLabel.stringValue = "Crea una Selezione dal Media Pool (o converti una timeline 1V+1A) prima di usare Auto-Fill."
             autoFillStatusLabel.textColor = NSColor(calibratedWhite: 0.68, alpha: 1.0)
             autoFillForecastLabel.stringValue = ""
+            autoFillPacingLabel.stringValue = ""
             autoFillBtn.isEnabled = false
             return
         }
@@ -1074,6 +1100,7 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
             autoFillStatusLabel.textColor = NSColor(calibratedWhite: 0.68, alpha: 1.0)
             autoFillForecastLabel.stringValue = "Fai clic destro su una traccia audio in timeline -> Beat Finder, o premi M per creare sbarre."
             autoFillForecastLabel.textColor = NSColor(calibratedWhite: 0.58, alpha: 1.0)
+            autoFillPacingLabel.stringValue = ""
             autoFillBtn.isEnabled = false
             return
         }
@@ -1098,6 +1125,43 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
 
         autoFillStatusLabel.stringValue = "Gabbie da riempire\(startTag): \(forecast.unlockedCagesCount) libere su \(forecast.totalTargetCages)\(lockTag)  •  Clip Selezione: \(forecast.selectionClipCount)\(prioInfo)"
         autoFillStatusLabel.textColor = .white
+
+        if currentOrderMode == .inclusive && !videoClips.isEmpty && forecast.averageCageDurationSeconds > 0.02 {
+            let avgStr = String(format: "%.2fs", forecast.averageCageDurationSeconds)
+            let availDur = forecast.availableCagesDurationSeconds
+            let availStr = formatPacingDuration(availDur)
+            let singleDur = forecast.singleSliceEstimatedSeconds
+            let multiDur = forecast.multiSliceEstimatedSeconds
+            let singleStr = formatPacingDuration(singleDur)
+            let multiStr = formatPacingDuration(multiDur)
+            let singleDelta = singleDur - availDur
+            let multiDelta = multiDur - availDur
+
+            let singleNote = singleDelta > 1.0
+                ? "+\(formatPacingDuration(singleDelta)) esubero"
+                : "entro le gabbie"
+            let multiNote = multiDelta > 1.0
+                ? "+\(formatPacingDuration(multiDelta)) esubero"
+                : "entro le gabbie"
+            let headerPrefix = (singleDelta > 1.0 || multiDelta > 1.0)
+                ? "⚠ Esubero previsto"
+                : "Stima ritmo Selezione"
+            let p4Tag = forecast.p4Count > 0 ? " (P4 intere)" : ""
+            autoFillPacingLabel.stringValue = """
+            \(headerPrefix) • media gabbia \(avgStr) su \(availStr) disponibili\(p4Tag):
+            • 1 spezzone/clip: ~\(singleStr) (\(singleNote), \(forecast.singleSliceEstimatedCount) clip)
+            • Multi-spezzone: ~\(multiStr) (\(multiNote), \(forecast.multiSliceEstimatedCount) tagli)
+            """
+            if singleDelta > 1.0 {
+                autoFillPacingLabel.textColor = .systemOrange
+            } else if multiDelta > 1.0 {
+                autoFillPacingLabel.textColor = .systemYellow
+            } else {
+                autoFillPacingLabel.textColor = .systemCyan
+            }
+        } else {
+            autoFillPacingLabel.stringValue = ""
+        }
 
         if videoClips.isEmpty || forecast.unlockedCagesCount == 0 {
             autoFillForecastLabel.stringValue = videoClips.isEmpty
@@ -1231,6 +1295,10 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
     }
 
     @objc private func onFillScopeChanged() {
+        updateAutoFillState()
+    }
+
+    @objc private func onOverflowModeChanged() {
         updateAutoFillState()
     }
 

@@ -12,19 +12,25 @@ public final class ThumbnailCache: @unchecked Sendable {
 
     private let ramCache = NSCache<NSString, NSImage>()
     private let lutRamCache = NSCache<NSString, NSImage>()
+    private let hoverRamCache = NSCache<NSString, NSImage>()
     private var lastLutSignature: String = "off"
     private let cacheDir: URL
     private let workQueue: OperationQueue
+    private let hoverQueue: OperationQueue
     private let stateLock = NSLock()
     private var inFlightKeys: Set<String> = []
+    private var inFlightHoverKeys: Set<String> = []
     private var failedKeys: Set<String> = []
+    private var activeHoverKey: String? = nil
     private var lutObserver: Any?
 
     private init() {
-        ramCache.countLimit = 180
-        ramCache.totalCostLimit = 24 * 1024 * 1024 // Strict ~24 MB RAM cap
-        lutRamCache.countLimit = 220
-        lutRamCache.totalCostLimit = 24 * 1024 * 1024
+        ramCache.countLimit = 900
+        ramCache.totalCostLimit = 96 * 1024 * 1024 // Generous bounded RAM cache for 180+ 6K Grid clips
+        lutRamCache.countLimit = 900
+        lutRamCache.totalCostLimit = 96 * 1024 * 1024
+        hoverRamCache.countLimit = 240
+        hoverRamCache.totalCostLimit = 32 * 1024 * 1024
 
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory())
@@ -33,8 +39,13 @@ public final class ThumbnailCache: @unchecked Sendable {
 
         workQueue = OperationQueue()
         workQueue.name = "com.vision.thumbnailCacheQueue"
-        workQueue.maxConcurrentOperationCount = 2
+        workQueue.maxConcurrentOperationCount = 3
         workQueue.qualityOfService = .utility
+
+        hoverQueue = OperationQueue()
+        hoverQueue.name = "com.vision.thumbnailHoverScrubQueue"
+        hoverQueue.maxConcurrentOperationCount = 1
+        hoverQueue.qualityOfService = .userInitiated
 
         lutObserver = NotificationCenter.default.addObserver(
             forName: LUTEngine.stateChangedNotification,
@@ -327,6 +338,104 @@ public final class ThumbnailCache: @unchecked Sendable {
                 )
             }
         }
+    }
+
+    public func prewarmThumbnails(requests: [(url: URL, seconds: Double, durationSeconds: Double)]) {
+        guard !requests.isEmpty else { return }
+        var seen: Set<String> = []
+        for req in requests {
+            let key = cacheKey(url: req.url, seconds: req.seconds)
+            guard seen.insert(key).inserted else { continue }
+            if ramCache.object(forKey: key as NSString) != nil { continue }
+
+            let diskURL = cacheDir.appendingPathComponent("\(key).jpg")
+            if FileManager.default.fileExists(atPath: diskURL.path) {
+                stateLock.lock()
+                let already = inFlightKeys.contains(key)
+                if !already { inFlightKeys.insert(key) }
+                stateLock.unlock()
+                if already { continue }
+
+                workQueue.addOperation { [weak self] in
+                    guard let self = self else { return }
+                    defer {
+                        self.stateLock.lock()
+                        self.inFlightKeys.remove(key)
+                        self.stateLock.unlock()
+                    }
+                    if let diskImg = NSImage(contentsOf: diskURL) {
+                        self.ramCache.setObject(diskImg, forKey: key as NSString, cost: self.estimatedByteCost(of: diskImg))
+                        _ = self.applyActiveLUTIfNeeded(to: diskImg, baseKey: key)
+                        DispatchQueue.main.async {
+                            NotificationCenter.default.post(name: Self.thumbnailReadyNotification, object: nil, userInfo: ["urlPath": req.url.standardizedFileURL.path, "key": key])
+                        }
+                    }
+                }
+                continue
+            }
+
+            scheduleGeneration(url: req.url, key: key, seconds: req.seconds, durationSeconds: req.durationSeconds, diskURL: diskURL)
+        }
+    }
+
+    public func hoverScrubFrame(for url: URL, atSeconds seconds: Double, durationSeconds: Double) -> NSImage? {
+        let key = cacheKey(url: url, seconds: seconds)
+        if let hit = hoverRamCache.object(forKey: key as NSString) {
+            return applyActiveLUTIfNeeded(to: hit, baseKey: "hover_\(key)")
+        }
+        if let mainHit = ramCache.object(forKey: key as NSString) {
+            return applyActiveLUTIfNeeded(to: mainHit, baseKey: key)
+        }
+
+        stateLock.lock()
+        activeHoverKey = key
+        let skip = inFlightHoverKeys.contains(key) || failedKeys.contains(key)
+        if !skip {
+            inFlightHoverKeys.insert(key)
+        }
+        stateLock.unlock()
+
+        if !skip {
+            hoverQueue.addOperation { [weak self] in
+                guard let self = self else { return }
+                defer {
+                    self.stateLock.lock()
+                    self.inFlightHoverKeys.remove(key)
+                    self.stateLock.unlock()
+                }
+                self.stateLock.lock()
+                let isCurrentTarget = (self.activeHoverKey == key)
+                self.stateLock.unlock()
+                guard isCurrentTarget, FileManager.default.fileExists(atPath: url.path) else { return }
+
+                let asset = AVURLAsset(url: url)
+                let gen = AVAssetImageGenerator(asset: asset)
+                gen.appliesPreferredTrackTransform = true
+                gen.maximumSize = CGSize(width: 240, height: 136)
+                gen.requestedTimeToleranceBefore = CMTime(seconds: 0.35, preferredTimescale: 600)
+                gen.requestedTimeToleranceAfter = CMTime(seconds: 0.35, preferredTimescale: 600)
+
+                let maxDur = max(0.1, durationSeconds)
+                let clampedSec = max(0.0, min(maxDur - 0.03, seconds))
+                let captureTime = CMTime(seconds: clampedSec, preferredTimescale: 600)
+                guard let cgImg = try? gen.copyCGImage(at: captureTime, actualTime: nil) else {
+                    self.markFailed(key)
+                    return
+                }
+                let img = NSImage(cgImage: cgImg, size: NSSize(width: max(1, cgImg.width), height: max(1, cgImg.height)))
+                self.hoverRamCache.setObject(img, forKey: key as NSString, cost: self.estimatedByteCost(of: img))
+                _ = self.applyActiveLUTIfNeeded(to: img, baseKey: "hover_\(key)")
+
+                DispatchQueue.main.async {
+                    NotificationCenter.default.post(
+                        name: Self.thumbnailReadyNotification,
+                        object: nil,
+                        userInfo: ["urlPath": url.standardizedFileURL.path, "key": key, "kind": "hover"]
+                    )
+                }
+            }
+        }
+        return nil
     }
 
     public func invalidate(url: URL) {

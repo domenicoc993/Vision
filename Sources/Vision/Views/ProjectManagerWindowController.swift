@@ -578,30 +578,31 @@ public final class ProjectManagerWindowController: NSWindowController, NSTableVi
         input.stringValue = p.name
         alert.accessoryView = input
 
+        let commitRename: (String) -> Void = { [weak self] raw in
+            guard let self = self else { return }
+            let newName = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !newName.isEmpty else { return }
+            ProjectDatabase.shared.renameProject(id: p.id, newName: newName)
+            if p.id == EditorProject.shared.projectId {
+                EditorProject.shared.projectName = newName
+                NotificationCenter.default.post(
+                    name: NSNotification.Name("VisionProjectDidRename"),
+                    object: nil,
+                    userInfo: ["projectId": p.id, "name": newName]
+                )
+            }
+            self.reloadProjects()
+        }
+
         if let win = self.window {
-            alert.beginSheetModal(for: win) { [weak self] response in
-                guard let self = self else { return }
+            alert.beginSheetModal(for: win) { response in
                 if response == .alertFirstButtonReturn {
-                    let newName = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !newName.isEmpty {
-                        ProjectDatabase.shared.renameProject(id: p.id, newName: newName)
-                        if p.id == EditorProject.shared.projectId {
-                            EditorProject.shared.projectName = newName
-                        }
-                        self.reloadProjects()
-                    }
+                    commitRename(input.stringValue)
                 }
             }
         } else {
             if alert.runModal() == .alertFirstButtonReturn {
-                let newName = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !newName.isEmpty {
-                    ProjectDatabase.shared.renameProject(id: p.id, newName: newName)
-                    if p.id == EditorProject.shared.projectId {
-                        EditorProject.shared.projectName = newName
-                    }
-                    reloadProjects()
-                }
+                commitRename(input.stringValue)
             }
         }
     }

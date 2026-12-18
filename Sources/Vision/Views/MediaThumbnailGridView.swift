@@ -922,6 +922,7 @@ public final class MediaThumbnailGridView: NSView {
     public var onClipSelected: ((MediaItem, NSEvent.ModifierFlags) -> Void)?
     public var onMusicTrackSelected: ((MusicLibraryTrack, NSEvent.ModifierFlags) -> Void)?
     public var onOrientationChanged: ((MediaItem, ClipOrientation) -> Void)?
+    public var onOrientationsChanged: (([MediaItem], ClipOrientation) -> Void)?
     public var onMoveItemToFolder: ((UUID, UUID?) -> Void)?
     public var onMoveItemsToFolder: (([UUID], UUID?) -> Void)?
     public var onInsertToTimeline: ((MediaItem) -> Void)?
@@ -1180,7 +1181,15 @@ public final class MediaThumbnailGridView: NSView {
             card.onOrientationChanged = { [weak self, weak card] orient in
                 guard let self = self, let card = card else { return }
                 if case .media(let m) = card.gridItem {
-                    self.onOrientationChanged?(m, orient)
+                    let selectedMedia = self.mediaItems.filter { self.selectedItemIds.contains($0.id) && $0.hasVideo }
+                    let targets = (selectedMedia.contains(where: { $0.id == m.id }) && selectedMedia.count > 1) ? selectedMedia : [m]
+                    if let multiHandler = self.onOrientationsChanged {
+                        multiHandler(targets, orient)
+                    } else {
+                        for target in targets {
+                            self.onOrientationChanged?(target, orient)
+                        }
+                    }
                 }
             }
 
@@ -1313,6 +1322,12 @@ public final class MediaThumbnailGridView: NSView {
         for card in cardViews {
             card.refreshMediaThumbnail()
         }
+    }
+
+    public func scrollToItem(id: UUID) {
+        layoutSubtreeIfNeeded()
+        guard let card = cardViews.first(where: { $0.gridItem.id == id }) else { return }
+        scrollToVisible(card.frame.insetBy(dx: 0, dy: -8))
     }
 
     public func beginInlineRename(forItemId id: UUID, initialText: String, onCommit: @escaping (String) -> Void) {

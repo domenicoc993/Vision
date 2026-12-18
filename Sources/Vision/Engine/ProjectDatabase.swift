@@ -104,6 +104,7 @@ public struct TimelineClipData: Codable {
     public var priority: Int?
     public var isLocked: Bool?
     public var isApproved: Bool?
+    public var isDisabled: Bool?
     public var selectionSourceIn: Double?
     public var selectionSourceOut: Double?
     public var colorTag: String?
@@ -137,6 +138,7 @@ public struct TimelineClipData: Codable {
         self.priority = clip.priority
         self.isLocked = clip.isLocked ? true : nil
         self.isApproved = clip.isApproved ? true : nil
+        self.isDisabled = clip.isEnabled ? nil : true
         self.selectionSourceIn = clip.selectionSourceIn
         self.selectionSourceOut = clip.selectionSourceOut
         self.colorTag = clip.colorTag?.rawValue
@@ -175,6 +177,7 @@ public struct TimelineClipData: Codable {
             priority: priority,
             isLocked: isLocked ?? false,
             isApproved: isApproved ?? false,
+            isEnabled: !(isDisabled ?? false),
             selectionSourceIn: selectionSourceIn,
             selectionSourceOut: selectionSourceOut,
             colorTag: colorTag.flatMap { ClipColorTag(rawValue: $0) },
@@ -240,6 +243,7 @@ public struct TimelineModelData: Codable {
     public var isRippleTrimMode: Bool?
     public var isCageLockActive: Bool?
     public var isSelectionSourceConstrained: Bool?
+    public var isEmptyGapsHighlighted: Bool?
     public var rhythmicCages: [RhythmicCage]?
     public var detectedBPM: Double?
     public var beatIntervalMode: BeatIntervalMode?
@@ -261,6 +265,7 @@ public struct TimelineModelData: Codable {
         self.isRippleTrimMode = model.isRippleTrimMode
         self.isCageLockActive = model.isCageLockActive
         self.isSelectionSourceConstrained = model.isSelectionSourceConstrained
+        self.isEmptyGapsHighlighted = model.isEmptyGapsHighlighted
         self.rhythmicCages = model.rhythmicCages
         self.detectedBPM = model.detectedBPM
         self.beatIntervalMode = model.beatIntervalMode
@@ -285,6 +290,7 @@ public struct TimelineModelData: Codable {
         model.isRippleTrimMode = isRippleTrimMode ?? true
         model.isCageLockActive = isCageLockActive ?? true
         model.isSelectionSourceConstrained = isSelectionSourceConstrained ?? true
+        model.isEmptyGapsHighlighted = isEmptyGapsHighlighted ?? true
         model.rhythmicCages = rhythmicCages ?? []
         model.detectedBPM = detectedBPM
         if let savedMode = beatIntervalMode {
@@ -575,6 +581,8 @@ public final class ProjectDatabase: @unchecked Sendable {
     }
 
     public func saveDocumentImmediately(_ doc: ProjectDocumentData) {
+        pendingSaveWorkItem?.cancel()
+        pendingSaveWorkItem = nil
         dbQueue.sync { [weak self] in
             self?.upsertDocumentLocked(doc)
         }
@@ -751,17 +759,53 @@ public final class ProjectDatabase: @unchecked Sendable {
     }
 
     public func renameProject(id: UUID, newName: String) {
+        pendingSaveWorkItem?.cancel()
+        pendingSaveWorkItem = nil
+        let now = Date()
+        let nowTs = now.timeIntervalSince1970
         dbQueue.sync {
             guard db != nil else { return }
-            let sql = "UPDATE projects SET name = ?, updated_at = ? WHERE id = ?;"
-            var stmt: OpaquePointer?
-            if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
-                sqlite3_bind_text(stmt, 1, (newName as NSString).utf8String, -1, nil)
-                sqlite3_bind_double(stmt, 2, Date().timeIntervalSince1970)
-                sqlite3_bind_text(stmt, 3, (id.uuidString as NSString).utf8String, -1, nil)
-                _ = sqlite3_step(stmt)
+
+            var updatedJsonString: String? = nil
+            let fetchSQL = "SELECT project_json FROM projects WHERE id = ? LIMIT 1;"
+            var fetchStmt: OpaquePointer?
+            if sqlite3_prepare_v2(db, fetchSQL, -1, &fetchStmt, nil) == SQLITE_OK {
+                sqlite3_bind_text(fetchStmt, 1, (id.uuidString as NSString).utf8String, -1, nil)
+                if sqlite3_step(fetchStmt) == SQLITE_ROW,
+                   let jsonCStr = sqlite3_column_text(fetchStmt, 0),
+                   let data = String(cString: jsonCStr).data(using: .utf8),
+                   var doc = try? JSONDecoder().decode(ProjectDocumentData.self, from: data) {
+                    doc.name = newName
+                    doc.updatedAt = now
+                    if let encoded = try? JSONEncoder().encode(doc) {
+                        updatedJsonString = String(data: encoded, encoding: .utf8)
+                    }
+                }
             }
-            sqlite3_finalize(stmt)
+            sqlite3_finalize(fetchStmt)
+
+            if let newJson = updatedJsonString {
+                let sql = "UPDATE projects SET name = ?, updated_at = ?, project_json = ? WHERE id = ?;"
+                var stmt: OpaquePointer?
+                if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+                    sqlite3_bind_text(stmt, 1, (newName as NSString).utf8String, -1, nil)
+                    sqlite3_bind_double(stmt, 2, nowTs)
+                    sqlite3_bind_text(stmt, 3, (newJson as NSString).utf8String, -1, nil)
+                    sqlite3_bind_text(stmt, 4, (id.uuidString as NSString).utf8String, -1, nil)
+                    _ = sqlite3_step(stmt)
+                }
+                sqlite3_finalize(stmt)
+            } else {
+                let sql = "UPDATE projects SET name = ?, updated_at = ? WHERE id = ?;"
+                var stmt: OpaquePointer?
+                if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+                    sqlite3_bind_text(stmt, 1, (newName as NSString).utf8String, -1, nil)
+                    sqlite3_bind_double(stmt, 2, nowTs)
+                    sqlite3_bind_text(stmt, 3, (id.uuidString as NSString).utf8String, -1, nil)
+                    _ = sqlite3_step(stmt)
+                }
+                sqlite3_finalize(stmt)
+            }
         }
     }
 

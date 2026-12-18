@@ -383,7 +383,7 @@ public final class FCPXMLExporter {
                 assetStartTC: assetInfo.startTC,
                 clip: vClip,
                 linkedAudio: linkedA,
-                isVideoEnabled: v1Track?.isEnabled ?? true,
+                isVideoEnabled: (v1Track?.isEnabled ?? true) && vClip.isEnabled,
                 linkedAudioSrcCh: linkedCh
             ))
             cursorSec = cStart + cDur
@@ -422,12 +422,12 @@ public final class FCPXMLExporter {
         var connectedItems: [ConnectedEntry] = []
         for track in timeline.videoTracks where track.id >= 1 {
             for aligned in alignTrackClipsToFrameGrid(track.clips, seqFps: seqFps) {
-                connectedItems.append(ConnectedEntry(
+                    connectedItems.append(ConnectedEntry(
                     clip: aligned.clip,
                     startSeconds: aligned.startSeconds,
                     durationSeconds: aligned.durationSeconds,
                     lane: track.id,
-                    isEnabled: track.isEnabled,
+                    isEnabled: track.isEnabled && aligned.clip.isEnabled,
                     srcChSpec: "",
                     role: "video"
                 ))
@@ -447,7 +447,7 @@ public final class FCPXMLExporter {
                     startSeconds: aligned.startSeconds,
                     durationSeconds: aligned.durationSeconds,
                     lane: lane,
-                    isEnabled: track.isEnabled,
+                    isEnabled: track.isEnabled && aligned.clip.isEnabled,
                     srcChSpec: chSpec,
                     role: role
                 ))
@@ -513,8 +513,9 @@ public final class FCPXMLExporter {
                             indent: "                                                "
                         )
                         : ""
+                    let linkedEnabledFlag = (a1IsEnabled && linkedA.isEnabled) ? "1" : "0"
                     innerXML += """
-                                                <clip lane="-1" name="\(xmlEscape(linkedA.mediaItem.name))" offset="\(startStr)" start="\(aStartStr)" duration="\(nodeDurStr)" enabled="1" tcFormat="NDF">
+                                                <clip lane="-1" name="\(xmlEscape(linkedA.mediaItem.name))" offset="\(startStr)" start="\(aStartStr)" duration="\(nodeDurStr)" enabled="\(linkedEnabledFlag)" tcFormat="NDF">
                                                     <audio ref="\(aInfo.assetId)" offset="\(aAssetTCStr)" start="\(aAssetTCStr)" duration="\(aAssetDurStr)" srcCh="\(srcCh)" role="dialogue"/>
                     \(adjVol)\(aTimeMap)                            </clip>
 

@@ -14,6 +14,7 @@ public protocol MediaPoolDelegate: AnyObject {
     func didSelectMediaItemForSourcePreview(_ item: MediaItem)
     func didSelectMusicTrackForSourcePreview(_ track: MusicLibraryTrack)
     func didChangeMediaOrientation(_ item: MediaItem)
+    func didChangeMediaOrientations(_ items: [MediaItem])
     func didSelectSeekToClip(_ clip: TimelineClip)
     func didChangeSelectionFromGrid()
     func didReorderTimelineFromGrid()
@@ -30,10 +31,13 @@ public protocol MediaPoolDelegate: AnyObject {
     func didRelinkMediaItems(_ updatedItems: [MediaItem])
     func didToggleTimelineGridExpanded(_ isExpanded: Bool)
     func didRequestClipContextMenuFromGrid(_ clip: TimelineClip, event: NSEvent, sourceView: NSView, extraItems: [VisionMenuItem])
+    func didSelectTimelineGridClipForPreview(_ clip: TimelineClip, in gridTimeline: TimelineModel)
+    func didEditTimelineGridModel(_ gridTimeline: TimelineModel, actionTitle: String)
 }
 
 public let kMediaItemPasteboardType = NSPasteboard.PasteboardType("com.vision.mediaitem.id")
 public let kSelectionPasteboardType = NSPasteboard.PasteboardType("com.vision.selection.id")
+public let kTimelineSegmentPasteboardType = NSPasteboard.PasteboardType("com.vision.timeline.segments.v1")
 
 final class DragDropContainerView: NSView {
     var onURLsDropped: (([URL]) -> Void)?
@@ -222,10 +226,38 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
         !timelineGridContainer.isHidden
     }
 
+    public private(set) var isLinkedToActiveTimeline: Bool = true
+    private var customGridTimelineId: UUID? = nil
+    public private(set) var isGridCageViewEnabled: Bool = false
+
+    public var effectiveGridTimelineModel: TimelineModel? {
+        if isLinkedToActiveTimeline {
+            return timelineModel
+        }
+        if let cid = customGridTimelineId,
+           let matched = EditorProject.shared.timelines.first(where: { $0.id == cid }) {
+            return matched
+        }
+        return timelineModel
+    }
+
+    public var isGridShowingDifferentTimeline: Bool {
+        guard let g = effectiveGridTimelineModel, let active = timelineModel else { return false }
+        return g.id != active.id
+    }
+
+    public var timelineGridScreenFrame: NSRect {
+        guard isTimelineGridVisible, let win = timelineGridScrollView.window else { return .zero }
+        let inWin = timelineGridScrollView.convert(timelineGridScrollView.bounds, to: nil)
+        return win.convertToScreen(inWin)
+    }
+
     public var timelineModel: TimelineModel? {
         didSet {
-            timelineGridView.timelineModel = timelineModel
-            updateTrackPopUp()
+            if isLinkedToActiveTimeline {
+                customGridTimelineId = timelineModel?.id
+            }
+            refreshTimelineGrid()
             refreshUsageCache()
         }
     }
@@ -721,6 +753,9 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
     private let poolTabSwitchBtn = IconActionButton(toolTip: "Media Pool (clicca per passare a Timeline Grid)")
     private let gridExpandToggleBtn = IconActionButton(toolTip: "Espandi Timeline Grid verticalmente sulla sinistra")
     private var isGridExpanded: Bool = false
+    private let gridLinkBtn = IconActionButton(toolTip: "Link Timeline: attivo segue la timeline in basso; spento seleziona una timeline indipendente")
+    private let gridTimelinePillBtn = TimelinePillButton()
+    private let gridCagesToggleBtn = IconActionButton(toolTip: "Vista Gabbie (Raccolta Punti numerata sulle gabbie della timeline)")
     private let viewModeSwitchBtn = IconActionButton(toolTip: "Vista Elenco (clicca per Anteprime)")
     private let viewModeDivider = NSView()
     private let searchToggleBtn = IconActionButton(toolTip: "Cerca nel Media Pool")
@@ -762,6 +797,9 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
     private let timelineGridScrollView = NSScrollView()
     private let trackPopUp = VisionDropdownButton()
     private let gridInfoLabel = NSTextField(labelWithString: "")
+    private let gridQuickMarkerPill = NSView()
+    private let gridQuickMarkerLabel = NSTextField(labelWithString: "")
+    private let gridQuickFillBtn = FlatButton(title: "Quick")
     private let gridSizeIcon = NSImageView()
     private let gridSizeSlider = VisionSlider(value: 1.0, minValue: 0.75, maxValue: 1.25, defaultValue: 1.0)
 
@@ -1003,6 +1041,23 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
         gridDivider.heightAnchor.constraint(equalToConstant: 14).isActive = true
         gridHeaderStack.addArrangedSubview(gridDivider)
 
+        gridLinkBtn.translatesAutoresizingMaskIntoConstraints = false
+        gridLinkBtn.image = Lucide.template(.link, size: 15)
+        gridLinkBtn.activeTintColor = .systemCyan
+        gridLinkBtn.isToggleActive = true
+        gridLinkBtn.target = self
+        gridLinkBtn.action = #selector(onGridLinkToggleClicked)
+        gridLinkBtn.widthAnchor.constraint(equalToConstant: 24).isActive = true
+        gridLinkBtn.heightAnchor.constraint(equalToConstant: 24).isActive = true
+        gridHeaderStack.addArrangedSubview(gridLinkBtn)
+
+        gridTimelinePillBtn.translatesAutoresizingMaskIntoConstraints = false
+        gridTimelinePillBtn.onClicked = { [weak self] in
+            self?.onGridTimelinePillClicked()
+        }
+        gridTimelinePillBtn.isHidden = true
+        gridHeaderStack.addArrangedSubview(gridTimelinePillBtn)
+
         let trackLabel = NSTextField(labelWithString: "Traccia:")
         trackLabel.translatesAutoresizingMaskIntoConstraints = false
         trackLabel.font = NSFont.systemFont(ofSize: 11, weight: .bold)
@@ -1014,12 +1069,52 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
         trackPopUp.widthAnchor.constraint(equalToConstant: 75).isActive = true
         gridHeaderStack.addArrangedSubview(trackPopUp)
 
+        gridCagesToggleBtn.translatesAutoresizingMaskIntoConstraints = false
+        gridCagesToggleBtn.image = Lucide.template(.tally3, size: 15)
+        gridCagesToggleBtn.activeTintColor = .systemCyan
+        gridCagesToggleBtn.isToggleActive = false
+        gridCagesToggleBtn.target = self
+        gridCagesToggleBtn.action = #selector(onGridCagesToggleClicked)
+        gridCagesToggleBtn.widthAnchor.constraint(equalToConstant: 24).isActive = true
+        gridCagesToggleBtn.heightAnchor.constraint(equalToConstant: 24).isActive = true
+        gridHeaderStack.addArrangedSubview(gridCagesToggleBtn)
+
         gridInfoLabel.translatesAutoresizingMaskIntoConstraints = false
         gridInfoLabel.font = NSFont.systemFont(ofSize: 11)
         gridInfoLabel.textColor = .secondaryLabelColor
         gridInfoLabel.lineBreakMode = .byTruncatingTail
         gridInfoLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         gridHeaderStack.addArrangedSubview(gridInfoLabel)
+
+        gridQuickMarkerPill.translatesAutoresizingMaskIntoConstraints = false
+        gridQuickMarkerPill.wantsLayer = true
+        gridQuickMarkerPill.layer?.cornerRadius = 5
+        gridQuickMarkerPill.layer?.borderWidth = 1.0
+        gridQuickMarkerPill.isHidden = true
+
+        gridQuickMarkerLabel.translatesAutoresizingMaskIntoConstraints = false
+        gridQuickMarkerLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .bold)
+        gridQuickMarkerLabel.alignment = .center
+        gridQuickMarkerPill.addSubview(gridQuickMarkerLabel)
+        NSLayoutConstraint.activate([
+            gridQuickMarkerPill.heightAnchor.constraint(equalToConstant: 20),
+            gridQuickMarkerLabel.leadingAnchor.constraint(equalTo: gridQuickMarkerPill.leadingAnchor, constant: 6),
+            gridQuickMarkerLabel.trailingAnchor.constraint(equalTo: gridQuickMarkerPill.trailingAnchor, constant: -6),
+            gridQuickMarkerLabel.centerYAnchor.constraint(equalTo: gridQuickMarkerPill.centerYAnchor)
+        ])
+        gridHeaderStack.addArrangedSubview(gridQuickMarkerPill)
+
+        gridQuickFillBtn.translatesAutoresizingMaskIntoConstraints = false
+        gridQuickFillBtn.image = Lucide.template(.zap, size: 12)
+        gridQuickFillBtn.imagePosition = .imageLeading
+        gridQuickFillBtn.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        gridQuickFillBtn.isAccentActive = true
+        gridQuickFillBtn.target = self
+        gridQuickFillBtn.action = #selector(onGridQuickFillClicked)
+        gridQuickFillBtn.toolTip = "Quick Fill: riempie le gabbie vuote con le sezioni centrate sui marcatori M in ordine (appende eventuali eccedenze)"
+        gridQuickFillBtn.heightAnchor.constraint(equalToConstant: 22).isActive = true
+        gridQuickFillBtn.isHidden = true
+        gridHeaderStack.addArrangedSubview(gridQuickFillBtn)
 
         tabsStack.addArrangedSubview(gridHeaderStack)
 
@@ -1437,6 +1532,9 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
                 self?.setClipOrientation(at: idx, orientation: orient)
             }
         }
+        gridView.onOrientationsChanged = { [weak self] items, orient in
+            self?.setClipOrientations(for: items.map(\.id), orientation: orient)
+        }
         gridView.onMoveItemToFolder = { [weak self] itemId, targetFolderId in
             EditorProject.shared.moveItem(itemId, toFolder: targetFolderId)
             self?.refreshMediaPoolDisplay()
@@ -1597,26 +1695,63 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
         container.addSubview(timelineGridScrollView)
 
         timelineGridView.onClipSelected = { [weak self] clip in
-            self?.delegate?.didActivateSection(.mediaPool)
-            self?.delegate?.didSelectSeekToClip(clip)
+            guard let self = self else { return }
+            self.delegate?.didActivateSection(.mediaPool)
+            if self.isGridShowingDifferentTimeline, let gridTL = self.effectiveGridTimelineModel {
+                self.delegate?.didSelectTimelineGridClipForPreview(clip, in: gridTL)
+            } else {
+                self.delegate?.didSelectSeekToClip(clip)
+            }
         }
         timelineGridView.onSelectionChanged = { [weak self] in
             self?.delegate?.didChangeSelectionFromGrid()
         }
         timelineGridView.onReorderCommitted = { [weak self] in
-            self?.delegate?.didReorderTimelineFromGrid()
-            self?.updateTimelineGridInfo()
+            guard let self = self else { return }
+            if let gridTL = self.effectiveGridTimelineModel {
+                self.delegate?.didEditTimelineGridModel(gridTL, actionTitle: "Riordina Clip in Timeline Grid")
+            } else {
+                self.delegate?.didReorderTimelineFromGrid()
+            }
+            self.updateTimelineGridInfo()
         }
         timelineGridView.onSectionActivated = { [weak self] in
             self?.delegate?.didActivateSection(.mediaPool)
         }
+        timelineGridView.onDropSegmentsAtSlot = { [weak self] payloads, slot, trackIdx in
+            guard let self = self, let gridTL = self.effectiveGridTimelineModel else { return }
+            let resolved = self.resolveSegmentPayloads(payloads)
+            if !resolved.isEmpty,
+               gridTL.insertSegmentPayloadsSequentially(resolved, atSlot: slot, trackIndex: trackIdx) {
+                self.delegate?.didEditTimelineGridModel(gridTL, actionTitle: "Copia Spezzoni in Timeline Grid")
+                self.refreshTimelineGrid()
+            }
+        }
+        timelineGridView.onDropSegmentsIntoCage = { [weak self] payloads, cageIdx, trackIdx in
+            guard let self = self, let gridTL = self.effectiveGridTimelineModel else { return }
+            let resolved = self.resolveSegmentPayloads(payloads)
+            if !resolved.isEmpty,
+               gridTL.insertSegmentPayloadsIntoCages(resolved, startingAtCageIndex: cageIdx, trackIndex: trackIdx) {
+                self.delegate?.didEditTimelineGridModel(gridTL, actionTitle: "Inserisci Spezzone in Gabbia #\(cageIdx)")
+                self.refreshTimelineGrid()
+            }
+        }
         timelineGridView.onDropMediaIdsAtSlot = { [weak self] ids, slot, trackIdx in
-            guard let self = self else { return }
+            guard let self = self, let gridTL = self.effectiveGridTimelineModel else { return }
             let items = ids.compactMap { self.mediaItem(for: $0) }
             if !items.isEmpty,
-               self.timelineModel?.insertMediaItemsSequentially(items, atSlot: slot, trackIndex: trackIdx) == true {
-                self.delegate?.didReorderTimelineFromGrid()
-                self.updateTimelineGridInfo()
+               gridTL.insertMediaItemsSequentially(items, atSlot: slot, trackIndex: trackIdx) {
+                self.delegate?.didEditTimelineGridModel(gridTL, actionTitle: "Inserisci Clip in Timeline Grid")
+                self.refreshTimelineGrid()
+            }
+        }
+        timelineGridView.onDropMediaIdsIntoCage = { [weak self] ids, cageIdx, trackIdx in
+            guard let self = self, let gridTL = self.effectiveGridTimelineModel else { return }
+            let items = ids.compactMap { self.mediaItem(for: $0) }
+            if !items.isEmpty,
+               gridTL.insertMediaItemsIntoCages(items, startingAtCageIndex: cageIdx, trackIndex: trackIdx) {
+                self.delegate?.didEditTimelineGridModel(gridTL, actionTitle: "Inserisci Clip in Gabbia #\(cageIdx)")
+                self.refreshTimelineGrid()
             }
         }
         timelineGridView.onDropURLsAtSlot = { [weak self] urls, slot, trackIdx in
@@ -1624,28 +1759,83 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
             let supported = urls.filter { Self.isSupportedMediaURL($0) }
             guard !supported.isEmpty else { return }
             self.importURLs(supported, targetFolderId: EditorProject.shared.activeFolderId) { [weak self] items in
-                guard let self = self, !items.isEmpty else { return }
-                if self.timelineModel?.insertMediaItemsSequentially(items, atSlot: slot, trackIndex: trackIdx) == true {
-                    self.delegate?.didReorderTimelineFromGrid()
-                    self.updateTimelineGridInfo()
+                guard let self = self, !items.isEmpty, let gridTL = self.effectiveGridTimelineModel else { return }
+                if gridTL.insertMediaItemsSequentially(items, atSlot: slot, trackIndex: trackIdx) {
+                    self.delegate?.didEditTimelineGridModel(gridTL, actionTitle: "Importa Clip in Timeline Grid")
+                    self.refreshTimelineGrid()
+                }
+            }
+        }
+        timelineGridView.onDropURLsIntoCage = { [weak self] urls, cageIdx, trackIdx in
+            guard let self = self else { return }
+            let supported = urls.filter { Self.isSupportedMediaURL($0) }
+            guard !supported.isEmpty else { return }
+            self.importURLs(supported, targetFolderId: EditorProject.shared.activeFolderId) { [weak self] items in
+                guard let self = self, !items.isEmpty, let gridTL = self.effectiveGridTimelineModel else { return }
+                if gridTL.insertMediaItemsIntoCages(items, startingAtCageIndex: cageIdx, trackIndex: trackIdx) {
+                    self.delegate?.didEditTimelineGridModel(gridTL, actionTitle: "Importa Clip in Gabbia #\(cageIdx)")
+                    self.refreshTimelineGrid()
                 }
             }
         }
         timelineGridView.onDropSelectionAtSlot = { [weak self] selId, slot, trackIdx in
             guard let self = self,
+                  let gridTL = self.effectiveGridTimelineModel,
                   let sel = EditorProject.shared.selectionTimelines.first(where: { $0.id == selId }) else { return }
-            let mediaList = sel.videoTracks.first?.clips.map(\.mediaItem) ?? []
-            if !mediaList.isEmpty,
-               self.timelineModel?.insertMediaItemsSequentially(mediaList, atSlot: slot, trackIndex: trackIdx) == true {
-                self.delegate?.didReorderTimelineFromGrid()
-                self.updateTimelineGridInfo()
+            let selClips = sel.videoTracks.first?.clips ?? []
+            let payloads = sel.makeSegmentPayloads(for: selClips.map(\.id))
+            let resolved = self.resolveSegmentPayloads(payloads, fallbackClips: selClips)
+            if !resolved.isEmpty,
+               gridTL.insertSegmentPayloadsSequentially(resolved, atSlot: slot, trackIndex: trackIdx) {
+                self.delegate?.didEditTimelineGridModel(gridTL, actionTitle: "Inserisci Selezione in Timeline Grid")
+                self.refreshTimelineGrid()
             }
         }
+        timelineGridView.onDropSelectionIntoCage = { [weak self] selId, cageIdx, trackIdx in
+            guard let self = self,
+                  let gridTL = self.effectiveGridTimelineModel,
+                  let sel = EditorProject.shared.selectionTimelines.first(where: { $0.id == selId }) else { return }
+            let selClips = sel.videoTracks.first?.clips ?? []
+            let payloads = sel.makeSegmentPayloads(for: selClips.map(\.id))
+            let resolved = self.resolveSegmentPayloads(payloads, fallbackClips: selClips)
+            if !resolved.isEmpty,
+               gridTL.insertSegmentPayloadsIntoCages(resolved, startingAtCageIndex: cageIdx, trackIndex: trackIdx) {
+                self.delegate?.didEditTimelineGridModel(gridTL, actionTitle: "Inserisci Selezione in Gabbia #\(cageIdx)")
+                self.refreshTimelineGrid()
+            }
+        }
+        timelineGridView.onMoveClipIntoCage = { [weak self] clipId, targetCageIdx, trackIdx in
+            guard let self = self, let gridTL = self.effectiveGridTimelineModel else { return false }
+            if gridTL.moveClipToEmptyGridCage(clipId: clipId, toCageIndex: targetCageIdx, trackIndex: trackIdx) {
+                self.delegate?.didEditTimelineGridModel(gridTL, actionTitle: "Sposta Clip in Gabbia #\(targetCageIdx)")
+                self.refreshTimelineGrid()
+                return true
+            }
+            return false
+        }
+        timelineGridView.onOptionDuplicateAtSlot = { [weak self] clipIds, slot, trackIdx in
+            guard let self = self, let gridTL = self.effectiveGridTimelineModel else { return false }
+            if gridTL.duplicateClipsSequentiallyFromGrid(clipIds: clipIds, atSlot: slot, trackIndex: trackIdx) {
+                self.delegate?.didEditTimelineGridModel(gridTL, actionTitle: clipIds.count > 1 ? "Copia Clip in Timeline Grid (⌥+Drag)" : "Copia Clip in Timeline Grid (⌥+Drag)")
+                self.refreshTimelineGrid()
+                return true
+            }
+            return false
+        }
+        timelineGridView.onOptionDuplicateIntoCage = { [weak self] clipId, targetCageIdx, trackIdx in
+            guard let self = self, let gridTL = self.effectiveGridTimelineModel else { return false }
+            if gridTL.duplicateClipIntoEmptyGridCage(clipId: clipId, toCageIndex: targetCageIdx, trackIndex: trackIdx) {
+                self.delegate?.didEditTimelineGridModel(gridTL, actionTitle: "Copia Clip in Gabbia #\(targetCageIdx + 1) (⌥+Drag)")
+                self.refreshTimelineGrid()
+                return true
+            }
+            return false
+        }
         timelineGridView.onDeleteSelectedFromGrid = { [weak self] in
-            guard let self = self else { return }
-            self.timelineModel?.removeSelectedClips()
-            self.delegate?.didReorderTimelineFromGrid()
-            self.updateTimelineGridInfo()
+            guard let self = self, let gridTL = self.effectiveGridTimelineModel else { return }
+            gridTL.removeSelectedClipsWithoutRipple()
+            self.delegate?.didEditTimelineGridModel(gridTL, actionTitle: "Elimina Clip con Scarto da Grid")
+            self.refreshTimelineGrid()
         }
         timelineGridView.onClipContextMenuRequested = { [weak self] clip, event, sourceView, extraItems in
             self?.delegate?.didRequestClipContextMenuFromGrid(clip, event: event, sourceView: sourceView, extraItems: extraItems)
@@ -1728,6 +1918,10 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
 
     public func revealClipInTimelineGrid(clipId: UUID, trackIndex: Int) {
         delegate?.didActivateSection(.mediaPool)
+        if !isLinkedToActiveTimeline {
+            isLinkedToActiveTimeline = true
+            customGridTimelineId = timelineModel?.id
+        }
         if !isTimelineGridVisible {
             setTimelineGridVisible(true)
         }
@@ -2459,14 +2653,14 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
             })
 
             if media.hasVideo {
+                let targetOrientIds = targetItems.filter(\.hasVideo).map(\.id)
+                let orientTitle = targetOrientIds.count > 1 ? "Orientamento \(targetOrientIds.count) clip" : "Orientamento clip"
                 let orientChildren: [VisionMenuItem] = ClipOrientation.allCases.map { orient in
                     .action(title: orient.rawValue, isSelected: media.orientation == orient) { [weak self] in
-                        if let idx = self?.mediaItems.firstIndex(where: { $0.id == media.id }) {
-                            self?.setClipOrientation(at: idx, orientation: orient)
-                        }
+                        self?.setClipOrientations(for: targetOrientIds, orientation: orient)
                     }
                 }
-                items.append(.submenu(title: "Orientamento clip", icon: .rotateCw, items: orientChildren))
+                items.append(.submenu(title: orientTitle, icon: .rotateCw, items: orientChildren))
             }
 
             if targetItems.count == 1 && !isPartOfMultiSelection {
@@ -3457,9 +3651,61 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
 
     private func setClipOrientation(at row: Int, orientation: ClipOrientation) {
         guard row >= 0 && row < mediaItems.count else { return }
-        mediaItems[row].orientation = orientation
+        setClipOrientations(for: [mediaItems[row].id], orientation: orientation)
+    }
+
+    public func setClipOrientations(for itemIds: [UUID], orientation: ClipOrientation) {
+        let idSet = Set(itemIds)
+        var updated: [MediaItem] = []
+        for idx in mediaItems.indices where idSet.contains(mediaItems[idx].id) {
+            mediaItems[idx].orientation = orientation
+            updated.append(mediaItems[idx])
+        }
+        guard !updated.isEmpty else { return }
         refreshMediaPoolDisplay()
-        delegate?.didChangeMediaOrientation(mediaItems[row])
+        if updated.count == 1 {
+            delegate?.didChangeMediaOrientation(updated[0])
+        } else {
+            delegate?.didChangeMediaOrientations(updated)
+        }
+    }
+
+    public func revealMediaItemInPool(_ item: MediaItem) {
+        delegate?.didActivateSection(.mediaPool)
+        if isTimelineGridVisible {
+            setTimelineGridVisible(false)
+        }
+
+        let targetId = mediaItems.first(where: { $0.id == item.id || $0.url == item.url })?.id ?? item.id
+        if let containingFolder = EditorProject.shared.folders.first(where: { $0.itemIds.contains(targetId) }) {
+            selectSidebarBins(includeProjectRoot: false, folderIds: [containingFolder.id])
+        } else {
+            selectSidebarBins(includeProjectRoot: true, folderIds: [])
+        }
+
+        if !currentListItems.contains(where: {
+            if case .media(let m) = $0 { return m.id == targetId }
+            return false
+        }) {
+            if !searchQuery.isEmpty {
+                searchQuery = ""
+            }
+        }
+
+        if let row = currentListItems.firstIndex(where: {
+            if case .media(let m) = $0 { return m.id == targetId }
+            return false
+        }) {
+            contentTableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+            contentTableView.scrollRowToVisible(row)
+        }
+        gridView.selectedItemIds = [targetId]
+        DispatchQueue.main.async { [weak self] in
+            self?.gridView.scrollToItem(id: targetId)
+        }
+        if let found = mediaItem(for: targetId) {
+            delegate?.didSelectMediaItemForSourcePreview(found)
+        }
     }
 
     public func processDroppedURLs(_ urls: [URL], targetFolderId: UUID? = nil) {
@@ -3618,8 +3864,73 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
     }
 
     // MARK: - Timeline Grid Tab Logic
+    public func setLinkedToActiveTimeline(_ linked: Bool, customTimelineId: UUID? = nil) {
+        isLinkedToActiveTimeline = linked
+        if linked {
+            customGridTimelineId = timelineModel?.id
+        } else if let cid = customTimelineId {
+            customGridTimelineId = cid
+        } else if customGridTimelineId == nil || customGridTimelineId == timelineModel?.id {
+            if let alternate = EditorProject.shared.timelines.first(where: { $0.id != timelineModel?.id }) {
+                customGridTimelineId = alternate.id
+            } else {
+                customGridTimelineId = timelineModel?.id
+            }
+        }
+        refreshTimelineGrid()
+    }
+
+    public func setGridCageViewEnabled(_ enabled: Bool) {
+        let canUseCages = !(effectiveGridTimelineModel?.isSelection ?? true)
+        isGridCageViewEnabled = canUseCages ? enabled : false
+        refreshTimelineGrid()
+    }
+
+    @objc private func onGridLinkToggleClicked() {
+        delegate?.didActivateSection(.mediaPool)
+        setLinkedToActiveTimeline(!isLinkedToActiveTimeline)
+    }
+
+    @objc private func onGridCagesToggleClicked() {
+        delegate?.didActivateSection(.mediaPool)
+        setGridCageViewEnabled(!isGridCageViewEnabled)
+    }
+
+    private func onGridTimelinePillClicked() {
+        delegate?.didActivateSection(.mediaPool)
+        let currentGridId = effectiveGridTimelineModel?.id
+        let menuItems: [VisionMenuItem] = EditorProject.shared.timelines.map { tl in
+            .action(
+                title: tl.isSelection ? "\(tl.name) (Selezione)" : tl.name,
+                icon: tl.isSelection ? .sparkles : .clapperboard,
+                iconColor: tl.isSelection ? .systemPurple : .systemCyan,
+                isSelected: tl.id == currentGridId
+            ) { [weak self] in
+                guard let self = self else { return }
+                self.setLinkedToActiveTimeline(false, customTimelineId: tl.id)
+            }
+        }
+        VisionMenu(items: menuItems).show(below: gridTimelinePillBtn)
+    }
+
+    private func resolveSegmentPayloads(
+        _ payloads: [DraggedTimelineSegmentPayload],
+        fallbackClips: [TimelineClip] = []
+    ) -> [(payload: DraggedTimelineSegmentPayload, mediaItem: MediaItem)] {
+        payloads.compactMap { p in
+            let item = mediaItem(for: p.mediaItemId)
+                ?? mediaItem(for: p.mediaFileURL)
+                ?? fallbackClips.first(where: { $0.id == p.sourceClipId })?.mediaItem
+            guard let resolved = item else { return nil }
+            return (p, resolved)
+        }
+    }
+
     private func updateTrackPopUp() {
-        guard let model = timelineModel else { return }
+        guard let model = effectiveGridTimelineModel else { return }
+        if timelineGridView.selectedTrackIndex >= model.videoTracks.count {
+            timelineGridView.selectedTrackIndex = max(0, model.videoTracks.count - 1)
+        }
         trackPopUp.setItems(model.videoTracks.map { $0.name })
         if model.videoTracks.count > timelineGridView.selectedTrackIndex {
             trackPopUp.selectItem(at: timelineGridView.selectedTrackIndex)
@@ -3631,11 +3942,36 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
         let idx = trackPopUp.selectedIndex
         if idx >= 0 {
             timelineGridView.selectedTrackIndex = idx
+            timelineGridView.reloadData()
             updateTimelineGridInfo()
         }
     }
 
     public func refreshTimelineGrid() {
+        let gridTL = effectiveGridTimelineModel
+        if let gridTL, gridTL.isSelection && isGridCageViewEnabled {
+            isGridCageViewEnabled = false
+        }
+
+        gridLinkBtn.isToggleActive = isLinkedToActiveTimeline
+        gridTimelinePillBtn.isHidden = isLinkedToActiveTimeline
+        if let gridTL, !isLinkedToActiveTimeline {
+            gridTimelinePillBtn.configure(
+                name: gridTL.name,
+                isSelection: gridTL.isSelection,
+                isCompare: gridTL.isTemporaryCompare,
+                showDropdownIndicator: true
+            )
+        }
+
+        let showCagesToggle = !(gridTL?.isSelection ?? true)
+        gridCagesToggleBtn.isHidden = !showCagesToggle
+        gridCagesToggleBtn.isToggleActive = isGridCageViewEnabled && showCagesToggle
+
+        timelineGridView.timelineModel = gridTL
+        timelineGridView.isCageViewActive = isGridCageViewEnabled && showCagesToggle
+        timelineGridView.allowCrossTimelineDragOut = isGridShowingDifferentTimeline
+
         updateTrackPopUp()
         timelineGridView.reloadData()
         updateTimelineGridInfo()
@@ -3652,7 +3988,76 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
         }
     }
 
+    public var isQuickFillUIVisible: Bool {
+        !gridQuickFillBtn.isHidden && !gridQuickMarkerPill.isHidden
+    }
+
+    public var currentQuickFillMarkerCount: Int {
+        timelineModel?.quickFillMarkerCount() ?? 0
+    }
+
+    public var currentQuickFillMarkerColor: NSColor? {
+        guard !gridQuickMarkerPill.isHidden else { return nil }
+        return gridQuickMarkerLabel.textColor
+    }
+
+    @objc private func onGridQuickFillClicked() {
+        delegate?.didActivateSection(.mediaPool)
+        _ = performQuickFillFromActiveTimeline()
+    }
+
+    @discardableResult
+    public func performQuickFillFromActiveTimeline() -> QuickFillResult? {
+        guard let sourceTL = timelineModel,
+              let gridTL = effectiveGridTimelineModel,
+              sourceTL.id != gridTL.id else {
+            return nil
+        }
+        let segments = sourceTL.collectOrderedQuickFillMarkerSegments()
+        guard !segments.isEmpty else { return nil }
+        guard let result = gridTL.quickFillFromMarkerSegments(segments, trackIndex: timelineGridView.selectedTrackIndex) else {
+            return nil
+        }
+        delegate?.didEditTimelineGridModel(gridTL, actionTitle: "Quick Fill Marcatori da \(sourceTL.name)")
+        refreshTimelineGrid()
+        DebugLogger.shared.log(
+            "Quick Fill completato: \(result.filledCagesCount) gabbie riempite (\(result.filledCagesCount + (result.totalCagesCount - result.filledCagesCount - result.emptyCagesRemaining))/\(result.totalCagesCount)), \(result.appendedCount) append in coda (\(result.totalMarkersUsed) marcatori usati).",
+            level: .info
+        )
+        return result
+    }
+
     private func updateTimelineGridInfo() {
+        if timelineGridView.isShowingCageGrid {
+            let slots = timelineGridView.currentCageSlots
+            let totalCages = slots.count
+            let occupied = slots.filter { $0.clip != nil }.count
+            gridInfoLabel.stringValue = "\(occupied)/\(totalCages) gabbie piene"
+
+            let showQuick = isGridShowingDifferentTimeline && totalCages > 0
+            gridQuickMarkerPill.isHidden = !showQuick
+            gridQuickFillBtn.isHidden = !showQuick
+            if showQuick {
+                let markerCount = timelineModel?.quickFillMarkerCount() ?? 0
+                let statusColor: NSColor
+                if markerCount < totalCages {
+                    statusColor = .systemYellow
+                } else if markerCount == totalCages {
+                    statusColor = .systemGreen
+                } else {
+                    statusColor = .systemRed
+                }
+                gridQuickMarkerLabel.stringValue = "\(markerCount) M"
+                gridQuickMarkerLabel.textColor = statusColor
+                gridQuickMarkerPill.layer?.backgroundColor = statusColor.withAlphaComponent(0.15).cgColor
+                gridQuickMarkerPill.layer?.borderColor = statusColor.withAlphaComponent(0.55).cgColor
+                gridQuickMarkerPill.toolTip = "\(markerCount) marcatori M nella timeline sorgente vs \(totalCages) gabbie totali nella Grid (Giallo <, Verde =, Rosso >)"
+                gridQuickFillBtn.isEnabled = markerCount > 0
+            }
+            return
+        }
+        gridQuickMarkerPill.isHidden = true
+        gridQuickFillBtn.isHidden = true
         let clips = timelineGridView.currentClips
         var totalSec: Double = 0
         for c in clips {

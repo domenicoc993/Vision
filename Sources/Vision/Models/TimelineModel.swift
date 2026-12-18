@@ -118,6 +118,68 @@ public enum AutoFillOverflowMode: Int, CaseIterable {
     }
 }
 
+public struct DraggedTimelineSegmentPayload: Codable, Sendable {
+    public let sourceTimelineId: UUID
+    public let mediaItemId: UUID
+    public let mediaURLPath: String
+    public let sourceClipId: UUID
+    public let isVideo: Bool
+    public let sourceInSeconds: Double
+    public let sourceOutSeconds: Double
+    public let speed: Double
+    public let orientationRaw: String
+    public let markers: [Double]
+    public let priority: Int?
+    public let colorTagRaw: String?
+    public let volumeDb: Double
+    public let fadeInSeconds: Double
+    public let fadeOutSeconds: Double
+    public let exposureOffset: Double
+    public let wbTemp: Double
+    public let wbTint: Double
+    public let contrastLum: Double
+    public let contrastNorm: Double
+    public let hsvSaturation: Double
+    public let linkedAudioSourceInSeconds: Double?
+    public let linkedAudioSourceOutSeconds: Double?
+    public let linkedAudioVolumeDb: Double?
+    public let linkedAudioFadeIn: Double?
+    public let linkedAudioFadeOut: Double?
+
+    public var durationSeconds: Double {
+        max(0.05, (sourceOutSeconds - sourceInSeconds) / max(0.01, speed))
+    }
+
+    public var isAudioOnly: Bool {
+        !isVideo
+    }
+
+    public var mediaFileURL: URL {
+        URL(fileURLWithPath: mediaURLPath)
+    }
+}
+
+public struct GridCageSlot {
+    public let cage: RhythmicCage
+    public let clip: TimelineClip?
+    public let isContinuation: Bool
+}
+
+public struct QuickFillMarkerSegment {
+    public let payload: DraggedTimelineSegmentPayload
+    public let mediaItem: MediaItem
+    public let anchorMarkerSeconds: Double
+}
+
+public struct QuickFillResult {
+    public let filledCagesCount: Int
+    public let appendedCount: Int
+    public let totalMarkersUsed: Int
+    public let emptyCagesRemaining: Int
+    public let markerCount: Int
+    public let totalCagesCount: Int
+}
+
 public struct AutoFillForecast {
     public let totalTargetCages: Int
     public let lockedCagesCount: Int
@@ -132,6 +194,12 @@ public struct AutoFillForecast {
     public let predictedFilledCount: Int
     public let predictedEmptyCount: Int
     public let startingCageNumber: Int // 1-based index in full cage list
+    public let averageCageDurationSeconds: Double
+    public let availableCagesDurationSeconds: Double
+    public let singleSliceEstimatedSeconds: Double
+    public let singleSliceEstimatedCount: Int
+    public let multiSliceEstimatedSeconds: Double
+    public let multiSliceEstimatedCount: Int
 }
 
 public struct AutoFillResult {
@@ -925,6 +993,18 @@ public final class TimelineModel {
     }
 
     private func simulateFreeGridReorder(movingClipIds: Set<UUID>, toSlot slot: Int, clips: [TimelineClip]) -> [TimelineClip]? {
+        // Preserva sempre i vuoti esistenti (incluso un eventuale vuoto iniziale es. per titoli e gli spazi tra le clip).
+        let sortedOriginals = clips.sorted { CMTimeCompare($0.timelineStart, $1.timelineStart) < 0 }
+        let leadingGap: CMTime = sortedOriginals.first.map { max(.zero, $0.timelineStart) } ?? .zero
+        var slotGaps: [CMTime] = []
+        if sortedOriginals.count > 1 {
+            slotGaps.reserveCapacity(sortedOriginals.count - 1)
+            for i in 0..<(sortedOriginals.count - 1) {
+                let g = CMTimeSubtract(sortedOriginals[i + 1].timelineStart, sortedOriginals[i].timelineEnd)
+                slotGaps.append(CMTimeCompare(g, .zero) > 0 ? g : .zero)
+            }
+        }
+
         // Verifica per ogni gruppo di clip bloccate che le clip sbloccate spostate davanti a una clip bloccata ci stiano entro il suo timelineStart
         var movingClips: [TimelineClip] = []
         var baseClips: [TimelineClip] = []
@@ -942,22 +1022,85 @@ public final class TimelineModel {
         let insertAt = max(0, min(baseClips.count, slot - removedBefore))
         baseClips.insert(contentsOf: movingClips, at: insertAt)
 
-        // Ricostruisci posizioni temporali mantenendo ogni clip isEffectivelyLocked fissa al suo timelineStart originale
+        // Ricostruisci le posizioni temporali preservando i vuoti originali e lasciando fisse le clip bloccate/approvate.
         var result = baseClips
-        var cursor: CMTime = .zero
-        for i in 0..<result.count {
-            if result[i].isEffectivelyLocked {
-                if CMTimeCompare(cursor, result[i].timelineStart) > 0 {
-                    let overlapSec = CMTimeGetSeconds(CMTimeSubtract(cursor, result[i].timelineStart))
-                    if overlapSec > 0.01 {
-                        return nil
-                    }
-                }
-                cursor = result[i].timelineEnd
-            } else {
+        let hasLocked = result.contains { $0.isEffectivelyLocked }
+        if !hasLocked {
+            var cursor = leadingGap
+            for i in 0..<result.count {
                 result[i].timelineStart = cursor
                 cursor = CMTimeAdd(cursor, result[i].duration)
+                if i < slotGaps.count {
+                    cursor = CMTimeAdd(cursor, slotGaps[i])
+                }
             }
+            return result
+        }
+
+        var idx = 0
+        while idx < result.count {
+            if result[idx].isEffectivelyLocked {
+                idx += 1
+                continue
+            }
+
+            let spanStart = idx
+            var spanEnd = idx
+            while spanEnd < result.count && !result[spanEnd].isEffectivelyLocked {
+                spanEnd += 1
+            }
+
+            let baseCursor: CMTime = (spanStart == 0) ? leadingGap : result[spanStart - 1].timelineEnd
+            let entryGap: CMTime = (spanStart > 0 && (spanStart - 1) < slotGaps.count) ? slotGaps[spanStart - 1] : .zero
+            let startWithEntryGap = CMTimeAdd(baseCursor, entryGap)
+
+            var sumDurs: CMTime = .zero
+            var sumInternalGaps: CMTime = .zero
+            for k in spanStart..<spanEnd {
+                sumDurs = CMTimeAdd(sumDurs, result[k].duration)
+                if k < spanEnd - 1 && k < slotGaps.count {
+                    sumInternalGaps = CMTimeAdd(sumInternalGaps, slotGaps[k])
+                }
+            }
+
+            if spanEnd < result.count {
+                let lockedStart = result[spanEnd].timelineStart
+                let slack = CMTimeGetSeconds(CMTimeSubtract(lockedStart, baseCursor)) - CMTimeGetSeconds(sumDurs)
+                if slack < -0.01 {
+                    return nil
+                }
+
+                // Scegli quanto dei vuoti originali entra prima della clip bloccata senza causare sovrapposizioni
+                var cursor = startWithEntryGap
+                let totalWithGaps = CMTimeGetSeconds(CMTimeAdd(CMTimeAdd(startWithEntryGap, sumDurs), sumInternalGaps))
+                if totalWithGaps <= CMTimeGetSeconds(lockedStart) + 0.01 {
+                    for k in spanStart..<spanEnd {
+                        result[k].timelineStart = cursor
+                        cursor = CMTimeAdd(cursor, result[k].duration)
+                        if k < spanEnd - 1 && k < slotGaps.count {
+                            cursor = CMTimeAdd(cursor, slotGaps[k])
+                        }
+                    }
+                } else {
+                    let tightWithEntry = CMTimeGetSeconds(CMTimeAdd(startWithEntryGap, sumDurs)) <= CMTimeGetSeconds(lockedStart) + 0.01
+                    cursor = tightWithEntry ? startWithEntryGap : baseCursor
+                    for k in spanStart..<spanEnd {
+                        result[k].timelineStart = cursor
+                        cursor = CMTimeAdd(cursor, result[k].duration)
+                    }
+                }
+            } else {
+                var cursor = startWithEntryGap
+                for k in spanStart..<spanEnd {
+                    result[k].timelineStart = cursor
+                    cursor = CMTimeAdd(cursor, result[k].duration)
+                    if k < slotGaps.count {
+                        cursor = CMTimeAdd(cursor, slotGaps[k])
+                    }
+                }
+            }
+
+            idx = spanEnd
         }
         return result
     }
@@ -1142,16 +1285,28 @@ public final class TimelineModel {
             let clampedTo = max(0, min(clips.count - 1, toIndex))
             guard fromIndex != clampedTo, !clips[fromIndex].isEffectivelyLocked else { return }
 
+            let leadingGap: CMTime = clips.first.map { max(.zero, $0.timelineStart) } ?? .zero
+            var slotGaps: [CMTime] = []
+            if clips.count > 1 {
+                for i in 0..<(clips.count - 1) {
+                    let g = CMTimeSubtract(clips[i + 1].timelineStart, clips[i].timelineEnd)
+                    slotGaps.append(CMTimeCompare(g, .zero) > 0 ? g : .zero)
+                }
+            }
+
             let moved = clips.remove(at: fromIndex)
             clips.insert(moved, at: clampedTo)
 
-            var currentT: CMTime = .zero
+            var currentT: CMTime = isSelection ? .zero : leadingGap
             for i in 0..<clips.count {
                 let oldStart = clips[i].timelineStart
                 let newStart = currentT
                 let deltaSec = CMTimeGetSeconds(newStart) - CMTimeGetSeconds(oldStart)
                 clips[i].timelineStart = newStart
                 currentT = CMTimeAdd(currentT, clips[i].duration)
+                if !isSelection && i < slotGaps.count {
+                    currentT = CMTimeAdd(currentT, slotGaps[i])
+                }
 
                 if isLinkActive, let lId = clips[i].linkGroupId {
                     for vTrackIdx in 0..<videoTracks.count where !videoTracks[vTrackIdx].isLocked {
@@ -1240,7 +1395,7 @@ public final class TimelineModel {
         var clips = videoTracks[trackIndex].clips
         let clampedSlot = max(0, min(clips.count, slot))
         let insertStart: CMTime = clampedSlot == 0
-            ? .zero
+            ? (clips.isEmpty || isSelection ? .zero : max(.zero, clips[0].timelineStart))
             : CMTimeAdd(clips[clampedSlot - 1].timelineStart, clips[clampedSlot - 1].duration)
 
         var newVideoClips: [TimelineClip] = []
@@ -1315,6 +1470,732 @@ public final class TimelineModel {
             audioTracks[newAudioClips[0].trackIndex].clips.sort { CMTimeCompare($0.timelineStart, $1.timelineStart) < 0 }
         }
         selectedClipIds = Set(newVideoClips.map(\.id) + newAudioClips.map(\.id))
+        commitTimelineChange()
+        return true
+    }
+
+    // MARK: - Cross-Timeline Segment Transfer & Timeline Grid Cage ("Raccolta Punti")
+
+    private func makeVideoSegmentPayload(for vClip: TimelineClip) -> DraggedTimelineSegmentPayload {
+        var linkedAudio: TimelineClip? = nil
+        if let lid = vClip.linkGroupId {
+            for aTrack in audioTracks {
+                if let ac = aTrack.clips.first(where: { $0.linkGroupId == lid }) {
+                    linkedAudio = ac
+                    break
+                }
+            }
+        } else if isSelection {
+            // In Selezione, audio può trovarsi sullo stesso mediaItem allo stesso timelineStart
+            let vStart = CMTimeGetSeconds(vClip.timelineStart)
+            for aTrack in audioTracks {
+                if let ac = aTrack.clips.first(where: {
+                    $0.mediaItem.id == vClip.mediaItem.id &&
+                    abs(CMTimeGetSeconds($0.timelineStart) - vStart) < 0.05
+                }) {
+                    linkedAudio = ac
+                    break
+                }
+            }
+        }
+
+        return DraggedTimelineSegmentPayload(
+            sourceTimelineId: id,
+            mediaItemId: vClip.mediaItem.id,
+            mediaURLPath: vClip.mediaItem.url.path,
+            sourceClipId: vClip.id,
+            isVideo: true,
+            sourceInSeconds: max(0.0, CMTimeGetSeconds(vClip.sourceIn)),
+            sourceOutSeconds: max(0.0, CMTimeGetSeconds(vClip.sourceOut)),
+            speed: vClip.speed,
+            orientationRaw: vClip.orientation.rawValue,
+            markers: vClip.markers,
+            priority: vClip.priority,
+            colorTagRaw: vClip.colorTag?.rawValue,
+            volumeDb: vClip.volumeDb,
+            fadeInSeconds: vClip.fadeInSeconds,
+            fadeOutSeconds: vClip.fadeOutSeconds,
+            exposureOffset: vClip.exposureOffset,
+            wbTemp: vClip.wbTemp,
+            wbTint: vClip.wbTint,
+            contrastLum: vClip.contrastLum,
+            contrastNorm: vClip.contrastNorm,
+            hsvSaturation: vClip.hsvSaturation,
+            linkedAudioSourceInSeconds: linkedAudio.map { max(0.0, CMTimeGetSeconds($0.sourceIn)) },
+            linkedAudioSourceOutSeconds: linkedAudio.map { max(0.0, CMTimeGetSeconds($0.sourceOut)) },
+            linkedAudioVolumeDb: linkedAudio?.volumeDb,
+            linkedAudioFadeIn: linkedAudio?.fadeInSeconds,
+            linkedAudioFadeOut: linkedAudio?.fadeOutSeconds
+        )
+    }
+
+    public func makeSegmentPayloads(for clipIds: [UUID]) -> [DraggedTimelineSegmentPayload] {
+        let idSet = Set(clipIds)
+        guard !idSet.isEmpty else { return [] }
+
+        var payloads: [DraggedTimelineSegmentPayload] = []
+        var coveredLinkGroups: Set<UUID> = []
+
+        let allVideoOrdered = videoTracks
+            .flatMap(\.clips)
+            .filter { idSet.contains($0.id) }
+            .sorted { CMTimeCompare($0.timelineStart, $1.timelineStart) < 0 }
+
+        for vClip in allVideoOrdered {
+            if let lid = vClip.linkGroupId {
+                coveredLinkGroups.insert(lid)
+            }
+            payloads.append(makeVideoSegmentPayload(for: vClip))
+        }
+
+        let remainingAudio = audioTracks
+            .flatMap(\.clips)
+            .filter { idSet.contains($0.id) && ($0.linkGroupId == nil || !coveredLinkGroups.contains($0.linkGroupId!)) }
+            .sorted { CMTimeCompare($0.timelineStart, $1.timelineStart) < 0 }
+
+        for aClip in remainingAudio {
+            payloads.append(DraggedTimelineSegmentPayload(
+                sourceTimelineId: id,
+                mediaItemId: aClip.mediaItem.id,
+                mediaURLPath: aClip.mediaItem.url.path,
+                sourceClipId: aClip.id,
+                isVideo: false,
+                sourceInSeconds: max(0.0, CMTimeGetSeconds(aClip.sourceIn)),
+                sourceOutSeconds: max(0.0, CMTimeGetSeconds(aClip.sourceOut)),
+                speed: aClip.speed,
+                orientationRaw: aClip.orientation.rawValue,
+                markers: aClip.markers,
+                priority: aClip.priority,
+                colorTagRaw: aClip.colorTag?.rawValue,
+                volumeDb: aClip.volumeDb,
+                fadeInSeconds: aClip.fadeInSeconds,
+                fadeOutSeconds: aClip.fadeOutSeconds,
+                exposureOffset: 0.0,
+                wbTemp: 0.0,
+                wbTint: 0.0,
+                contrastLum: 1.0,
+                contrastNorm: 1.0,
+                hsvSaturation: 1.0,
+                linkedAudioSourceInSeconds: nil,
+                linkedAudioSourceOutSeconds: nil,
+                linkedAudioVolumeDb: nil,
+                linkedAudioFadeIn: nil,
+                linkedAudioFadeOut: nil
+            ))
+        }
+
+        return payloads
+    }
+
+    /// Risolve l'indice traccia audio sicuro per accompagnare una clip video su `videoTrackIdx`:
+    /// preferisce `A[videoTrackIdx]` (es. V1 -> A1), ma se A1 è bloccata o occupata da musica/beat-marker non sovrascrivibili passa alla prima traccia libera sotto.
+    public func preferredLinkedAudioTrackIndex(forVideoTrack videoTrackIdx: Int, start: CMTime, end: CMTime) -> Int? {
+        let baseIdx = min(max(0, videoTrackIdx), maxAudioTracks - 1)
+        ensureAudioTrack(id: baseIdx)
+
+        func trackIsClear(_ idx: Int) -> Bool {
+            guard idx >= 0 && idx < audioTracks.count, !audioTracks[idx].isLocked else { return false }
+            let startSec = CMTimeGetSeconds(start)
+            let endSec = CMTimeGetSeconds(end)
+            return !audioTracks[idx].clips.contains { c in
+                let cs = CMTimeGetSeconds(c.timelineStart)
+                let ce = CMTimeGetSeconds(c.timelineEnd)
+                return min(ce, endSec) - max(cs, startSec) > 0.02
+            }
+        }
+
+        if trackIsClear(baseIdx) {
+            return baseIdx
+        }
+        // Se baseIdx ha solo una clip sbloccata senza beatMarkers che può essere sovrascritta? Proteggiamo sempre la musica/clip esistenti su A1 cercando una traccia libera sotto se c'è conflitto con clip beat/bloccata, altrimenti usa la prima traccia libera.
+        for candidate in (baseIdx + 1)..<maxAudioTracks {
+            ensureAudioTrack(id: candidate)
+            if trackIsClear(candidate) {
+                return candidate
+            }
+        }
+        if !audioTracks[baseIdx].isLocked && !hasLockedClipOverlap(start: start, end: end, trackIndex: baseIdx, isVideo: false) {
+            return baseIdx
+        }
+        return nil
+    }
+
+    private func buildVideoAndLinkedAudioClips(
+        payload: DraggedTimelineSegmentPayload,
+        mediaItem: MediaItem,
+        sourceIn: CMTime,
+        sourceOut: CMTime,
+        timelineStart: CMTime,
+        videoTrackIndex: Int,
+        cageIndex: Int? = nil,
+        span: Int = 1,
+        forceAttachAudio: Bool = false,
+        preferA1Audio: Bool = false
+    ) -> (video: TimelineClip, audio: TimelineClip?) {
+        let spd = payload.speed > 0 ? payload.speed : 1.0
+        let shouldAttachAudio = (forceAttachAudio || isLinkActive) && (payload.linkedAudioSourceInSeconds != nil || mediaItem.hasAudio)
+        let linkId = shouldAttachAudio ? UUID() : nil
+        let orient = ClipOrientation(rawValue: payload.orientationRaw) ?? mediaItem.orientation
+        let effInSec = CMTimeGetSeconds(sourceIn)
+        let effOutSec = CMTimeGetSeconds(sourceOut)
+        let keptMarkers = payload.markers.filter { $0 >= effInSec - 0.01 && $0 <= effOutSec + 0.01 }
+
+        let vClip = TimelineClip(
+            mediaItem: mediaItem,
+            sourceIn: sourceIn,
+            sourceOut: sourceOut,
+            timelineStart: timelineStart,
+            trackIndex: videoTrackIndex,
+            mediaType: .video,
+            orientation: orient,
+            linkGroupId: linkId,
+            speed: spd,
+            cageIndex: cageIndex,
+            span: span,
+            markers: keptMarkers,
+            priority: payload.priority,
+            colorTag: payload.colorTagRaw.flatMap { ClipColorTag(rawValue: $0) },
+            volumeDb: payload.volumeDb,
+            fadeInSeconds: payload.fadeInSeconds,
+            fadeOutSeconds: payload.fadeOutSeconds,
+            exposureOffset: payload.exposureOffset,
+            wbTemp: payload.wbTemp,
+            wbTint: payload.wbTint,
+            contrastLum: payload.contrastLum,
+            contrastNorm: payload.contrastNorm,
+            hsvSaturation: payload.hsvSaturation
+        )
+
+        var aClip: TimelineClip? = nil
+        let preferredAudioBase = preferA1Audio ? 0 : videoTrackIndex
+        if let linkId = linkId,
+           let targetA = preferredLinkedAudioTrackIndex(forVideoTrack: preferredAudioBase, start: timelineStart, end: vClip.timelineEnd) {
+            let aIn = sourceIn
+            let aOut = sourceOut
+            aClip = TimelineClip(
+                mediaItem: mediaItem,
+                sourceIn: aIn,
+                sourceOut: aOut,
+                timelineStart: timelineStart,
+                trackIndex: targetA,
+                mediaType: .audio,
+                orientation: .normal,
+                linkGroupId: linkId,
+                speed: spd,
+                cageIndex: cageIndex,
+                span: span,
+                markers: keptMarkers,
+                priority: payload.priority,
+                colorTag: payload.colorTagRaw.flatMap { ClipColorTag(rawValue: $0) },
+                volumeDb: payload.linkedAudioVolumeDb ?? payload.volumeDb,
+                fadeInSeconds: payload.linkedAudioFadeIn ?? payload.fadeInSeconds,
+                fadeOutSeconds: payload.linkedAudioFadeOut ?? payload.fadeOutSeconds
+            )
+        }
+        return (vClip, aClip)
+    }
+
+    @discardableResult
+    public func insertSegmentPayloads(
+        _ resolvedPayloads: [(payload: DraggedTimelineSegmentPayload, mediaItem: MediaItem)],
+        atTime time: CMTime,
+        targetTrackIndex: Int,
+        isTargetVideo: Bool
+    ) -> Bool {
+        guard !resolvedPayloads.isEmpty else { return false }
+        var cursor = max(.zero, time)
+        var addedIds: Set<UUID> = []
+
+        for (payload, mediaItem) in resolvedPayloads {
+            let spd = payload.speed > 0 ? payload.speed : 1.0
+            let sIn = CMTime(seconds: max(0.0, payload.sourceInSeconds), preferredTimescale: 600)
+            let sOut = CMTime(seconds: max(payload.sourceInSeconds + 0.05, payload.sourceOutSeconds), preferredTimescale: 600)
+            let dur = CMTime(seconds: max(0.05, CMTimeGetSeconds(CMTimeSubtract(sOut, sIn)) / spd), preferredTimescale: 600)
+
+            if payload.isVideo && (isTargetVideo || !mediaItem.hasAudio) {
+                let safeV = min(max(0, targetTrackIndex), maxVideoTracks - 1)
+                ensureVideoTrack(id: safeV)
+                guard !videoTracks[safeV].isLocked else { continue }
+                guard !hasLockedClipOverlap(start: cursor, end: CMTimeAdd(cursor, dur), trackIndex: safeV, isVideo: true) else { continue }
+
+                let built = buildVideoAndLinkedAudioClips(
+                    payload: payload,
+                    mediaItem: mediaItem,
+                    sourceIn: sIn,
+                    sourceOut: sOut,
+                    timelineStart: cursor,
+                    videoTrackIndex: safeV
+                )
+                overwriteAndInsert(incoming: built.video, trackIndex: safeV, isVideo: true)
+                addedIds.insert(built.video.id)
+                if let aClip = built.audio {
+                    overwriteAndInsert(incoming: aClip, trackIndex: aClip.trackIndex, isVideo: false)
+                    addedIds.insert(aClip.id)
+                }
+                cursor = CMTimeAdd(cursor, built.video.duration)
+            } else if mediaItem.hasAudio {
+                let safeA = min(max(0, targetTrackIndex), maxAudioTracks - 1)
+                ensureAudioTrack(id: safeA)
+                guard !audioTracks[safeA].isLocked else { continue }
+                guard !hasLockedClipOverlap(start: cursor, end: CMTimeAdd(cursor, dur), trackIndex: safeA, isVideo: false) else { continue }
+
+                let aClip = TimelineClip(
+                    mediaItem: mediaItem,
+                    sourceIn: sIn,
+                    sourceOut: sOut,
+                    timelineStart: cursor,
+                    trackIndex: safeA,
+                    mediaType: .audio,
+                    orientation: .normal,
+                    speed: spd,
+                    markers: payload.markers,
+                    priority: payload.priority,
+                    colorTag: payload.colorTagRaw.flatMap { ClipColorTag(rawValue: $0) },
+                    volumeDb: payload.volumeDb,
+                    fadeInSeconds: payload.fadeInSeconds,
+                    fadeOutSeconds: payload.fadeOutSeconds
+                )
+                overwriteAndInsert(incoming: aClip, trackIndex: safeA, isVideo: false)
+                addedIds.insert(aClip.id)
+                cursor = CMTimeAdd(cursor, aClip.duration)
+            }
+        }
+
+        guard !addedIds.isEmpty else { return false }
+        selectedClipIds = addedIds
+        commitTimelineChange()
+        return true
+    }
+
+    @discardableResult
+    public func insertSegmentPayloadsSequentially(
+        _ resolvedPayloads: [(payload: DraggedTimelineSegmentPayload, mediaItem: MediaItem)],
+        atSlot slot: Int,
+        trackIndex: Int = 0
+    ) -> Bool {
+        guard !resolvedPayloads.isEmpty, trackIndex >= 0, trackIndex < videoTracks.count, !videoTracks[trackIndex].isLocked else {
+            return false
+        }
+        var clips = videoTracks[trackIndex].clips
+        let clampedSlot = max(0, min(clips.count, slot))
+        let insertStart: CMTime = clampedSlot == 0
+            ? (clips.isEmpty || isSelection ? .zero : max(.zero, clips[0].timelineStart))
+            : CMTimeAdd(clips[clampedSlot - 1].timelineStart, clips[clampedSlot - 1].duration)
+
+        var newVideoClips: [TimelineClip] = []
+        var newAudioClips: [TimelineClip] = []
+        var cursor = insertStart
+        var totalAddedDur: CMTime = .zero
+
+        for (payload, mediaItem) in resolvedPayloads {
+            let sIn = CMTime(seconds: max(0.0, payload.sourceInSeconds), preferredTimescale: 600)
+            let sOut = CMTime(seconds: max(payload.sourceInSeconds + 0.05, payload.sourceOutSeconds), preferredTimescale: 600)
+            let built = buildVideoAndLinkedAudioClips(
+                payload: payload,
+                mediaItem: mediaItem,
+                sourceIn: sIn,
+                sourceOut: sOut,
+                timelineStart: cursor,
+                videoTrackIndex: trackIndex
+            )
+            newVideoClips.append(built.video)
+            if let aClip = built.audio {
+                newAudioClips.append(aClip)
+            }
+            cursor = CMTimeAdd(cursor, built.video.duration)
+            totalAddedDur = CMTimeAdd(totalAddedDur, built.video.duration)
+        }
+
+        guard !newVideoClips.isEmpty else { return false }
+        if clampedSlot < clips.count {
+            let shiftDelta = CMTimeGetSeconds(totalAddedDur)
+            for i in clampedSlot..<clips.count {
+                clips[i].timelineStart = CMTimeAdd(clips[i].timelineStart, totalAddedDur)
+                if isLinkActive, let lId = clips[i].linkGroupId {
+                    for aTrackIdx in 0..<audioTracks.count where !audioTracks[aTrackIdx].isLocked {
+                        if let aIdx = audioTracks[aTrackIdx].clips.firstIndex(where: { $0.linkGroupId == lId }) {
+                            audioTracks[aTrackIdx].clips[aIdx].timelineStart = CMTimeAdd(
+                                audioTracks[aTrackIdx].clips[aIdx].timelineStart,
+                                CMTime(seconds: shiftDelta, preferredTimescale: 600)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        clips.insert(contentsOf: newVideoClips, at: clampedSlot)
+        videoTracks[trackIndex].clips = clips
+        for aClip in newAudioClips {
+            overwriteAndInsert(incoming: aClip, trackIndex: aClip.trackIndex, isVideo: false)
+        }
+        selectedClipIds = Set(newVideoClips.map(\.id) + newAudioClips.map(\.id))
+        commitTimelineChange()
+        return true
+    }
+
+    public func gridCageSlots(forTrackIndex trackIndex: Int, overrideCages: [RhythmicCage]? = nil) -> [GridCageSlot] {
+        let cages = overrideCages ?? activeCageIntervals()
+        guard !cages.isEmpty, trackIndex >= 0, trackIndex < videoTracks.count else { return [] }
+        let trackClips = videoTracks[trackIndex].clips
+        return cages.map { cage in
+            let match = trackClips.first { clip in
+                let cs = CMTimeGetSeconds(clip.timelineStart)
+                let ce = CMTimeGetSeconds(clip.timelineEnd)
+                return min(ce, cage.endSeconds) - max(cs, cage.startSeconds) > 0.02
+            }
+            let isCont = match.map { CMTimeGetSeconds($0.timelineStart) < cage.startSeconds - 0.02 } ?? false
+            return GridCageSlot(cage: cage, clip: match, isContinuation: isCont)
+        }
+    }
+
+    public func canDropIntoGridCages(
+        count: Int,
+        startingAtCageIndex startCageIdx: Int,
+        trackIndex: Int,
+        excludingClipIds: Set<UUID> = [],
+        overrideCages: [RhythmicCage]? = nil
+    ) -> Bool {
+        let cages = overrideCages ?? activeCageIntervals()
+        guard count > 0,
+              trackIndex >= 0, trackIndex < videoTracks.count, !videoTracks[trackIndex].isLocked,
+              startCageIdx >= 0, startCageIdx + count <= cages.count else {
+            return false
+        }
+        let trackClips = videoTracks[trackIndex].clips.filter { !excludingClipIds.contains($0.id) }
+        for offset in 0..<count {
+            let cage = cages[startCageIdx + offset]
+            let occupied = trackClips.contains { c in
+                let cs = CMTimeGetSeconds(c.timelineStart)
+                let ce = CMTimeGetSeconds(c.timelineEnd)
+                return min(ce, cage.endSeconds) - max(cs, cage.startSeconds) > 0.02
+            }
+            if occupied {
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func sliceSourceRangeAroundAnchor(
+        origIn: Double,
+        origOut: Double,
+        anchor: Double,
+        targetTimelineDuration: Double,
+        speed: Double
+    ) -> (inSec: Double, outSec: Double) {
+        let spd = speed > 0 ? speed : 1.0
+        let segSourceSpan = origOut - origIn
+        let neededSourceSpan = max(0.05, targetTimelineDuration * spd)
+        if segSourceSpan <= neededSourceSpan + 0.005 {
+            return (origIn, origOut)
+        }
+        let desiredIn = anchor - neededSourceSpan * 0.5
+        let effIn = min(origOut - neededSourceSpan, max(origIn, desiredIn))
+        return (effIn, effIn + neededSourceSpan)
+    }
+
+    public func collectOrderedQuickFillMarkerSegments() -> [QuickFillMarkerSegment] {
+        var result: [QuickFillMarkerSegment] = []
+        let orderedClips = videoTracks
+            .filter { !$0.isLocked }
+            .flatMap(\.clips)
+            .filter { !$0.isEffectivelyLocked }
+            .sorted {
+                let cmp = CMTimeCompare($0.timelineStart, $1.timelineStart)
+                return cmp != 0 ? (cmp < 0) : ($0.trackIndex < $1.trackIndex)
+            }
+
+        for clip in orderedClips {
+            let inSec = max(0.0, CMTimeGetSeconds(clip.sourceIn))
+            let outSec = max(inSec + 0.05, CMTimeGetSeconds(clip.sourceOut))
+            let sortedMarkers = clip.markers
+                .filter { $0 >= inSec - 0.01 && $0 <= outSec + 0.01 }
+                .sorted()
+            var dedupedMarkers: [Double] = []
+            for m in sortedMarkers {
+                if let last = dedupedMarkers.last, abs(m - last) < 0.02 { continue }
+                dedupedMarkers.append(m)
+            }
+            guard !dedupedMarkers.isEmpty else { continue }
+            let basePayload = makeVideoSegmentPayload(for: clip)
+            for m in dedupedMarkers {
+                result.append(QuickFillMarkerSegment(
+                    payload: basePayload,
+                    mediaItem: clip.mediaItem,
+                    anchorMarkerSeconds: m
+                ))
+            }
+        }
+        return result
+    }
+
+    public func quickFillMarkerCount() -> Int {
+        collectOrderedQuickFillMarkerSegments().count
+    }
+
+    @discardableResult
+    public func quickFillFromMarkerSegments(
+        _ segments: [QuickFillMarkerSegment],
+        trackIndex: Int = 0,
+        overrideCages: [RhythmicCage]? = nil
+    ) -> QuickFillResult? {
+        let cages = overrideCages ?? activeCageIntervals()
+        guard !segments.isEmpty,
+              !cages.isEmpty,
+              trackIndex >= 0, trackIndex < videoTracks.count, !videoTracks[trackIndex].isLocked else {
+            return nil
+        }
+
+        let slots = gridCageSlots(forTrackIndex: trackIndex, overrideCages: cages)
+        let emptyCages = slots.filter { $0.clip == nil }.map(\.cage)
+
+        var segIdx = 0
+        var filledCount = 0
+        var appendedCount = 0
+        var addedIds: Set<UUID> = []
+
+        func placeSegment(_ seg: QuickFillMarkerSegment, durationSec: Double, timelineStart: CMTime, cageIndex: Int?) -> CMTime {
+            let origIn = max(0.0, seg.payload.sourceInSeconds)
+            let origOut = max(origIn + 0.05, seg.payload.sourceOutSeconds)
+            let sliced = Self.sliceSourceRangeAroundAnchor(
+                origIn: origIn,
+                origOut: origOut,
+                anchor: seg.anchorMarkerSeconds,
+                targetTimelineDuration: durationSec,
+                speed: seg.payload.speed
+            )
+            let built = buildVideoAndLinkedAudioClips(
+                payload: seg.payload,
+                mediaItem: seg.mediaItem,
+                sourceIn: CMTime(seconds: sliced.inSec, preferredTimescale: 600),
+                sourceOut: CMTime(seconds: sliced.outSec, preferredTimescale: 600),
+                timelineStart: timelineStart,
+                videoTrackIndex: trackIndex,
+                cageIndex: cageIndex,
+                span: 1,
+                forceAttachAudio: true,
+                preferA1Audio: true
+            )
+            videoTracks[trackIndex].clips.append(built.video)
+            addedIds.insert(built.video.id)
+            if let aClip = built.audio {
+                audioTracks[aClip.trackIndex].clips.append(aClip)
+                audioTracks[aClip.trackIndex].clips.sort { CMTimeCompare($0.timelineStart, $1.timelineStart) < 0 }
+                addedIds.insert(aClip.id)
+            }
+            return built.video.duration
+        }
+
+        for cage in emptyCages {
+            guard segIdx < segments.count else { break }
+            _ = placeSegment(
+                segments[segIdx],
+                durationSec: cage.durationSeconds,
+                timelineStart: cage.startTime,
+                cageIndex: cage.index
+            )
+            segIdx += 1
+            filledCount += 1
+        }
+
+        if segIdx < segments.count {
+            let avgCageDur = max(0.15, cages.map(\.durationSeconds).reduce(0.0, +) / Double(cages.count))
+            let lastCageEnd = cages.last?.endSeconds ?? 0.0
+            let lastVideoEnd = videoTracks[trackIndex].clips.map { CMTimeGetSeconds($0.timelineEnd) }.max() ?? 0.0
+            var appendCursorSec = max(lastCageEnd, lastVideoEnd)
+
+            while segIdx < segments.count {
+                let dur = placeSegment(
+                    segments[segIdx],
+                    durationSec: avgCageDur,
+                    timelineStart: CMTime(seconds: appendCursorSec, preferredTimescale: 600),
+                    cageIndex: nil
+                )
+                appendCursorSec += max(0.05, CMTimeGetSeconds(dur))
+                segIdx += 1
+                appendedCount += 1
+            }
+        }
+
+        guard !addedIds.isEmpty else { return nil }
+        videoTracks[trackIndex].clips.sort { CMTimeCompare($0.timelineStart, $1.timelineStart) < 0 }
+        selectedClipIds = addedIds
+        commitTimelineChange()
+        return QuickFillResult(
+            filledCagesCount: filledCount,
+            appendedCount: appendedCount,
+            totalMarkersUsed: filledCount + appendedCount,
+            emptyCagesRemaining: max(0, emptyCages.count - filledCount),
+            markerCount: segments.count,
+            totalCagesCount: cages.count
+        )
+    }
+
+    /// Inserisce spezzoni (o clip intere da Media Pool) direttamente in gabbie vuote consecutive a partire da `startCageIdx`:
+    /// - Mai sostituzione su gabbia già occupata
+    /// - Se lo spezzone è più lungo della gabbia, centra sul primo marcatore M (o al centro se assente)
+    /// - Se è più corto della gabbia, lo posiziona dall'inizio lasciando vuoto fino alla gabbia successiva.
+    @discardableResult
+    public func insertSegmentPayloadsIntoCages(
+        _ resolvedPayloads: [(payload: DraggedTimelineSegmentPayload, mediaItem: MediaItem)],
+        startingAtCageIndex startCageIdx: Int,
+        trackIndex: Int = 0,
+        overrideCages: [RhythmicCage]? = nil
+    ) -> Bool {
+        let cages = overrideCages ?? activeCageIntervals()
+        guard !resolvedPayloads.isEmpty,
+              canDropIntoGridCages(count: resolvedPayloads.count, startingAtCageIndex: startCageIdx, trackIndex: trackIndex, overrideCages: cages) else {
+            return false
+        }
+
+        var addedIds: Set<UUID> = []
+        for (offset, item) in resolvedPayloads.enumerated() {
+            let cage = cages[startCageIdx + offset]
+            let payload = item.payload
+            let mediaItem = item.mediaItem
+            let origIn = max(0.0, payload.sourceInSeconds)
+            let origOut = max(origIn + 0.05, payload.sourceOutSeconds)
+            let firstMarker = payload.markers
+                .filter { $0 >= origIn - 0.01 && $0 <= origOut + 0.01 }
+                .sorted()
+                .first
+            let anchor = firstMarker ?? ((origIn + origOut) * 0.5)
+            let sliced = Self.sliceSourceRangeAroundAnchor(
+                origIn: origIn,
+                origOut: origOut,
+                anchor: anchor,
+                targetTimelineDuration: cage.durationSeconds,
+                speed: payload.speed
+            )
+
+            let built = buildVideoAndLinkedAudioClips(
+                payload: payload,
+                mediaItem: mediaItem,
+                sourceIn: CMTime(seconds: sliced.inSec, preferredTimescale: 600),
+                sourceOut: CMTime(seconds: sliced.outSec, preferredTimescale: 600),
+                timelineStart: cage.startTime,
+                videoTrackIndex: trackIndex,
+                cageIndex: cage.index,
+                span: 1
+            )
+            videoTracks[trackIndex].clips.append(built.video)
+            addedIds.insert(built.video.id)
+            if let aClip = built.audio {
+                audioTracks[aClip.trackIndex].clips.append(aClip)
+                audioTracks[aClip.trackIndex].clips.sort { CMTimeCompare($0.timelineStart, $1.timelineStart) < 0 }
+                addedIds.insert(aClip.id)
+            }
+        }
+
+        videoTracks[trackIndex].clips.sort { CMTimeCompare($0.timelineStart, $1.timelineStart) < 0 }
+        selectedClipIds = addedIds
+        commitTimelineChange()
+        return true
+    }
+
+    @discardableResult
+    public func insertMediaItemsIntoCages(
+        _ items: [MediaItem],
+        startingAtCageIndex startCageIdx: Int,
+        trackIndex: Int = 0,
+        overrideCages: [RhythmicCage]? = nil
+    ) -> Bool {
+        let payloads: [(payload: DraggedTimelineSegmentPayload, mediaItem: MediaItem)] = items.map { item in
+            let p = DraggedTimelineSegmentPayload(
+                sourceTimelineId: id,
+                mediaItemId: item.id,
+                mediaURLPath: item.url.path,
+                sourceClipId: UUID(),
+                isVideo: true,
+                sourceInSeconds: 0.0,
+                sourceOutSeconds: max(0.05, CMTimeGetSeconds(item.duration)),
+                speed: 1.0,
+                orientationRaw: item.orientation.rawValue,
+                markers: [],
+                priority: nil,
+                colorTagRaw: nil,
+                volumeDb: 0.0,
+                fadeInSeconds: 0.0,
+                fadeOutSeconds: 0.0,
+                exposureOffset: 0.0,
+                wbTemp: 0.0,
+                wbTint: 0.0,
+                contrastLum: 1.0,
+                contrastNorm: 1.0,
+                hsvSaturation: 1.0,
+                linkedAudioSourceInSeconds: item.hasAudio ? 0.0 : nil,
+                linkedAudioSourceOutSeconds: item.hasAudio ? max(0.05, CMTimeGetSeconds(item.duration)) : nil,
+                linkedAudioVolumeDb: item.hasAudio ? 0.0 : nil,
+                linkedAudioFadeIn: 0.0,
+                linkedAudioFadeOut: 0.0
+            )
+            return (p, item)
+        }
+        return insertSegmentPayloadsIntoCages(payloads, startingAtCageIndex: startCageIdx, trackIndex: trackIndex, overrideCages: overrideCages)
+    }
+
+    @discardableResult
+    public func moveClipToEmptyGridCage(
+        clipId: UUID,
+        toCageIndex targetCageIdx: Int,
+        trackIndex: Int,
+        overrideCages: [RhythmicCage]? = nil
+    ) -> Bool {
+        let cages = overrideCages ?? activeCageIntervals()
+        guard trackIndex >= 0, trackIndex < videoTracks.count, !videoTracks[trackIndex].isLocked,
+              let srcIdx = videoTracks[trackIndex].clips.firstIndex(where: { $0.id == clipId }),
+              targetCageIdx >= 0, targetCageIdx < cages.count else {
+            return false
+        }
+        let clip = videoTracks[trackIndex].clips[srcIdx]
+        guard !clip.isEffectivelyLocked else { return false }
+        guard canDropIntoGridCages(count: 1, startingAtCageIndex: targetCageIdx, trackIndex: trackIndex, excludingClipIds: [clipId], overrideCages: cages) else {
+            return false
+        }
+
+        let targetCage = cages[targetCageIdx]
+        let oldStartSec = CMTimeGetSeconds(clip.timelineStart)
+        let spd = clip.speed > 0 ? clip.speed : 1.0
+        let curIn = CMTimeGetSeconds(clip.sourceIn)
+        let curOut = CMTimeGetSeconds(clip.sourceOut)
+        let curSourceSpan = max(0.05, curOut - curIn)
+        let neededSourceSpan = max(0.05, targetCage.durationSeconds * spd)
+
+        let newIn: Double
+        let newOut: Double
+        if curSourceSpan <= neededSourceSpan + 0.005 {
+            newIn = curIn
+            newOut = curOut
+        } else {
+            let firstMarker = clip.markers.filter { $0 >= curIn - 0.01 && $0 <= curOut + 0.01 }.sorted().first
+            let anchor = firstMarker ?? ((curIn + curOut) * 0.5)
+            let desiredIn = anchor - neededSourceSpan * 0.5
+            newIn = min(curOut - neededSourceSpan, max(curIn, desiredIn))
+            newOut = newIn + neededSourceSpan
+        }
+
+        videoTracks[trackIndex].clips[srcIdx].timelineStart = targetCage.startTime
+        videoTracks[trackIndex].clips[srcIdx].sourceIn = CMTime(seconds: newIn, preferredTimescale: 600)
+        videoTracks[trackIndex].clips[srcIdx].sourceOut = CMTime(seconds: newOut, preferredTimescale: 600)
+        videoTracks[trackIndex].clips[srcIdx].cageIndex = targetCage.index
+        videoTracks[trackIndex].clips[srcIdx].span = 1
+
+        if isLinkActive, let lid = clip.linkGroupId {
+            for aTrackIdx in 0..<audioTracks.count where !audioTracks[aTrackIdx].isLocked {
+                if let aIdx = audioTracks[aTrackIdx].clips.firstIndex(where: { $0.linkGroupId == lid && !$0.isEffectivelyLocked }) {
+                    audioTracks[aTrackIdx].clips[aIdx].timelineStart = targetCage.startTime
+                    audioTracks[aTrackIdx].clips[aIdx].sourceIn = CMTime(seconds: newIn, preferredTimescale: 600)
+                    audioTracks[aTrackIdx].clips[aIdx].sourceOut = CMTime(seconds: newOut, preferredTimescale: 600)
+                    audioTracks[aTrackIdx].clips[aIdx].cageIndex = targetCage.index
+                    audioTracks[aTrackIdx].clips[aIdx].span = 1
+                    audioTracks[aTrackIdx].clips.sort { CMTimeCompare($0.timelineStart, $1.timelineStart) < 0 }
+                }
+            }
+        }
+        _ = oldStartSec
+        videoTracks[trackIndex].clips.sort { CMTimeCompare($0.timelineStart, $1.timelineStart) < 0 }
+        selectedClipIds = [clipId]
         commitTimelineChange()
         return true
     }
@@ -1675,6 +2556,7 @@ public final class TimelineModel {
                         priority: clip.priority,
                         isLocked: clip.isLocked,
                         isApproved: clip.isApproved,
+                        isEnabled: clip.isEnabled,
                         selectionSourceIn: clip.selectionSourceIn,
                         selectionSourceOut: clip.selectionSourceOut,
                         colorTag: clip.colorTag,
@@ -2077,6 +2959,8 @@ public final class TimelineModel {
                 }
             }
             var didRevertPrimary = false
+            var movedDelta: CMTime? = nil
+            var movedATargetTrack = targetTrack
             if let originalClip = movedClip {
                 var clip = originalClip
                 ensureAudioTrack(id: targetTrack)
@@ -2084,9 +2968,11 @@ public final class TimelineModel {
                 if let newStart = newStartTime {
                     clip.timelineStart = max(.zero, newStart)
                 }
+                movedDelta = CMTimeSubtract(clip.timelineStart, originalClip.timelineStart)
                 if hasLockedClipOverlap(start: clip.timelineStart, end: clip.timelineEnd, trackIndex: targetTrack, isVideo: false, excludingClipIds: [clip.id]) {
                     var restored = originalClip
                     restored.trackIndex = originalTrackIndex
+                    movedATargetTrack = originalTrackIndex
                     overwriteAndInsert(incoming: restored, trackIndex: originalTrackIndex, isVideo: false)
                     didRevertPrimary = true
                 } else {
@@ -2098,10 +2984,21 @@ public final class TimelineModel {
                 for trackIdx in 0..<videoTracks.count where !videoTracks[trackIdx].isLocked {
                     if let clipIdx = videoTracks[trackIdx].clips.firstIndex(where: { $0.id == cId && !$0.isEffectivelyLocked }) {
                         let originalVClip = videoTracks[trackIdx].clips.remove(at: clipIdx)
-                        if didRevertPrimary || hasLockedClipOverlap(start: originalVClip.timelineStart, end: originalVClip.timelineEnd, trackIndex: originalVClip.trackIndex, isVideo: true, excludingClipIds: [originalVClip.id]) {
+                        var vClip = originalVClip
+                        if let delta = movedDelta {
+                            vClip.timelineStart = max(.zero, CMTimeAdd(originalVClip.timelineStart, delta))
+                        }
+                        if didRevertPrimary || hasLockedClipOverlap(start: vClip.timelineStart, end: vClip.timelineEnd, trackIndex: vClip.trackIndex, isVideo: true, excludingClipIds: [vClip.id]) {
                             overwriteAndInsert(incoming: originalVClip, trackIndex: trackIdx, isVideo: true)
+                            if !didRevertPrimary, let origA = movedClip {
+                                // Revert primary audio clip too so linked V+A remain in sync
+                                audioTracks[movedATargetTrack].clips.removeAll { $0.id == origA.id }
+                                var restoredA = origA
+                                restoredA.trackIndex = originalTrackIndex
+                                overwriteAndInsert(incoming: restoredA, trackIndex: originalTrackIndex, isVideo: false)
+                            }
                         } else {
-                            overwriteAndInsert(incoming: originalVClip, trackIndex: originalVClip.trackIndex, isVideo: true)
+                            overwriteAndInsert(incoming: vClip, trackIndex: vClip.trackIndex, isVideo: true)
                         }
                         break
                     }
@@ -2260,9 +3157,15 @@ public final class TimelineModel {
         thresholdSeconds: Double,
         draggedClip: TimelineClip? = nil,
         targetTrackIndex: Int? = nil,
-        isVideo: Bool? = nil
+        isVideo: Bool? = nil,
+        excludingClipIds: Set<UUID> = []
     ) -> (snappedTime: CMTime, didSnap: Bool, snapPoint: CMTime?) {
         guard isSnappingActive else { return (startTime, false, nil) }
+
+        var excludedIds = selectedClipIds.union(excludingClipIds)
+        if let dId = draggedClip?.id {
+            excludedIds.insert(dId)
+        }
 
         let targetStartSec = CMTimeGetSeconds(startTime)
         let durSec = CMTimeGetSeconds(duration)
@@ -2279,19 +3182,15 @@ public final class TimelineModel {
         }
 
         for track in videoTracks {
-            for clip in track.clips {
-                if !selectedClipIds.contains(clip.id) {
-                    snapPoints.append(CMTimeGetSeconds(clip.timelineStart))
-                    snapPoints.append(CMTimeGetSeconds(clip.timelineEnd))
-                }
+            for clip in track.clips where !excludedIds.contains(clip.id) {
+                snapPoints.append(CMTimeGetSeconds(clip.timelineStart))
+                snapPoints.append(CMTimeGetSeconds(clip.timelineEnd))
             }
         }
         for track in audioTracks {
-            for clip in track.clips {
-                if !selectedClipIds.contains(clip.id) {
-                    snapPoints.append(CMTimeGetSeconds(clip.timelineStart))
-                    snapPoints.append(CMTimeGetSeconds(clip.timelineEnd))
-                }
+            for clip in track.clips where !excludedIds.contains(clip.id) {
+                snapPoints.append(CMTimeGetSeconds(clip.timelineStart))
+                snapPoints.append(CMTimeGetSeconds(clip.timelineEnd))
             }
         }
 
@@ -2303,12 +3202,12 @@ public final class TimelineModel {
         }
 
         for track in videoTracks {
-            for clip in track.clips where !clip.markers.isEmpty {
+            for clip in track.clips where !clip.markers.isEmpty && !excludedIds.contains(clip.id) {
                 snapPoints.append(contentsOf: clip.visibleMarkersTimelineTimes())
             }
         }
         for track in audioTracks {
-            for clip in track.clips where !clip.markers.isEmpty {
+            for clip in track.clips where !clip.markers.isEmpty && !excludedIds.contains(clip.id) {
                 snapPoints.append(contentsOf: clip.visibleMarkersTimelineTimes())
             }
         }
@@ -2439,13 +3338,111 @@ public final class TimelineModel {
     }
 
     public func setClipOrientation(id: UUID, orientation: ClipOrientation) {
+        setClipOrientation(ids: [id], orientation: orientation)
+    }
+
+    @discardableResult
+    public func setClipOrientation(ids: Set<UUID>, orientation: ClipOrientation) -> Int {
+        guard !ids.isEmpty else { return 0 }
+        let expanded = expandLinkedClipIds(ids)
+        var updatedCount = 0
         for trackIdx in 0..<videoTracks.count where !videoTracks[trackIdx].isLocked {
-            if let clipIdx = videoTracks[trackIdx].clips.firstIndex(where: { $0.id == id }) {
+            for clipIdx in 0..<videoTracks[trackIdx].clips.count where expanded.contains(videoTracks[trackIdx].clips[clipIdx].id) {
                 videoTracks[trackIdx].clips[clipIdx].orientation = orientation
-                onModelChanged?()
-                return
+                updatedCount += 1
             }
         }
+        if updatedCount > 0 {
+            onModelChanged?()
+        }
+        return updatedCount
+    }
+
+    @discardableResult
+    public func duplicateClipsForOptionDrag(
+        _ moves: [(id: UUID, toTrack: Int, isVideo: Bool, newStartTime: CMTime)]
+    ) -> Bool {
+        guard !moves.isEmpty else { return false }
+
+        var sourceLookup: [UUID: TimelineClip] = [:]
+        for t in videoTracks {
+            for c in t.clips { sourceLookup[c.id] = c }
+        }
+        for t in audioTracks {
+            for c in t.clips { sourceLookup[c.id] = c }
+        }
+
+        var remappedLinks: [UUID: UUID] = [:]
+        var placements: [(clip: TimelineClip, toTrack: Int, isVideo: Bool)] = []
+        var addedIds: Set<UUID> = []
+
+        for move in moves {
+            guard let src = sourceLookup[move.id] else { continue }
+            if move.isVideo {
+                ensureVideoTrack(id: move.toTrack)
+                guard move.toTrack >= 0 && move.toTrack < videoTracks.count, !videoTracks[move.toTrack].isLocked else { continue }
+            } else {
+                ensureAudioTrack(id: move.toTrack)
+                guard move.toTrack >= 0 && move.toTrack < audioTracks.count, !audioTracks[move.toTrack].isLocked else { continue }
+            }
+
+            let newLinkId: UUID? = src.linkGroupId.map { oldId in
+                if let existing = remappedLinks[oldId] { return existing }
+                let fresh = UUID()
+                remappedLinks[oldId] = fresh
+                return fresh
+            }
+            var dup = src.duplicated(withNewId: UUID(), linkGroupId: newLinkId)
+            dup.timelineStart = max(.zero, move.newStartTime)
+            dup.trackIndex = move.toTrack
+            dup.isLocked = false
+            dup.isApproved = false
+
+            if hasLockedClipOverlap(start: dup.timelineStart, end: dup.timelineEnd, trackIndex: move.toTrack, isVideo: move.isVideo) {
+                continue
+            }
+            placements.append((clip: dup, toTrack: move.toTrack, isVideo: move.isVideo))
+        }
+
+        guard !placements.isEmpty else { return false }
+        for item in placements {
+            overwriteAndInsert(incoming: item.clip, trackIndex: item.toTrack, isVideo: item.isVideo)
+            addedIds.insert(item.clip.id)
+        }
+        selectedClipIds = addedIds
+        commitTimelineChange()
+        return true
+    }
+
+    @discardableResult
+    public func duplicateClipsSequentiallyFromGrid(
+        clipIds: [UUID],
+        atSlot slot: Int,
+        trackIndex: Int = 0
+    ) -> Bool {
+        let payloads = makeSegmentPayloads(for: clipIds)
+        guard !payloads.isEmpty else { return false }
+        let itemsById = Dictionary(
+            videoTracks.flatMap(\.clips).map { ($0.id, $0.mediaItem) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let resolved: [(payload: DraggedTimelineSegmentPayload, mediaItem: MediaItem)] = payloads.compactMap { p in
+            guard let item = itemsById[p.sourceClipId] else { return nil }
+            return (p, item)
+        }
+        return insertSegmentPayloadsSequentially(resolved, atSlot: slot, trackIndex: trackIndex)
+    }
+
+    @discardableResult
+    public func duplicateClipIntoEmptyGridCage(
+        clipId: UUID,
+        toCageIndex targetCageIdx: Int,
+        trackIndex: Int = 0
+    ) -> Bool {
+        let payloads = makeSegmentPayloads(for: [clipId])
+        guard let p = payloads.first,
+              let clip = videoTracks.flatMap(\.clips).first(where: { $0.id == clipId }) else { return false }
+        return insertSegmentPayloadsIntoCages([(p, clip.mediaItem)], startingAtCageIndex: targetCageIdx, trackIndex: trackIndex)
     }
 
     // MARK: - Audio Volume & Fades (Inspector + Timeline Fade Handles)
@@ -2754,6 +3751,42 @@ public final class TimelineModel {
         }
     }
 
+    private func safeBackwardRippleDelta(
+        after thresholdSec: Double,
+        requestedDelta: Double,
+        excludingClipIds: Set<UUID> = [],
+        videoTrackIndices: [Int],
+        audioTrackIndices: [Int]
+    ) -> Double {
+        var safeDelta = max(0.0, requestedDelta)
+        guard safeDelta > 0.0005 else { return 0.0 }
+
+        func inspectTrack(_ clips: [TimelineClip]) {
+            let sorted = clips
+                .filter { !excludingClipIds.contains($0.id) }
+                .sorted { CMTimeGetSeconds($0.timelineStart) < CMTimeGetSeconds($1.timelineStart) }
+            let downstream = sorted.filter { CMTimeGetSeconds($0.timelineStart) >= thresholdSec - 0.015 }
+            guard !downstream.isEmpty else { return }
+            if downstream.contains(where: { $0.isEffectivelyLocked }) {
+                safeDelta = 0.0
+                return
+            }
+            let upstream = sorted.filter { CMTimeGetSeconds($0.timelineStart) < thresholdSec - 0.015 }
+            let barrierEnd = upstream.map { CMTimeGetSeconds($0.timelineEnd) }.max() ?? 0.0
+            let firstDownStart = CMTimeGetSeconds(downstream[0].timelineStart)
+            let maxTrackBack = max(0.0, firstDownStart - barrierEnd)
+            safeDelta = min(safeDelta, maxTrackBack)
+        }
+
+        for idx in videoTrackIndices where idx >= 0 && idx < videoTracks.count && !videoTracks[idx].isLocked {
+            inspectTrack(videoTracks[idx].clips)
+        }
+        for idx in audioTrackIndices where idx >= 0 && idx < audioTracks.count && !audioTracks[idx].isLocked {
+            inspectTrack(audioTracks[idx].clips)
+        }
+        return safeDelta
+    }
+
     public func removeClipsWithRipple(ids: [UUID]) {
         guard !ids.isEmpty else { return }
 
@@ -2770,7 +3803,6 @@ public final class TimelineModel {
         var didRipple = false
 
         for targetClip in candidateClips {
-            let startSec = CMTimeGetSeconds(targetClip.timelineStart)
             let endSec = CMTimeGetSeconds(targetClip.timelineEnd)
             let durSec = CMTimeGetSeconds(targetClip.duration)
             guard durSec > 0.001 else { continue }
@@ -2780,63 +3812,72 @@ public final class TimelineModel {
                 idsToRemove = resolveSelectionCompanionClipIds(for: [targetClip.id])
             } else if isLinkActive, let lId = targetClip.linkGroupId {
                 for track in videoTracks where !track.isLocked {
-                    for c in track.clips where c.linkGroupId == lId { idsToRemove.insert(c.id) }
+                    for c in track.clips where c.linkGroupId == lId && !c.isEffectivelyLocked { idsToRemove.insert(c.id) }
                 }
                 for track in audioTracks where !track.isLocked {
-                    for c in track.clips where c.linkGroupId == lId { idsToRemove.insert(c.id) }
+                    for c in track.clips where c.linkGroupId == lId && !c.isEffectivelyLocked { idsToRemove.insert(c.id) }
                 }
             }
 
-            // Remove from tracks (skip if already removed as companion of a previously processed clip)
             var removedCount = 0
+            var removedVideoTracks: Set<Int> = []
+            var removedAudioTracks: Set<Int> = []
             for trackIdx in 0..<videoTracks.count where !videoTracks[trackIdx].isLocked {
                 let before = videoTracks[trackIdx].clips.count
                 videoTracks[trackIdx].clips.removeAll(where: { idsToRemove.contains($0.id) })
-                removedCount += (before - videoTracks[trackIdx].clips.count)
+                let delta = before - videoTracks[trackIdx].clips.count
+                if delta > 0 {
+                    removedCount += delta
+                    removedVideoTracks.insert(trackIdx)
+                }
             }
             for trackIdx in 0..<audioTracks.count where !audioTracks[trackIdx].isLocked {
                 let before = audioTracks[trackIdx].clips.count
                 audioTracks[trackIdx].clips.removeAll(where: { idsToRemove.contains($0.id) })
-                removedCount += (before - audioTracks[trackIdx].clips.count)
+                let delta = before - audioTracks[trackIdx].clips.count
+                if delta > 0 {
+                    removedCount += delta
+                    removedAudioTracks.insert(trackIdx)
+                }
             }
             selectedClipIds.subtract(idsToRemove)
             guard removedCount > 0 else { continue }
 
-            // Modalità con scarto: ripple all clips on unlocked tracks starting at or after endSec backward (skip individually locked clips)
-            let downstreamThreshold = endSec - 0.025
-            for trackIdx in 0..<videoTracks.count where !videoTracks[trackIdx].isLocked {
-                let sortedIndices = videoTracks[trackIdx].clips.indices.sorted {
-                    CMTimeCompare(videoTracks[trackIdx].clips[$0].timelineStart, videoTracks[trackIdx].clips[$1].timelineStart) < 0
-                }
-                var prevEndSec: Double = 0.0
-                for cIdx in sortedIndices {
-                    let clip = videoTracks[trackIdx].clips[cIdx]
-                    let clipStart = CMTimeGetSeconds(clip.timelineStart)
-                    let clipDur = CMTimeGetSeconds(clip.duration)
-                    if !clip.isEffectivelyLocked && clipStart >= downstreamThreshold {
-                        let newStart = max(startSec, max(prevEndSec, clipStart - durSec))
-                        videoTracks[trackIdx].clips[cIdx].timelineStart = CMTime(seconds: newStart, preferredTimescale: 600)
-                        prevEndSec = max(prevEndSec, newStart + clipDur)
-                    } else {
-                        prevEndSec = max(prevEndSec, clipStart + clipDur)
+            if !isSelection {
+                let touchesPrimarySpine = removedVideoTracks.contains(0) || removedAudioTracks.contains(0)
+                let vIndices = touchesPrimarySpine
+                    ? videoTracks.indices.filter { !videoTracks[$0].isLocked }
+                    : Array(removedVideoTracks)
+                let aIndices = touchesPrimarySpine
+                    ? audioTracks.indices.filter { !audioTracks[$0].isLocked }
+                    : Array(removedAudioTracks)
+
+                let safeDelta = safeBackwardRippleDelta(
+                    after: endSec,
+                    requestedDelta: durSec,
+                    excludingClipIds: [],
+                    videoTrackIndices: vIndices,
+                    audioTrackIndices: aIndices
+                )
+                if safeDelta > 0.0005 {
+                    let threshold = endSec - 0.015
+                    for trackIdx in vIndices where !videoTracks[trackIdx].isLocked {
+                        for cIdx in 0..<videoTracks[trackIdx].clips.count {
+                            let clip = videoTracks[trackIdx].clips[cIdx]
+                            let clipStart = CMTimeGetSeconds(clip.timelineStart)
+                            if !clip.isEffectivelyLocked && clipStart >= threshold {
+                                videoTracks[trackIdx].clips[cIdx].timelineStart = CMTime(seconds: max(0.0, clipStart - safeDelta), preferredTimescale: 600)
+                            }
+                        }
                     }
-                }
-            }
-            for trackIdx in 0..<audioTracks.count where !audioTracks[trackIdx].isLocked {
-                let sortedIndices = audioTracks[trackIdx].clips.indices.sorted {
-                    CMTimeCompare(audioTracks[trackIdx].clips[$0].timelineStart, audioTracks[trackIdx].clips[$1].timelineStart) < 0
-                }
-                var prevEndSec: Double = 0.0
-                for cIdx in sortedIndices {
-                    let clip = audioTracks[trackIdx].clips[cIdx]
-                    let clipStart = CMTimeGetSeconds(clip.timelineStart)
-                    let clipDur = CMTimeGetSeconds(clip.duration)
-                    if !clip.isEffectivelyLocked && clipStart >= downstreamThreshold {
-                        let newStart = max(startSec, max(prevEndSec, clipStart - durSec))
-                        audioTracks[trackIdx].clips[cIdx].timelineStart = CMTime(seconds: newStart, preferredTimescale: 600)
-                        prevEndSec = max(prevEndSec, newStart + clipDur)
-                    } else {
-                        prevEndSec = max(prevEndSec, clipStart + clipDur)
+                    for trackIdx in aIndices where !audioTracks[trackIdx].isLocked {
+                        for cIdx in 0..<audioTracks[trackIdx].clips.count {
+                            let clip = audioTracks[trackIdx].clips[cIdx]
+                            let clipStart = CMTimeGetSeconds(clip.timelineStart)
+                            if !clip.isEffectivelyLocked && clipStart >= threshold {
+                                audioTracks[trackIdx].clips[cIdx].timelineStart = CMTime(seconds: max(0.0, clipStart - safeDelta), preferredTimescale: 600)
+                            }
+                        }
                     }
                 }
             }
@@ -2988,10 +4029,12 @@ public final class TimelineModel {
 
         // 2. Perform Trim Start on Video
         var totalDeltaSec: Double = 0
+        var minOrigEndSec: Double = .infinity
         for trackIdx in 0..<videoTracks.count where !videoTracks[trackIdx].isLocked {
             for clipIdx in 0..<videoTracks[trackIdx].clips.count {
                 let clip = videoTracks[trackIdx].clips[clipIdx]
                 if targetVideoClipIds.contains(clip.id) {
+                    minOrigEndSec = min(minOrigEndSec, CMTimeGetSeconds(clip.timelineEnd))
                     let delta = CMTimeSubtract(time, clip.timelineStart)
                     let deltaSec = CMTimeGetSeconds(delta)
                     totalDeltaSec = max(totalDeltaSec, deltaSec)
@@ -3011,6 +4054,7 @@ public final class TimelineModel {
             for clipIdx in 0..<audioTracks[trackIdx].clips.count {
                 let clip = audioTracks[trackIdx].clips[clipIdx]
                 if targetAudioClipIds.contains(clip.id) {
+                    minOrigEndSec = min(minOrigEndSec, CMTimeGetSeconds(clip.timelineEnd))
                     let delta = CMTimeSubtract(time, clip.timelineStart)
                     let deltaSec = CMTimeGetSeconds(delta)
                     totalDeltaSec = max(totalDeltaSec, deltaSec)
@@ -3025,26 +4069,33 @@ public final class TimelineModel {
             }
         }
 
-        // 4. Modalità senza scarto (T): Ripple downstream clips backward by totalDeltaSec
-        if useRipple && didTrim && totalDeltaSec > 0.001 {
-            let cutSec = CMTimeGetSeconds(time)
-            let rippleThreshold = cutSec - totalDeltaSec - 0.01
-
-            func rippleTracks(_ tracks: inout [TimelineTrack]) {
-                for trackIdx in 0..<tracks.count where !tracks[trackIdx].isLocked {
-                    for clipIdx in 0..<tracks[trackIdx].clips.count {
-                        let clip = tracks[trackIdx].clips[clipIdx]
-                        let startSec = CMTimeGetSeconds(clip.timelineStart)
-                        if startSec >= rippleThreshold && !targetVideoClipIds.contains(clip.id) && !targetAudioClipIds.contains(clip.id) {
-                            let newStartSec = max(0, startSec - totalDeltaSec)
-                            tracks[trackIdx].clips[clipIdx].timelineStart = CMTime(seconds: newStartSec, preferredTimescale: 600)
+        // 4. Modalità senza scarto (T): Ripple downstream clips backward safely
+        if useRipple && !isSelection && didTrim && totalDeltaSec > 0.001 {
+            let rippleThreshold = minOrigEndSec.isFinite ? minOrigEndSec : CMTimeGetSeconds(time)
+            let excluded = targetVideoClipIds.union(targetAudioClipIds)
+            let safeDelta = safeBackwardRippleDelta(
+                after: rippleThreshold,
+                requestedDelta: totalDeltaSec,
+                excludingClipIds: excluded,
+                videoTrackIndices: videoTracks.indices.filter { !videoTracks[$0].isLocked },
+                audioTrackIndices: audioTracks.indices.filter { !audioTracks[$0].isLocked }
+            )
+            if safeDelta > 0.0005 {
+                let checkThreshold = rippleThreshold - 0.015
+                func rippleTracks(_ tracks: inout [TimelineTrack]) {
+                    for trackIdx in 0..<tracks.count where !tracks[trackIdx].isLocked {
+                        for clipIdx in 0..<tracks[trackIdx].clips.count {
+                            let clip = tracks[trackIdx].clips[clipIdx]
+                            let startSec = CMTimeGetSeconds(clip.timelineStart)
+                            if !clip.isEffectivelyLocked && startSec >= checkThreshold && !excluded.contains(clip.id) {
+                                tracks[trackIdx].clips[clipIdx].timelineStart = CMTime(seconds: max(0.0, startSec - safeDelta), preferredTimescale: 600)
+                            }
                         }
                     }
                 }
+                rippleTracks(&videoTracks)
+                rippleTracks(&audioTracks)
             }
-
-            rippleTracks(&videoTracks)
-            rippleTracks(&audioTracks)
         }
 
         if didTrim {
@@ -3106,10 +4157,12 @@ public final class TimelineModel {
 
         // 2. Perform Trim End and calculate cut amount (delta)
         var totalDeltaSec: Double = 0
+        var minOrigEndSec: Double = .infinity
         for trackIdx in 0..<videoTracks.count where !videoTracks[trackIdx].isLocked {
             for clipIdx in 0..<videoTracks[trackIdx].clips.count {
                 let clip = videoTracks[trackIdx].clips[clipIdx]
                 if targetVideoClipIds.contains(clip.id) {
+                    minOrigEndSec = min(minOrigEndSec, CMTimeGetSeconds(clip.timelineEnd))
                     let delta = CMTimeSubtract(clip.timelineEnd, time)
                     let deltaSec = CMTimeGetSeconds(delta)
                     totalDeltaSec = max(totalDeltaSec, deltaSec)
@@ -3126,6 +4179,7 @@ public final class TimelineModel {
             for clipIdx in 0..<audioTracks[trackIdx].clips.count {
                 let clip = audioTracks[trackIdx].clips[clipIdx]
                 if targetAudioClipIds.contains(clip.id) {
+                    minOrigEndSec = min(minOrigEndSec, CMTimeGetSeconds(clip.timelineEnd))
                     let delta = CMTimeSubtract(clip.timelineEnd, time)
                     let deltaSec = CMTimeGetSeconds(delta)
                     totalDeltaSec = max(totalDeltaSec, deltaSec)
@@ -3138,25 +4192,33 @@ public final class TimelineModel {
             }
         }
 
-        // 3. Modalità senza scarto (T): Shift downstream timeline backward by totalDeltaSec
-        if useRipple && didTrim && totalDeltaSec > 0.001 {
-            let cutSec = CMTimeGetSeconds(time)
-
-            func rippleTracks(_ tracks: inout [TimelineTrack]) {
-                for trackIdx in 0..<tracks.count where !tracks[trackIdx].isLocked {
-                    for clipIdx in 0..<tracks[trackIdx].clips.count {
-                        let clip = tracks[trackIdx].clips[clipIdx]
-                        let startSec = CMTimeGetSeconds(clip.timelineStart)
-                        if startSec >= cutSec - 0.01 && !targetVideoClipIds.contains(clip.id) && !targetAudioClipIds.contains(clip.id) {
-                            let newStartSec = max(cutSec, startSec - totalDeltaSec)
-                            tracks[trackIdx].clips[clipIdx].timelineStart = CMTime(seconds: newStartSec, preferredTimescale: 600)
+        // 3. Modalità senza scarto (T): Shift downstream timeline backward safely
+        if useRipple && !isSelection && didTrim && totalDeltaSec > 0.001 {
+            let rippleThreshold = minOrigEndSec.isFinite ? minOrigEndSec : CMTimeGetSeconds(time)
+            let excluded = targetVideoClipIds.union(targetAudioClipIds)
+            let safeDelta = safeBackwardRippleDelta(
+                after: rippleThreshold,
+                requestedDelta: totalDeltaSec,
+                excludingClipIds: excluded,
+                videoTrackIndices: videoTracks.indices.filter { !videoTracks[$0].isLocked },
+                audioTrackIndices: audioTracks.indices.filter { !audioTracks[$0].isLocked }
+            )
+            if safeDelta > 0.0005 {
+                let checkThreshold = rippleThreshold - 0.015
+                func rippleTracks(_ tracks: inout [TimelineTrack]) {
+                    for trackIdx in 0..<tracks.count where !tracks[trackIdx].isLocked {
+                        for clipIdx in 0..<tracks[trackIdx].clips.count {
+                            let clip = tracks[trackIdx].clips[clipIdx]
+                            let startSec = CMTimeGetSeconds(clip.timelineStart)
+                            if !clip.isEffectivelyLocked && startSec >= checkThreshold && !excluded.contains(clip.id) {
+                                tracks[trackIdx].clips[clipIdx].timelineStart = CMTime(seconds: max(0.0, startSec - safeDelta), preferredTimescale: 600)
+                            }
                         }
                     }
                 }
+                rippleTracks(&videoTracks)
+                rippleTracks(&audioTracks)
             }
-
-            rippleTracks(&videoTracks)
-            rippleTracks(&audioTracks)
         }
 
         if didTrim {
@@ -3241,6 +4303,7 @@ public final class TimelineModel {
                             priority: clip.priority,
                             isLocked: clip.isLocked,
                             isApproved: clip.isApproved,
+                            isEnabled: clip.isEnabled,
                             selectionSourceIn: clip.selectionSourceIn,
                             selectionSourceOut: clip.selectionSourceOut,
                             colorTag: clip.colorTag,
@@ -3273,6 +4336,7 @@ public final class TimelineModel {
                             priority: clip.priority,
                             isLocked: clip.isLocked,
                             isApproved: clip.isApproved,
+                            isEnabled: clip.isEnabled,
                             selectionSourceIn: clip.selectionSourceIn,
                             selectionSourceOut: clip.selectionSourceOut,
                             colorTag: clip.colorTag,
@@ -3312,72 +4376,60 @@ public final class TimelineModel {
         guard !selectedClipIds.isEmpty else { return false }
 
         var didClose = false
+        var shiftedIds: Set<UUID> = []
 
-        // 1. Process Video Tracks
-        for trackIdx in 0..<videoTracks.count where !videoTracks[trackIdx].isLocked {
-            var clips = videoTracks[trackIdx].clips
-            guard clips.count > 1 else { continue }
+        func closeGaps(in tracks: inout [TimelineTrack], isVideo: Bool) {
+            for trackIdx in 0..<tracks.count where !tracks[trackIdx].isLocked {
+                tracks[trackIdx].clips.sort { CMTimeCompare($0.timelineStart, $1.timelineStart) < 0 }
+                var clips = tracks[trackIdx].clips
+                guard clips.count > 1 else { continue }
 
-            let selectedIndices = clips.indices.filter { selectedClipIds.contains(clips[$0].id) }.sorted()
-            guard selectedIndices.count >= 2 else { continue }
+                let selectedIndices = clips.indices.filter { selectedClipIds.contains(clips[$0].id) }.sorted()
+                guard selectedIndices.count >= 2 else { continue }
 
-            for i in 1..<selectedIndices.count {
-                let prevIdx = selectedIndices[i - 1]
-                let currIdx = selectedIndices[i]
+                for i in 1..<selectedIndices.count {
+                    let prevIdx = selectedIndices[i - 1]
+                    let currIdx = selectedIndices[i]
 
-                let prevEndSec = CMTimeGetSeconds(clips[prevIdx].timelineEnd)
-                let currStartSec = CMTimeGetSeconds(clips[currIdx].timelineStart)
+                    let prevEndSec = CMTimeGetSeconds(clips[prevIdx].timelineEnd)
+                    let currStartSec = CMTimeGetSeconds(clips[currIdx].timelineStart)
+                    let interveningMaxEnd = clips[(prevIdx + 1)..<currIdx]
+                        .map { CMTimeGetSeconds($0.timelineEnd) }
+                        .max() ?? prevEndSec
+                    let barrierEnd = max(prevEndSec, interveningMaxEnd)
 
-                if currStartSec > prevEndSec + 0.005 {
-                    let gapSec = currStartSec - prevEndSec
-                    didClose = true
+                    if currStartSec > barrierEnd + 0.005 {
+                        let gapSec = currStartSec - barrierEnd
+                        var hitLocked = false
+                        for k in currIdx..<clips.count where clips[k].isEffectivelyLocked {
+                            hitLocked = true
+                            break
+                        }
+                        guard !hitLocked else { continue }
 
-                    for k in currIdx..<clips.count {
-                        let oldStart = CMTimeGetSeconds(clips[k].timelineStart)
-                        let newStart = max(prevEndSec, oldStart - gapSec)
-                        clips[k].timelineStart = CMTime(seconds: newStart, preferredTimescale: 600)
+                        didClose = true
+                        for k in currIdx..<clips.count {
+                            guard shiftedIds.insert(clips[k].id).inserted else { continue }
+                            let oldStart = CMTimeGetSeconds(clips[k].timelineStart)
+                            let newStart = max(barrierEnd, oldStart - gapSec)
+                            clips[k].timelineStart = CMTime(seconds: newStart, preferredTimescale: 600)
 
-                        if isLinkActive, let lId = clips[k].linkGroupId {
-                            shiftLinkedAudioClips(linkGroupId: lId, bySeconds: gapSec)
+                            if isLinkActive, let lId = clips[k].linkGroupId {
+                                if isVideo {
+                                    shiftLinkedAudioClips(linkGroupId: lId, bySeconds: gapSec, shiftedIds: &shiftedIds)
+                                } else {
+                                    shiftLinkedVideoClips(linkGroupId: lId, bySeconds: gapSec, shiftedIds: &shiftedIds)
+                                }
+                            }
                         }
                     }
                 }
+                tracks[trackIdx].clips = clips
             }
-            videoTracks[trackIdx].clips = clips
         }
 
-        // 2. Process Audio Tracks
-        for trackIdx in 0..<audioTracks.count where !audioTracks[trackIdx].isLocked {
-            var clips = audioTracks[trackIdx].clips
-            guard clips.count > 1 else { continue }
-
-            let selectedIndices = clips.indices.filter { selectedClipIds.contains(clips[$0].id) }.sorted()
-            guard selectedIndices.count >= 2 else { continue }
-
-            for i in 1..<selectedIndices.count {
-                let prevIdx = selectedIndices[i - 1]
-                let currIdx = selectedIndices[i]
-
-                let prevEndSec = CMTimeGetSeconds(clips[prevIdx].timelineEnd)
-                let currStartSec = CMTimeGetSeconds(clips[currIdx].timelineStart)
-
-                if currStartSec > prevEndSec + 0.005 {
-                    let gapSec = currStartSec - prevEndSec
-                    didClose = true
-
-                    for k in currIdx..<clips.count {
-                        let oldStart = CMTimeGetSeconds(clips[k].timelineStart)
-                        let newStart = max(prevEndSec, oldStart - gapSec)
-                        clips[k].timelineStart = CMTime(seconds: newStart, preferredTimescale: 600)
-
-                        if isLinkActive, let lId = clips[k].linkGroupId {
-                            shiftLinkedVideoClips(linkGroupId: lId, bySeconds: gapSec)
-                        }
-                    }
-                }
-            }
-            audioTracks[trackIdx].clips = clips
-        }
+        closeGaps(in: &videoTracks, isVideo: true)
+        closeGaps(in: &audioTracks, isVideo: false)
 
         if didClose {
             commitTimelineChange()
@@ -3386,11 +4438,12 @@ public final class TimelineModel {
         return didClose
     }
 
-    private func shiftLinkedAudioClips(linkGroupId: UUID, bySeconds deltaSec: Double) {
+    private func shiftLinkedAudioClips(linkGroupId: UUID, bySeconds deltaSec: Double, shiftedIds: inout Set<UUID>) {
         for tIdx in 0..<audioTracks.count where !audioTracks[tIdx].isLocked {
             for cIdx in 0..<audioTracks[tIdx].clips.count {
-                if audioTracks[tIdx].clips[cIdx].linkGroupId == linkGroupId {
-                    let oldStart = CMTimeGetSeconds(audioTracks[tIdx].clips[cIdx].timelineStart)
+                let c = audioTracks[tIdx].clips[cIdx]
+                if c.linkGroupId == linkGroupId && !c.isEffectivelyLocked && shiftedIds.insert(c.id).inserted {
+                    let oldStart = CMTimeGetSeconds(c.timelineStart)
                     let newStart = max(0, oldStart - deltaSec)
                     audioTracks[tIdx].clips[cIdx].timelineStart = CMTime(seconds: newStart, preferredTimescale: 600)
                 }
@@ -3398,11 +4451,12 @@ public final class TimelineModel {
         }
     }
 
-    private func shiftLinkedVideoClips(linkGroupId: UUID, bySeconds deltaSec: Double) {
+    private func shiftLinkedVideoClips(linkGroupId: UUID, bySeconds deltaSec: Double, shiftedIds: inout Set<UUID>) {
         for tIdx in 0..<videoTracks.count where !videoTracks[tIdx].isLocked {
             for cIdx in 0..<videoTracks[tIdx].clips.count {
-                if videoTracks[tIdx].clips[cIdx].linkGroupId == linkGroupId {
-                    let oldStart = CMTimeGetSeconds(videoTracks[tIdx].clips[cIdx].timelineStart)
+                let c = videoTracks[tIdx].clips[cIdx]
+                if c.linkGroupId == linkGroupId && !c.isEffectivelyLocked && shiftedIds.insert(c.id).inserted {
+                    let oldStart = CMTimeGetSeconds(c.timelineStart)
                     let newStart = max(0, oldStart - deltaSec)
                     videoTracks[tIdx].clips[cIdx].timelineStart = CMTime(seconds: newStart, preferredTimescale: 600)
                 }
@@ -3475,101 +4529,13 @@ public final class TimelineModel {
         let useRipple = isRippleTrimMode || isSelection
 
         if !useRipple {
-            // Modalità A (Con Scarto / Non-Ripple): sposta solo il bordo della clip lasciando o chiudendo il gap senza spostare le clip successive
+            // Modalità A (Con Scarto / Non-Ripple): sposta solo il bordo della clip arrestandosi contro qualsiasi clip adiacente senza mai sovrascriverla
             let spd = clip.speed > 0 ? clip.speed : 1.0
             func isMatched(_ c: TimelineClip) -> Bool {
                 pairedIds.contains(c.id) || (linkId != nil && c.linkGroupId == linkId!)
             }
 
-            func overwriteUnlockedClips(with updatedClips: [TimelineClip], in trackList: inout [TimelineTrack]) {
-                for incoming in updatedClips {
-                    let tIdx = incoming.trackIndex
-                    guard tIdx >= 0, tIdx < trackList.count, !trackList[tIdx].isLocked else { continue }
-                    let S = CMTimeGetSeconds(incoming.timelineStart)
-                    let E = CMTimeGetSeconds(incoming.timelineEnd)
-                    var nextClips: [TimelineClip] = [incoming]
-                    for other in trackList[tIdx].clips where other.id != incoming.id {
-                        if other.isEffectivelyLocked {
-                            nextClips.append(other)
-                            continue
-                        }
-                        let CS = CMTimeGetSeconds(other.timelineStart)
-                        let CE = CMTimeGetSeconds(other.timelineEnd)
-                        if max(CS, S) >= min(CE, E) - 0.0005 {
-                            nextClips.append(other)
-                            continue
-                        }
-                        // Completamente coperta
-                        if S <= CS + 0.001 && E >= CE - 0.001 {
-                            continue
-                        }
-                        let spd = other.speed > 0 ? other.speed : 1.0
-                        let origEnd = other.timelineEnd
-                        // Parte sinistra sopravvive prima di S
-                        if CS < S - 0.001 && S - CS > 0.004 {
-                            var left = other
-                            left.sourceOut = CMTimeAdd(other.sourceIn, CMTimeMultiplyByFloat64(CMTimeSubtract(incoming.timelineStart, other.timelineStart), multiplier: spd))
-                            nextClips.append(left)
-                        }
-                        // Parte destra sopravvive dopo E (mantiene invariato timelineEnd originale per non creare mini-vuoti verso la clip successiva)
-                        if CE > E + 0.001 && CE - E > 0.004 {
-                            var right = other
-                            let newIn = CMTimeAdd(other.sourceIn, CMTime(seconds: (E - CS) * spd, preferredTimescale: 600))
-                            let remTimelineDur = CMTimeSubtract(origEnd, incoming.timelineEnd)
-                            let ob = sourceBounds(for: other)
-                            let maxOut = max(CMTimeGetSeconds(other.sourceOut), ob.maxSec)
-                            let exactOutSec = min(maxOut, CMTimeGetSeconds(newIn) + max(0.004, CMTimeGetSeconds(remTimelineDur)) * spd)
-                            let rightOutTime = CMTime(seconds: exactOutSec, preferredTimescale: 600)
-                            if CS < S - 0.001 {
-                                let splitRight = TimelineClip(
-                                    id: UUID(),
-                                    mediaItem: other.mediaItem,
-                                    sourceIn: newIn,
-                                    sourceOut: rightOutTime,
-                                    timelineStart: incoming.timelineEnd,
-                                    trackIndex: other.trackIndex,
-                                    mediaType: other.mediaType,
-                                    orientation: other.orientation,
-                                    linkGroupId: nil,
-                                    isOrphan: other.isOrphan,
-                                    speed: other.speed,
-                                    cageIndex: other.cageIndex,
-                                    span: other.span,
-                                    beatMarkers: other.beatMarkers,
-                                    beatBPM: other.beatBPM,
-                                    markers: other.markers,
-                                    priority: other.priority,
-                                    isLocked: other.isLocked,
-                                    isApproved: other.isApproved,
-                                    selectionSourceIn: other.selectionSourceIn,
-                                    selectionSourceOut: other.selectionSourceOut,
-                                    colorTag: other.colorTag,
-                                    volumeDb: other.volumeDb,
-                                    fadeInSeconds: other.fadeInSeconds,
-                                    fadeOutSeconds: other.fadeOutSeconds,
-                                    exposureOffset: other.exposureOffset,
-                                    wbTemp: other.wbTemp,
-                                    wbTint: other.wbTint,
-                                    contrastLum: other.contrastLum,
-                                    contrastNorm: other.contrastNorm,
-                                    hsvSaturation: other.hsvSaturation
-                                )
-                                nextClips.append(splitRight)
-                            } else {
-                                right.timelineStart = incoming.timelineEnd
-                                right.sourceIn = newIn
-                                right.sourceOut = rightOutTime
-                                nextClips.append(right)
-                            }
-                        }
-                    }
-                    nextClips.sort { CMTimeCompare($0.timelineStart, $1.timelineStart) < 0 }
-                    trackList[tIdx].clips = nextClips
-                }
-            }
-
             if isStart {
-                // Clamp delta timeline-space: non andare < 0, non sovrapporre clip bloccate/OK, non oltrepassare sourceBounds o dur < 0.1
                 let minTargetIn = min(curInSec, targetBounds.minSec)
                 var minTimelineDelta = -min(curStartSec, max(0.0, curInSec - minTargetIn) / spd)
                 var maxTimelineDelta = max(0.0, (curOutSec - curInSec) / spd - 0.1)
@@ -3581,11 +4547,11 @@ public final class TimelineModel {
                             let cSpd = c.speed > 0 ? c.speed : 1.0
                             let cb = sourceBounds(for: c)
                             let cMinIn = min(CMTimeGetSeconds(c.sourceIn), cb.minSec)
-                            let prevLockedEnd = tr.clips
-                                .filter { !isMatched($0) && $0.isEffectivelyLocked && CMTimeGetSeconds($0.timelineEnd) <= cs + 0.005 }
+                            let prevNeighborEnd = tr.clips
+                                .filter { !isMatched($0) && CMTimeGetSeconds($0.timelineEnd) <= cs + 0.005 }
                                 .map { CMTimeGetSeconds($0.timelineEnd) }
                                 .max() ?? 0.0
-                            minTimelineDelta = max(minTimelineDelta, -(cs - prevLockedEnd))
+                            minTimelineDelta = max(minTimelineDelta, -(cs - prevNeighborEnd))
                             minTimelineDelta = max(minTimelineDelta, -max(0.0, (CMTimeGetSeconds(c.sourceIn) - cMinIn) / cSpd))
                             maxTimelineDelta = min(maxTimelineDelta, max(0.0, (CMTimeGetSeconds(c.sourceOut) - CMTimeGetSeconds(c.sourceIn)) / cSpd - 0.1))
                         }
@@ -3598,7 +4564,6 @@ public final class TimelineModel {
                 guard abs(appliedDelta) > 0.001 else { return false }
 
                 func applyNonRippleStart(to trackList: inout [TimelineTrack]) {
-                    var updatedMatched: [TimelineClip] = []
                     for tIdx in 0..<trackList.count where !trackList[tIdx].isLocked {
                         for cIdx in 0..<trackList[tIdx].clips.count {
                             let c = trackList[tIdx].clips[cIdx]
@@ -3610,12 +4575,8 @@ public final class TimelineModel {
                                 let newIn = max(cMinIn, min(CMTimeGetSeconds(c.sourceOut) - 0.1, CMTimeGetSeconds(c.sourceIn) + appliedDelta * cSpd))
                                 trackList[tIdx].clips[cIdx].timelineStart = CMTime(seconds: newStart, preferredTimescale: 600)
                                 trackList[tIdx].clips[cIdx].sourceIn = CMTime(seconds: newIn, preferredTimescale: 600)
-                                updatedMatched.append(trackList[tIdx].clips[cIdx])
                             }
                         }
-                    }
-                    if appliedDelta < 0 {
-                        overwriteUnlockedClips(with: updatedMatched, in: &trackList)
                     }
                 }
                 applyNonRippleStart(to: &videoTracks)
@@ -3632,11 +4593,11 @@ public final class TimelineModel {
                             let cSpd = c.speed > 0 ? c.speed : 1.0
                             let cb = sourceBounds(for: c)
                             let cMaxOut = max(CMTimeGetSeconds(c.sourceOut), cb.maxSec)
-                            let nextLockedStart = tr.clips
-                                .filter { !isMatched($0) && $0.isEffectivelyLocked && CMTimeGetSeconds($0.timelineStart) >= ce - 0.005 }
+                            let nextNeighborStart = tr.clips
+                                .filter { !isMatched($0) && CMTimeGetSeconds($0.timelineStart) >= ce - 0.005 }
                                 .map { CMTimeGetSeconds($0.timelineStart) }
                                 .min()
-                            if let ns = nextLockedStart {
+                            if let ns = nextNeighborStart {
                                 maxTimelineDelta = min(maxTimelineDelta, max(0.0, ns - ce))
                             }
                             let cMaxMedia = max(0.0, (cMaxOut - CMTimeGetSeconds(c.sourceOut)) / cSpd)
@@ -3652,7 +4613,6 @@ public final class TimelineModel {
                 guard abs(appliedDelta) > 0.001 else { return false }
 
                 func applyNonRippleEnd(to trackList: inout [TimelineTrack]) {
-                    var updatedMatched: [TimelineClip] = []
                     for tIdx in 0..<trackList.count where !trackList[tIdx].isLocked {
                         for cIdx in 0..<trackList[tIdx].clips.count {
                             let c = trackList[tIdx].clips[cIdx]
@@ -3662,12 +4622,8 @@ public final class TimelineModel {
                                 let cMaxOut = max(CMTimeGetSeconds(c.sourceOut), cb.maxSec)
                                 let newOut = min(cMaxOut, max(CMTimeGetSeconds(c.sourceIn) + 0.1, CMTimeGetSeconds(c.sourceOut) + appliedDelta * cSpd))
                                 trackList[tIdx].clips[cIdx].sourceOut = CMTime(seconds: newOut, preferredTimescale: 600)
-                                updatedMatched.append(trackList[tIdx].clips[cIdx])
                             }
                         }
-                    }
-                    if appliedDelta > 0 {
-                        overwriteUnlockedClips(with: updatedMatched, in: &trackList)
                     }
                 }
                 applyNonRippleEnd(to: &videoTracks)
@@ -3678,37 +4634,57 @@ public final class TimelineModel {
             return true
         }
 
+        func resolveMatchedAllIds() -> Set<UUID> {
+            var set = pairedIds
+            if let lId = linkId {
+                for tr in videoTracks {
+                    for c in tr.clips where c.linkGroupId == lId { set.insert(c.id) }
+                }
+                for tr in audioTracks {
+                    for c in tr.clips where c.linkGroupId == lId { set.insert(c.id) }
+                }
+            }
+            return set
+        }
+        let matchedAllIds = resolveMatchedAllIds()
+
         func rippleBlockedByLockedDownstream(durationDelta: Double) -> Bool {
             func trackHasBlockingLock(tracks: [TimelineTrack]) -> Bool {
                 for tr in tracks where !tr.isLocked {
-                    let hasMatchedOnTrack = tr.clips.contains {
-                        pairedIds.contains($0.id) || (linkId != nil && $0.linkGroupId == linkId!)
-                    }
-                    guard hasMatchedOnTrack else { continue }
                     let sortedDownstream = tr.clips
-                        .filter {
-                            let isThis = pairedIds.contains($0.id) || (linkId != nil && $0.linkGroupId == linkId!)
-                            return !isThis && CMTimeGetSeconds($0.timelineStart) >= curEndSec - 0.01
-                        }
+                        .filter { !matchedAllIds.contains($0.id) && CMTimeGetSeconds($0.timelineStart) >= curEndSec - 0.01 }
                         .sorted { CMTimeCompare($0.timelineStart, $1.timelineStart) < 0 }
-                    if let firstLocked = sortedDownstream.first(where: { $0.isEffectivelyLocked }) {
-                        if durationDelta > 0 {
-                            let lockedStart = CMTimeGetSeconds(firstLocked.timelineStart)
-                            let unlockedDur = sortedDownstream
-                                .prefix(while: { !$0.isEffectivelyLocked })
-                                .reduce(0.0) { $0 + CMTimeGetSeconds($1.duration) }
-                            if curEndSec + durationDelta + unlockedDur > lockedStart + 0.005 {
-                                return true
-                            }
-                        } else {
-                            // In presenza di clip bloccata/OK successiva, non tirare indietro la timeline oltre i limiti
+                    guard let firstLocked = sortedDownstream.first(where: { $0.isEffectivelyLocked }) else { continue }
+                    if durationDelta > 0 {
+                        let lockedStart = CMTimeGetSeconds(firstLocked.timelineStart)
+                        let unlockedDur = sortedDownstream
+                            .prefix(while: { !$0.isEffectivelyLocked })
+                            .reduce(0.0) { $0 + CMTimeGetSeconds($1.duration) }
+                        if curEndSec + durationDelta + unlockedDur > lockedStart + 0.005 {
                             return true
                         }
+                    } else {
+                        return true
                     }
                 }
                 return false
             }
-            return trackHasBlockingLock(tracks: videoTracks) || trackHasBlockingLock(tracks: audioTracks)
+            if trackHasBlockingLock(tracks: videoTracks) || trackHasBlockingLock(tracks: audioTracks) {
+                return true
+            }
+            if durationDelta < 0 && !isSelection {
+                let maxSafeBack = safeBackwardRippleDelta(
+                    after: curEndSec,
+                    requestedDelta: -durationDelta,
+                    excludingClipIds: matchedAllIds,
+                    videoTrackIndices: videoTracks.indices.filter { !videoTracks[$0].isLocked },
+                    audioTrackIndices: audioTracks.indices.filter { !audioTracks[$0].isLocked }
+                )
+                if -durationDelta > maxSafeBack + 0.001 {
+                    return true
+                }
+            }
+            return false
         }
 
         if isStart {
@@ -3894,6 +4870,7 @@ public final class TimelineModel {
 
         var minDelta = -Double.infinity
         var maxDelta = Double.infinity
+        let minRollDur = max(0.08, 2.0 / max(1.0, Double(format.fps)))
 
         for pair in matchedPairs {
             let trList = pair.isVideo ? videoTracks : audioTracks
@@ -3912,10 +4889,10 @@ public final class TimelineModel {
             let rMinIn = min(CMTimeGetSeconds(rc.sourceIn), rBounds.minSec)
             let rMaxExtendHead = min(CMTimeGetSeconds(rc.timelineStart), max(0.0, (CMTimeGetSeconds(rc.sourceIn) - rMinIn) / rSpd))
 
-            minDelta = max(minDelta, -lCurDur)
+            minDelta = max(minDelta, -max(0.0, lCurDur - minRollDur))
             minDelta = max(minDelta, -rMaxExtendHead)
             maxDelta = min(maxDelta, lMaxExtend)
-            maxDelta = min(maxDelta, rCurDur)
+            maxDelta = min(maxDelta, max(0.0, rCurDur - minRollDur))
         }
 
         guard minDelta <= maxDelta else { return false }
@@ -3940,10 +4917,6 @@ public final class TimelineModel {
         let newCutSec = max(origLeftStartSec, min(origRightEndSec, curCutSec + appliedDelta))
         let newCutTime = CMTime(seconds: newCutSec, preferredTimescale: 600)
         let activeCages = activeCageIntervals()
-        let deleteThreshold = 0.025
-
-        let deleteLeft = (newCutSec - origLeftStartSec) <= deleteThreshold
-        let deleteRight = (origRightEndSec - newCutSec) <= deleteThreshold
 
         for pair in matchedPairs {
             if pair.isVideo {
@@ -3955,55 +4928,6 @@ public final class TimelineModel {
                 var rc = videoTracks[pair.trackIdx].clips[rIdx]
                 let lSpd = lc.speed > 0 ? lc.speed : 1.0
                 let rSpd = rc.speed > 0 ? rc.speed : 1.0
-
-                if deleteRight {
-                    let origRightEnd = rc.timelineEnd
-                    let totalDur = CMTimeSubtract(origRightEnd, lc.timelineStart)
-                    let lBounds = sourceBounds(for: lc)
-                    let maxLOut = max(CMTimeGetSeconds(lc.sourceOut), lBounds.maxSec)
-                    let targetLOutSec = min(maxLOut, CMTimeGetSeconds(lc.sourceIn) + CMTimeGetSeconds(totalDur) * lSpd)
-                    lc.sourceOut = CMTime(seconds: targetLOutSec, preferredTimescale: 600)
-                    if !activeCages.isEmpty {
-                        let ls = activeCages.firstIndex(where: { abs($0.startSeconds - CMTimeGetSeconds(lc.timelineStart)) <= 0.015 })
-                        let le = activeCages.lastIndex(where: { abs($0.endSeconds - CMTimeGetSeconds(origRightEnd)) <= 0.015 })
-                        if let ls, let le, le >= ls { lc.cageIndex = ls; lc.span = le - ls + 1 }
-                    }
-                    videoTracks[pair.trackIdx].clips[lIdx] = lc
-                    videoTracks[pair.trackIdx].clips.removeAll { $0.id == pair.rightId }
-                    if selectedClipIds.contains(pair.rightId) {
-                        selectedClipIds.remove(pair.rightId)
-                        selectedClipIds.insert(pair.leftId)
-                    }
-                    continue
-                }
-
-                if deleteLeft {
-                    let targetStart = lc.timelineStart
-                    let origRightEnd = rc.timelineEnd
-                    let totalDur = CMTimeSubtract(origRightEnd, targetStart)
-                    let shiftBack = CMTimeGetSeconds(CMTimeSubtract(targetStart, rc.timelineStart))
-                    let rBounds = sourceBounds(for: rc)
-                    let rMinIn = min(CMTimeGetSeconds(rc.sourceIn), rBounds.minSec)
-                    let newRightInSec = max(rMinIn, CMTimeGetSeconds(rc.sourceIn) + shiftBack * rSpd)
-                    let newRightIn = CMTime(seconds: newRightInSec, preferredTimescale: 600)
-                    let maxROut = max(CMTimeGetSeconds(rc.sourceOut), rBounds.maxSec)
-                    let exactROutSec = min(maxROut, newRightInSec + CMTimeGetSeconds(totalDur) * rSpd)
-                    rc.timelineStart = targetStart
-                    rc.sourceIn = newRightIn
-                    rc.sourceOut = CMTime(seconds: exactROutSec, preferredTimescale: 600)
-                    if !activeCages.isEmpty {
-                        let rs = activeCages.firstIndex(where: { abs($0.startSeconds - CMTimeGetSeconds(targetStart)) <= 0.015 })
-                        let re = activeCages.lastIndex(where: { abs($0.endSeconds - CMTimeGetSeconds(origRightEnd)) <= 0.015 })
-                        if let rs, let re, re >= rs { rc.cageIndex = rs; rc.span = re - rs + 1 }
-                    }
-                    videoTracks[pair.trackIdx].clips[rIdx] = rc
-                    videoTracks[pair.trackIdx].clips.removeAll { $0.id == pair.leftId }
-                    if selectedClipIds.contains(pair.leftId) {
-                        selectedClipIds.remove(pair.leftId)
-                        selectedClipIds.insert(pair.rightId)
-                    }
-                    continue
-                }
 
                 let newLeftDur = CMTimeSubtract(newCutTime, lc.timelineStart)
                 lc.sourceOut = CMTimeAdd(lc.sourceIn, CMTimeMultiplyByFloat64(newLeftDur, multiplier: lSpd))
@@ -4045,39 +4969,6 @@ public final class TimelineModel {
                 var rc = audioTracks[pair.trackIdx].clips[rIdx]
                 let lSpd = lc.speed > 0 ? lc.speed : 1.0
                 let rSpd = rc.speed > 0 ? rc.speed : 1.0
-
-                if deleteRight {
-                    let origRightEnd = rc.timelineEnd
-                    let totalDur = CMTimeSubtract(origRightEnd, lc.timelineStart)
-                    let lBounds = sourceBounds(for: lc)
-                    let maxLOut = max(CMTimeGetSeconds(lc.sourceOut), lBounds.maxSec)
-                    let targetLOutSec = min(maxLOut, CMTimeGetSeconds(lc.sourceIn) + CMTimeGetSeconds(totalDur) * lSpd)
-                    lc.sourceOut = CMTime(seconds: targetLOutSec, preferredTimescale: 600)
-                    audioTracks[pair.trackIdx].clips[lIdx] = lc
-                    audioTracks[pair.trackIdx].clips.removeAll { $0.id == pair.rightId }
-                    selectedClipIds.remove(pair.rightId)
-                    continue
-                }
-
-                if deleteLeft {
-                    let targetStart = lc.timelineStart
-                    let origRightEnd = rc.timelineEnd
-                    let totalDur = CMTimeSubtract(origRightEnd, targetStart)
-                    let shiftBack = CMTimeGetSeconds(CMTimeSubtract(targetStart, rc.timelineStart))
-                    let rBounds = sourceBounds(for: rc)
-                    let rMinIn = min(CMTimeGetSeconds(rc.sourceIn), rBounds.minSec)
-                    let newRightInSec = max(rMinIn, CMTimeGetSeconds(rc.sourceIn) + shiftBack * rSpd)
-                    let newRightIn = CMTime(seconds: newRightInSec, preferredTimescale: 600)
-                    let maxROut = max(CMTimeGetSeconds(rc.sourceOut), rBounds.maxSec)
-                    let exactROutSec = min(maxROut, newRightInSec + CMTimeGetSeconds(totalDur) * rSpd)
-                    rc.timelineStart = targetStart
-                    rc.sourceIn = newRightIn
-                    rc.sourceOut = CMTime(seconds: exactROutSec, preferredTimescale: 600)
-                    audioTracks[pair.trackIdx].clips[rIdx] = rc
-                    audioTracks[pair.trackIdx].clips.removeAll { $0.id == pair.leftId }
-                    selectedClipIds.remove(pair.leftId)
-                    continue
-                }
 
                 let newLeftDur = CMTimeSubtract(newCutTime, lc.timelineStart)
                 lc.sourceOut = CMTimeAdd(lc.sourceIn, CMTimeMultiplyByFloat64(newLeftDur, multiplier: lSpd))
@@ -4582,7 +5473,7 @@ public final class TimelineModel {
         return targetIds
     }
 
-    private func expandLinkedClipIds(_ initialIds: Set<UUID>) -> Set<UUID> {
+    public func expandLinkedClipIds(_ initialIds: Set<UUID>) -> Set<UUID> {
         var allTargetIds = initialIds
         guard isLinkActive else { return allTargetIds }
 
@@ -4663,6 +5554,63 @@ public final class TimelineModel {
             onModelChanged?()
         }
         return (count, targetLockedState)
+    }
+
+    @discardableResult
+    public func toggleClipEnabled(clipId: UUID) -> (toggledCount: Int, isNowEnabled: Bool) {
+        return toggleEnabled(for: [clipId])
+    }
+
+    @discardableResult
+    public func toggleClipEnabled(ids: Set<UUID>) -> (toggledCount: Int, isNowEnabled: Bool) {
+        return toggleEnabled(for: ids)
+    }
+
+    @discardableResult
+    public func toggleSelectedClipsEnabled(at time: CMTime) -> (toggledCount: Int, isNowEnabled: Bool) {
+        let targets = resolveTargetClipIds(at: time)
+        return toggleEnabled(for: targets)
+    }
+
+    private func toggleEnabled(for initialIds: Set<UUID>) -> (toggledCount: Int, isNowEnabled: Bool) {
+        guard !initialIds.isEmpty else { return (0, true) }
+        let allTargetIds = expandLinkedClipIds(initialIds)
+
+        var anyEnabled = false
+        for track in videoTracks where !track.isLocked {
+            if track.clips.contains(where: { allTargetIds.contains($0.id) && !$0.isEffectivelyLocked && $0.isEnabled }) {
+                anyEnabled = true
+                break
+            }
+        }
+        if !anyEnabled {
+            for track in audioTracks where !track.isLocked {
+                if track.clips.contains(where: { allTargetIds.contains($0.id) && !$0.isEffectivelyLocked && $0.isEnabled }) {
+                    anyEnabled = true
+                    break
+                }
+            }
+        }
+
+        let targetEnabled = !anyEnabled
+        var count = 0
+        for tIdx in 0..<videoTracks.count where !videoTracks[tIdx].isLocked {
+            for cIdx in 0..<videoTracks[tIdx].clips.count where allTargetIds.contains(videoTracks[tIdx].clips[cIdx].id) && !videoTracks[tIdx].clips[cIdx].isEffectivelyLocked {
+                videoTracks[tIdx].clips[cIdx].isEnabled = targetEnabled
+                count += 1
+            }
+        }
+        for tIdx in 0..<audioTracks.count where !audioTracks[tIdx].isLocked {
+            for cIdx in 0..<audioTracks[tIdx].clips.count where allTargetIds.contains(audioTracks[tIdx].clips[cIdx].id) && !audioTracks[tIdx].clips[cIdx].isEffectivelyLocked {
+                audioTracks[tIdx].clips[cIdx].isEnabled = targetEnabled
+                count += 1
+            }
+        }
+
+        if count > 0 {
+            onModelChanged?()
+        }
+        return (count, targetEnabled)
     }
 
     @discardableResult
@@ -5204,7 +6152,13 @@ public final class TimelineModel {
             predictedSubsegmentCount: plan.subsegmentCount,
             predictedFilledCount: plan.filledCagesCount,
             predictedEmptyCount: max(0, plan.unlockedCages.count - plan.filledCagesCount),
-            startingCageNumber: (plan.targetCages.first?.index ?? 0) + 1
+            startingCageNumber: (plan.targetCages.first?.index ?? 0) + 1,
+            averageCageDurationSeconds: plan.averageCageDurationSeconds,
+            availableCagesDurationSeconds: plan.availableCagesDurationSeconds,
+            singleSliceEstimatedSeconds: plan.singleSliceEstimatedSeconds,
+            singleSliceEstimatedCount: plan.singleSliceEstimatedCount,
+            multiSliceEstimatedSeconds: plan.multiSliceEstimatedSeconds,
+            multiSliceEstimatedCount: plan.multiSliceEstimatedCount
         )
     }
 
@@ -5251,6 +6205,79 @@ public final class TimelineModel {
         let filledCagesCount: Int
         let primaryUniqueCount: Int
         let subsegmentCount: Int
+        let averageCageDurationSeconds: Double
+        let availableCagesDurationSeconds: Double
+        let singleSliceEstimatedSeconds: Double
+        let singleSliceEstimatedCount: Int
+        let multiSliceEstimatedSeconds: Double
+        let multiSliceEstimatedCount: Int
+    }
+
+    private func estimateSelectionPacing(
+        pool: [AutoFillPoolEntry],
+        allCages: [RhythmicCage],
+        unlockedCages: [RhythmicCage]
+    ) -> (avgCage: Double, availDur: Double, singleSec: Double, singleCount: Int, multiSec: Double, multiCount: Int) {
+        let avgCage = allCages.isEmpty
+            ? 0.0
+            : allCages.reduce(0.0) { $0 + max(0.0, $1.endSeconds - $1.startSeconds) } / Double(allCages.count)
+        let availDur = unlockedCages.reduce(0.0) { $0 + max(0.0, $1.endSeconds - $1.startSeconds) }
+        guard avgCage > 0.02 else {
+            return (avgCage, availDur, 0.0, 0, 0.0, 0)
+        }
+
+        let pacingDur = max(0.04, avgCage)
+        var singleSec = 0.0
+        var singleCount = 0
+        var multiSec = 0.0
+        var multiCount = 0
+
+        for entry in pool {
+            if entry.effectivePriority == 4 {
+                // Le clip P4 (dialogo/intera) vanno mantenute intere as they are.
+                let fullDur = entry.freeRanges.reduce(0.0) { $0 + max(0.0, $1.end - $1.start) }
+                guard fullDur >= 0.04 else { continue }
+                if !entry.pass1Used {
+                    singleSec += fullDur
+                    singleCount += 1
+                }
+                multiSec += fullDur
+                multiCount += 1
+            } else {
+                // 1) Stima a singolo spezzone per clip (rispettando eventuali clip più corte della gabbia media)
+                if !entry.pass1Used {
+                    let bestRangeDur = entry.freeRanges.map { max(0.0, $0.end - $0.start) }.max() ?? 0.0
+                    if bestRangeDur >= 0.04 {
+                        singleSec += min(bestRangeDur, pacingDur)
+                        singleCount += 1
+                    }
+                }
+
+                // 2) Stima multi-spezzone su tutti i segmenti disponibili dove la durata lo consente
+                for range in entry.freeRanges {
+                    var rem = max(0.0, range.end - range.start)
+                    guard rem >= 0.04 else { continue }
+                    var slicesInRange = 0
+                    while rem >= pacingDur - 0.02 {
+                        let step = min(pacingDur, rem)
+                        multiSec += step
+                        multiCount += 1
+                        slicesInRange += 1
+                        rem -= step
+                        if rem < 0.10 {
+                            rem = 0.0
+                            break
+                        }
+                    }
+                    if rem >= (slicesInRange == 0 ? 0.04 : 0.10) {
+                        multiSec += rem
+                        multiCount += 1
+                    }
+                }
+            }
+        }
+
+        return (avgCage, availDur, singleSec, singleCount, multiSec, multiCount)
     }
 
     private func subtractUsedRange(
@@ -5434,6 +6461,8 @@ public final class TimelineModel {
             ))
         }
 
+        let pacingStats = estimateSelectionPacing(pool: pool, allCages: allCages, unlockedCages: unlockedCages)
+
         guard !unlockedCages.isEmpty && !pool.isEmpty else {
             return AutoFillPlan(
                 targetCages: targetCages,
@@ -5447,7 +6476,13 @@ public final class TimelineModel {
                 overflowAssignments: [],
                 filledCagesCount: 0,
                 primaryUniqueCount: 0,
-                subsegmentCount: 0
+                subsegmentCount: 0,
+                averageCageDurationSeconds: pacingStats.avgCage,
+                availableCagesDurationSeconds: pacingStats.availDur,
+                singleSliceEstimatedSeconds: pacingStats.singleSec,
+                singleSliceEstimatedCount: pacingStats.singleCount,
+                multiSliceEstimatedSeconds: pacingStats.multiSec,
+                multiSliceEstimatedCount: pacingStats.multiCount
             )
         }
 
@@ -5937,7 +6972,13 @@ public final class TimelineModel {
             overflowAssignments: overflowAssignments,
             filledCagesCount: occupiedSlots.count,
             primaryUniqueCount: primaryUniqueCount,
-            subsegmentCount: subsegmentCount
+            subsegmentCount: subsegmentCount,
+            averageCageDurationSeconds: pacingStats.avgCage,
+            availableCagesDurationSeconds: pacingStats.availDur,
+            singleSliceEstimatedSeconds: pacingStats.singleSec,
+            singleSliceEstimatedCount: pacingStats.singleCount,
+            multiSliceEstimatedSeconds: pacingStats.multiSec,
+            multiSliceEstimatedCount: pacingStats.multiCount
         )
     }
 

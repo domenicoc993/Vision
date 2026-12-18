@@ -60,6 +60,9 @@ public final class PlayerViewController: NSViewController {
     // Source Clip Preview Overlay (click su una clip nel Media Pool)
     public private(set) var isSourcePreviewActive: Bool = false
     public private(set) var sourcePreviewMediaId: UUID? = nil
+    public private(set) var sourcePreviewTimelineId: UUID? = nil
+    private var sourcePreviewTimelineSignature: String? = nil
+    private var gridPreviewBuildTask: Task<Void, Never>? = nil
     private let sourcePreviewContainer = NSView()
     private let sourcePlayerView = AVPlayerView()
     private let sourceAudioPlaceholder = NSView()
@@ -685,7 +688,7 @@ public final class PlayerViewController: NSViewController {
         if !(freezeFrameOverlay.layer?.filters?.isEmpty ?? true) {
             freezeFrameOverlay.layer?.filters = []
         }
-        if isSourcePreviewActive, let srcItem = sourcePlayer?.currentItem {
+        if isSourcePreviewActive, sourcePreviewTimelineId == nil, let srcItem = sourcePlayer?.currentItem {
             applyLUTToPlayerItemIfNeeded(srcItem, hasVideo: !sourcePlayerView.isHidden)
         }
         if isAlbumPreviewActive {
@@ -1383,6 +1386,10 @@ public final class PlayerViewController: NSViewController {
         if !slipPreviewContainer.isHidden {
             hideSlipDualPreview()
         }
+        gridPreviewBuildTask?.cancel()
+        gridPreviewBuildTask = nil
+        sourcePreviewTimelineId = nil
+        sourcePreviewTimelineSignature = nil
         cleanupSourcePlayerObservers()
 
         let durSec = max(0.05, CMTimeGetSeconds(item.duration))
@@ -1491,6 +1498,140 @@ public final class PlayerViewController: NSViewController {
         sourceScrubBar.updateUsedRanges(ranges)
     }
 
+    public func showGridTimelinePreview(timeline: TimelineModel, targetClip: TimelineClip) {
+        showGridTimelinePreview(
+            timeline: timeline,
+            seekTime: targetClip.timelineStart,
+            clipName: targetClip.mediaItem.name
+        )
+    }
+
+    public func refreshGridTimelinePreviewIfActive(timeline: TimelineModel) {
+        guard isSourcePreviewActive, sourcePreviewTimelineId == timeline.id else { return }
+        let currentSeek = sourcePlayer?.currentTime() ?? .zero
+        showGridTimelinePreview(timeline: timeline, seekTime: currentSeek, clipName: nil)
+    }
+
+    private func showGridTimelinePreview(timeline: TimelineModel, seekTime: CMTime, clipName: String?) {
+        if !slipPreviewContainer.isHidden {
+            hideSlipDualPreview()
+        }
+        let sig = Self.gridTimelinePreviewSignature(for: timeline)
+        let durSec = max(0.05, CMTimeGetSeconds(timeline.totalDuration))
+        let clampedSeekSec = max(0.0, min(durSec, CMTimeGetSeconds(seekTime)))
+        let clampedSeekTime = CMTime(seconds: clampedSeekSec, preferredTimescale: 600)
+        let titleSuffix = clipName.map { " • \($0)" } ?? ""
+        let nextTitle = "Grid: \(timeline.name)\(titleSuffix)"
+
+        if isSourcePreviewActive,
+           sourcePreviewTimelineId == timeline.id,
+           sourcePreviewTimelineSignature == sig,
+           let existingPlayer = sourcePlayer {
+            existingPlayer.pause()
+            sourcePlaybackRate = 1.0
+            setSourcePlayingState(false)
+            sourceTitleLabel.stringValue = nextTitle
+            existingPlayer.seek(to: clampedSeekTime, toleranceBefore: .zero, toleranceAfter: .zero)
+            sourceScrubBar.updateCurrentTime(clampedSeekSec)
+            updatePlaybackSpeedBadge()
+            return
+        }
+
+        gridPreviewBuildTask?.cancel()
+        cleanupSourcePlayerObservers()
+        sourcePlayer?.pause()
+        sourcePlayer?.replaceCurrentItem(with: nil)
+        sourcePlayerView.player = nil
+        sourcePlayer = nil
+
+        sourcePreviewMediaId = nil
+        sourcePreviewTimelineId = timeline.id
+        sourcePreviewTimelineSignature = sig
+        sourceDurationSeconds = durSec
+        sourcePlaybackRate = 1.0
+
+        isSourcePreviewActive = true
+        sourcePreviewContainer.isHidden = false
+        sourceTitlePill.isHidden = false
+        sourceCloseButton.isHidden = false
+        sourceScrubBar.isHidden = false
+        zoomButton.isHidden = true
+        proxyBadgeLabel.isHidden = true
+        sourceOfflineOverlay.isHidden = true
+        sourceAudioPlaceholder.isHidden = true
+        sourcePlayerView.isHidden = false
+
+        sourceTitleLabel.stringValue = nextTitle
+        sourceScrubBar.configure(duration: durSec, current: clampedSeekSec, usedRanges: [], isPlaying: false)
+        setSourcePlayingState(false)
+        updatePlaybackSpeedBadge()
+
+        let hasAnyClips = timeline.videoTracks.contains(where: { !$0.clips.isEmpty })
+            || timeline.audioTracks.contains(where: { !$0.clips.isEmpty })
+        guard hasAnyClips else { return }
+
+        let targetTimelineId = timeline.id
+        gridPreviewBuildTask = Task { @MainActor [weak self] in
+            guard let self = self else { return }
+            do {
+                let playerItem = try await CompositionEngine.shared.createPlayerItem(from: timeline)
+                guard !Task.isCancelled,
+                      self.isSourcePreviewActive,
+                      self.sourcePreviewTimelineId == targetTimelineId,
+                      self.sourcePreviewTimelineSignature == sig else {
+                    return
+                }
+                let player = AVPlayer(playerItem: playerItem)
+                self.sourcePlayer = player
+                self.sourcePlayerView.player = player
+
+                let interval = CMTime(seconds: 0.03, preferredTimescale: 600)
+                self.sourceTimeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
+                    guard let self = self, self.isSourcePreviewActive, !self.isScrubbingSourceBar else { return }
+                    let sec = max(0.0, CMTimeGetSeconds(time))
+                    self.sourceScrubBar.updateCurrentTime(sec)
+                }
+                self.sourceEndObserver = NotificationCenter.default.addObserver(
+                    forName: .AVPlayerItemDidPlayToEndTime,
+                    object: playerItem,
+                    queue: .main
+                ) { [weak self] _ in
+                    guard let self = self, let p = self.sourcePlayer else { return }
+                    p.pause()
+                    p.seek(to: .zero)
+                    self.sourcePlaybackRate = 1.0
+                    self.setSourcePlayingState(false)
+                    self.sourceScrubBar.updateCurrentTime(0.0)
+                    self.updatePlaybackSpeedBadge()
+                }
+                _ = await player.seek(to: clampedSeekTime, toleranceBefore: .zero, toleranceAfter: .zero)
+            } catch {
+                DebugLogger.shared.log("Anteprima Timeline Grid fallita: \(error.localizedDescription)", level: .warning)
+            }
+        }
+    }
+
+    private static func gridTimelinePreviewSignature(for timeline: TimelineModel) -> String {
+        var parts: [String] = [
+            timeline.id.uuidString,
+            "\(Int(timeline.format.size.width))x\(Int(timeline.format.size.height))",
+            String(format: "%.3f", timeline.format.fps)
+        ]
+        for t in timeline.videoTracks {
+            parts.append("V\(t.id):\(t.isEnabled):\(t.clips.count)")
+            for c in t.clips {
+                parts.append("\(c.id.uuidString):\(CMTimeGetSeconds(c.timelineStart)):\(CMTimeGetSeconds(c.duration)):\(CMTimeGetSeconds(c.sourceIn)):\(c.speed):\(c.orientation.rawValue)")
+            }
+        }
+        for t in timeline.audioTracks {
+            parts.append("A\(t.id):\(t.isEnabled):\(t.clips.count)")
+            for c in t.clips {
+                parts.append("\(c.id.uuidString):\(CMTimeGetSeconds(c.timelineStart)):\(CMTimeGetSeconds(c.duration)):\(CMTimeGetSeconds(c.sourceIn)):\(c.volumeDb)")
+            }
+        }
+        return parts.joined(separator: "|")
+    }
+
     private func setSourcePlayingState(_ playing: Bool) {
         sourceScrubBar.setPlayingState(playing)
         sourceAudioPlayButton.title = playing ? "❚❚  Pausa" : "▶  Riproduci"
@@ -1551,6 +1692,8 @@ public final class PlayerViewController: NSViewController {
 
     public func hideSourcePreview() {
         guard isSourcePreviewActive else { return }
+        gridPreviewBuildTask?.cancel()
+        gridPreviewBuildTask = nil
         cleanupSourcePlayerObservers()
         sourcePlayer?.pause()
         sourcePlayer?.replaceCurrentItem(with: nil)
@@ -1559,6 +1702,8 @@ public final class PlayerViewController: NSViewController {
         sourcePlaybackRate = 1.0
         isSourcePreviewActive = false
         sourcePreviewMediaId = nil
+        sourcePreviewTimelineId = nil
+        sourcePreviewTimelineSignature = nil
         isScrubbingSourceBar = false
         sourcePreviewContainer.isHidden = true
         sourceTitlePill.isHidden = true

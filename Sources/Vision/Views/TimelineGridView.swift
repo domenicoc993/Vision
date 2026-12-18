@@ -1,7 +1,7 @@
 import AppKit
 import AVFoundation
 
-public final class TimelineGridView: NSView {
+public final class TimelineGridView: NSView, NSDraggingSource {
     public var timelineModel: TimelineModel? {
         didSet {
             if oldValue?.id != timelineModel?.id {
@@ -22,6 +22,18 @@ public final class TimelineGridView: NSView {
             needsDisplay = true
         }
     }
+    public var isCageViewActive: Bool = false {
+        didSet {
+            if oldValue != isCageViewActive {
+                placeholderSlot = nil
+                hoveredGapSlot = nil
+                activeCageDropIndex = nil
+                recalculateLayout()
+                needsDisplay = true
+            }
+        }
+    }
+    public var allowCrossTimelineDragOut: Bool = false
 
     public var onClipSelected: ((TimelineClip) -> Void)?
     public var onSelectionChanged: (() -> Void)?
@@ -30,8 +42,24 @@ public final class TimelineGridView: NSView {
     public var onDropMediaIdsAtSlot: (([UUID], Int, Int) -> Void)?
     public var onDropURLsAtSlot: (([URL], Int, Int) -> Void)?
     public var onDropSelectionAtSlot: ((UUID, Int, Int) -> Void)?
+    public var onDropSegmentsAtSlot: (([DraggedTimelineSegmentPayload], Int, Int) -> Void)?
+    public var onDropMediaIdsIntoCage: (([UUID], Int, Int) -> Void)?
+    public var onDropURLsIntoCage: (([URL], Int, Int) -> Void)?
+    public var onDropSelectionIntoCage: ((UUID, Int, Int) -> Void)?
+    public var onDropSegmentsIntoCage: (([DraggedTimelineSegmentPayload], Int, Int) -> Void)?
+    public var onMoveClipIntoCage: ((UUID, Int, Int) -> Bool)?
+    public var onOptionDuplicateAtSlot: (([UUID], Int, Int) -> Bool)?
+    public var onOptionDuplicateIntoCage: ((UUID, Int, Int) -> Bool)?
     public var onDeleteSelectedFromGrid: (() -> Void)?
     public var onClipContextMenuRequested: ((_ clip: TimelineClip, _ event: NSEvent, _ sourceView: NSView, _ extraTopItems: [VisionMenuItem]) -> Void)?
+
+    private var cachedCageSlots: [GridCageSlot] = []
+    public var currentCageSlots: [GridCageSlot] { cachedCageSlots }
+    public var isShowingCageGrid: Bool {
+        isCageViewActive && !(timelineModel?.isSelection ?? true) && !cachedCageSlots.isEmpty
+    }
+    private var activeCageDropIndex: Int? = nil
+    private var activeCageDropBlocked: Bool = false
 
     private var thumbObserver: Any?
     private var selectionObserver: Any?
@@ -74,17 +102,21 @@ public final class TimelineGridView: NSView {
     private var draggedGroupIndices: Set<Int> = []
     private var selectionAnchorIndex: Int? = nil
     private var isDragging: Bool = false
+    private var isOptionCopyGridDrag: Bool = false
     private var dragCurrentLocation: NSPoint = .zero
     private var dragStartLocation: NSPoint = .zero
     private var activeInsertionSlot: Int? = nil // Index 0...N where the glowing beam appears
     private var activeInsertionSlotBlocked: Bool = false
     public private(set) var placeholderSlot: Int? = nil
     private var hoveredGapSlot: Int? = nil
+    private var hoveredCardClipId: UUID? = nil
+    private var hoveredCardScrubFraction: Double? = nil
     private var gapTrackingArea: NSTrackingArea?
 
     private static let cachedCheckBadgeImage: NSImage = Lucide.image(.check, size: 9, color: .black)
     private static let cachedSnailBadgeImage: NSImage = Lucide.image(.snail, size: 10, color: .black)
     private static let cachedLockBadgeImage: NSImage = Lucide.image(.lock, size: 9, color: .black)
+    private static let cachedEyeOffBadgeImage: NSImage = Lucide.image(.eyeOff, size: 9, color: .white)
 
     // Rubber-Band Marquee Selection state
     private var isMarqueeSelecting: Bool = false
@@ -101,6 +133,7 @@ public final class TimelineGridView: NSView {
         wantsLayer = true
         autoresizingMask = [.width]
         registerForDraggedTypes([
+            kTimelineSegmentPasteboardType,
             kMediaItemPasteboardType,
             kSelectionPasteboardType,
             .fileURL,
@@ -176,8 +209,8 @@ public final class TimelineGridView: NSView {
     }
 
     public var calculatedTotalHeight: CGFloat {
-        let clips = currentClips
-        guard !clips.isEmpty else { return 240 }
+        let count = isShowingCageGrid ? cachedCageSlots.count : currentClips.count
+        guard count > 0 else { return 240 }
 
         let width = bounds.width > 0 ? bounds.width : 320
         let minW = scaledMinCardWidth
@@ -185,7 +218,7 @@ public final class TimelineGridView: NSView {
         let cols = max(1, Int((availableWidth + spacing) / (minW + spacing)))
         let cardW = floor((availableWidth - CGFloat(cols - 1) * spacing) / CGFloat(cols))
         let rowH = cardHeight(forWidth: cardW)
-        let rows = (clips.count + cols - 1) / cols
+        let rows = (count + cols - 1) / cols
         let height = margin * 2 + CGFloat(rows) * rowH + CGFloat(max(0, rows - 1)) * spacing + 40
         return max(240, height)
     }
@@ -237,24 +270,109 @@ public final class TimelineGridView: NSView {
             needsDisplay = true
         }
         if hitGap != nil {
+            if hoveredCardClipId != nil {
+                hoveredCardClipId = nil
+                hoveredCardScrubFraction = nil
+                needsDisplay = true
+            }
             NSCursor.pointingHand.set()
+            return
+        }
+
+        NSCursor.arrow.set()
+        var nextHoverId: UUID? = nil
+        var nextHoverFrac: Double? = nil
+        var nextHoverFrame: NSRect = .zero
+
+        if isShowingCageGrid {
+            for (idx, frame) in cardFrames.enumerated() where idx < cachedCageSlots.count {
+                if frame.contains(pt), let clip = cachedCageSlots[idx].clip, clip.mediaItem.hasVideo {
+                    let thumbW = max(1.0, frame.width - 6.0)
+                    let frac = max(0.0, min(1.0, Double((pt.x - (frame.minX + 3.0)) / thumbW)))
+                    nextHoverId = clip.id
+                    nextHoverFrac = (frac * 10.0).rounded() / 10.0
+                    nextHoverFrame = frame
+                    break
+                }
+            }
         } else {
-            NSCursor.arrow.set()
+            let clips = currentClips
+            for (idx, frame) in cardFrames.enumerated() where idx < clips.count {
+                if frame.contains(pt), clips[idx].mediaItem.hasVideo {
+                    let thumbW = max(1.0, frame.width - 6.0)
+                    let frac = max(0.0, min(1.0, Double((pt.x - (frame.minX + 3.0)) / thumbW)))
+                    nextHoverId = clips[idx].id
+                    nextHoverFrac = (frac * 10.0).rounded() / 10.0
+                    nextHoverFrame = frame
+                    break
+                }
+            }
+        }
+
+        if nextHoverId != hoveredCardClipId || nextHoverFrac != hoveredCardScrubFraction {
+            let prevId = hoveredCardClipId
+            hoveredCardClipId = nextHoverId
+            hoveredCardScrubFraction = nextHoverFrac
+            if let oldId = prevId, let oldFrame = frameForDisplayedClip(id: oldId) {
+                setNeedsDisplay(oldFrame.insetBy(dx: -4, dy: -4))
+            }
+            if !nextHoverFrame.isEmpty {
+                setNeedsDisplay(nextHoverFrame.insetBy(dx: -4, dy: -4))
+            }
         }
     }
 
     public override func mouseExited(with event: NSEvent) {
+        var changed = false
         if hoveredGapSlot != nil {
             hoveredGapSlot = nil
+            changed = true
+        }
+        if hoveredCardClipId != nil {
+            hoveredCardClipId = nil
+            hoveredCardScrubFraction = nil
+            changed = true
+        }
+        if changed {
             needsDisplay = true
         }
         NSCursor.arrow.set()
     }
 
+    private func frameForDisplayedClip(id: UUID) -> NSRect? {
+        if isShowingCageGrid {
+            for (idx, frame) in cardFrames.enumerated() where idx < cachedCageSlots.count {
+                if cachedCageSlots[idx].clip?.id == id { return frame }
+            }
+            return nil
+        }
+        let clips = currentClips
+        for (idx, frame) in cardFrames.enumerated() where idx < clips.count {
+            if clips[idx].id == id { return frame }
+        }
+        return nil
+    }
+
     public func reloadData() {
         updateLayoutForCurrentWidth()
         invalidateIntrinsicContentSize()
+        prewarmVisibleAndGridThumbnails()
         needsDisplay = true
+    }
+
+    private func prewarmVisibleAndGridThumbnails() {
+        let sourceClips: [TimelineClip] = isShowingCageGrid
+            ? cachedCageSlots.compactMap(\.clip)
+            : currentClips
+        let reqs: [(url: URL, seconds: Double, durationSeconds: Double)] = sourceClips
+            .filter { $0.mediaItem.hasVideo && !$0.isOrphan }
+            .map { clip in
+                let capSec = CMTimeGetSeconds(clip.sourceIn) + min(1.2, CMTimeGetSeconds(clip.duration) * 0.25)
+                return (url: clip.mediaItem.effectiveURL, seconds: capSec, durationSeconds: CMTimeGetSeconds(clip.mediaItem.duration))
+            }
+        if !reqs.isEmpty {
+            ThumbnailCache.shared.prewarmThumbnails(requests: reqs)
+        }
     }
 
     public func scrollToClipIfNeeded(_ clipId: UUID) {
@@ -268,6 +386,12 @@ public final class TimelineGridView: NSView {
     // MARK: - Multi-Column Responsive Layout (1 2 3 4 / 5 6 7 8 / 9 10 etc.)
     private func recalculateLayout() {
         let clips = currentClips
+        if isCageViewActive, let model = timelineModel, !model.isSelection {
+            cachedCageSlots = model.gridCageSlots(forTrackIndex: selectedTrackIndex)
+        } else {
+            cachedCageSlots = []
+        }
+        let itemCount = isShowingCageGrid ? cachedCageSlots.count : clips.count
         cardFrames.removeAll()
 
         let width = bounds.width > 0 ? bounds.width : 320
@@ -278,7 +402,7 @@ public final class TimelineGridView: NSView {
         currentCardWidth = floor((availableWidth - CGFloat(cols - 1) * spacing) / CGFloat(cols))
         currentCardHeight = cardHeight(forWidth: currentCardWidth)
 
-        for idx in 0..<clips.count {
+        for idx in 0..<itemCount {
             let col = idx % cols
             let row = idx / cols
             let x = margin + CGFloat(col) * (currentCardWidth + spacing)
@@ -286,15 +410,20 @@ public final class TimelineGridView: NSView {
             cardFrames.append(NSRect(x: x, y: y, width: currentCardWidth, height: currentCardHeight))
         }
 
-        if let p = placeholderSlot {
-            if clips.isEmpty {
-                placeholderSlot = nil
-            } else {
-                placeholderSlot = max(0, min(clips.count, p))
-            }
-        }
-        if let h = hoveredGapSlot, h > clips.count {
+        if isShowingCageGrid {
+            placeholderSlot = nil
             hoveredGapSlot = nil
+        } else {
+            if let p = placeholderSlot {
+                if clips.isEmpty {
+                    placeholderSlot = nil
+                } else {
+                    placeholderSlot = max(0, min(clips.count, p))
+                }
+            }
+            if let h = hoveredGapSlot, h > clips.count {
+                hoveredGapSlot = nil
+            }
         }
 
         invalidateIntrinsicContentSize()
@@ -310,6 +439,47 @@ public final class TimelineGridView: NSView {
         ctx.fill(bounds)
 
         let clips = currentClips
+        let selectedIds = timelineModel?.selectedClipIds ?? []
+
+        if isShowingCageGrid {
+            for (idx, slot) in cachedCageSlots.enumerated() {
+                guard idx < cardFrames.count else { continue }
+                let frame = cardFrames[idx]
+                let isDraggingThisSlot = isDragging && !isOptionCopyGridDrag && draggedIndex == idx
+                if isDraggingThisSlot {
+                    drawEmptyCageSlot(cage: slot.cage, frame: frame, isDropHighlighted: false, isBlocked: false, ctx: ctx)
+                } else if let clip = slot.clip {
+                    let isSelected = selectedIds.contains(clip.id)
+                    drawCard(clip: clip, frame: frame, sequenceNum: slot.cage.index + 1, isSelected: isSelected, alpha: 1.0, ctx: ctx)
+                    drawCageNumberBadge(cage: slot.cage, clip: clip, isContinuation: slot.isContinuation, in: frame, ctx: ctx)
+                } else {
+                    let isHighlighted = (isDragging || isExternalDragOver) && activeCageDropIndex == idx
+                    let isBlocked = isHighlighted && activeCageDropBlocked
+                    drawEmptyCageSlot(cage: slot.cage, frame: frame, isDropHighlighted: isHighlighted, isBlocked: isBlocked, ctx: ctx)
+                }
+
+                if (isDragging || isExternalDragOver) && activeCageDropIndex == idx && slot.clip != nil {
+                    let warnPath = NSBezierPath(roundedRect: frame, xRadius: 7, yRadius: 7)
+                    NSColor.systemRed.setStroke()
+                    warnPath.lineWidth = 2.6
+                    warnPath.stroke()
+                    drawCageStatusPill(text: "Occupata", color: .systemRed, frame: frame, ctx: ctx)
+                }
+            }
+
+            if isDragging, let idx = draggedIndex, idx < cachedCageSlots.count, let clip = cachedCageSlots[idx].clip {
+                let ghostOrigin = CGPoint(
+                    x: dragCurrentLocation.x - currentCardWidth / 2.0,
+                    y: dragCurrentLocation.y - currentCardHeight / 2.0
+                )
+                let ghostFrame = NSRect(origin: ghostOrigin, size: NSSize(width: currentCardWidth, height: currentCardHeight))
+                drawFloatingGhostCard(clip: clip, frame: ghostFrame, sequenceNum: idx + 1, groupCount: 1, ctx: ctx)
+            }
+            if isMarqueeSelecting, let rect = marqueeRect {
+                drawMarqueeBox(rect: rect, ctx: ctx)
+            }
+            return
+        }
 
         // Empty state message
         if clips.isEmpty {
@@ -319,12 +489,11 @@ public final class TimelineGridView: NSView {
         }
 
         // 1. Draw settled cards
-        let selectedIds = timelineModel?.selectedClipIds ?? []
         for (idx, clip) in clips.enumerated() {
             guard idx < cardFrames.count else { continue }
             let frame = cardFrames[idx]
 
-            if isDragging && (draggedIndex == idx || draggedGroupIndices.contains(idx)) {
+            if isDragging && !isOptionCopyGridDrag && (draggedIndex == idx || draggedGroupIndices.contains(idx)) {
                 drawPlaceholderCard(frame: frame, index: idx + 1, ctx: ctx)
             } else {
                 let isSelected = selectedIds.contains(clip.id)
@@ -398,7 +567,8 @@ public final class TimelineGridView: NSView {
 
     private func drawCard(clip: TimelineClip, frame: NSRect, sequenceNum: Int, isSelected: Bool, alpha: CGFloat, ctx: CGContext) {
         ctx.saveGState()
-        ctx.setAlpha(alpha)
+        let effectiveAlpha = clip.isEnabled ? alpha : (alpha * 0.42)
+        ctx.setAlpha(effectiveAlpha)
 
         let footerHeight: CGFloat = 22
         let thumbHeight = max(50, frame.height - footerHeight - 6)
@@ -409,6 +579,8 @@ public final class TimelineGridView: NSView {
         let path = NSBezierPath(roundedRect: frame, xRadius: 7, yRadius: 7)
         if clip.isOrphan {
             NSColor(calibratedRed: 0.40, green: 0.10, blue: 0.10, alpha: 1.0).setFill()
+        } else if !clip.isEnabled {
+            NSColor(calibratedWhite: 0.10, alpha: 1.0).setFill()
         } else if isCustomOrApproved {
             cardColor.withAlphaComponent(0.92).setFill()
         } else {
@@ -423,20 +595,45 @@ public final class TimelineGridView: NSView {
         thumbPath.addClip()
 
         if clip.mediaItem.hasVideo {
-            let captureSec = CMTimeGetSeconds(clip.sourceIn) + min(1.2, CMTimeGetSeconds(clip.duration) * 0.25)
-            let cachedThumb = ThumbnailCache.shared.thumbnail(
+            let sInSec = max(0.0, CMTimeGetSeconds(clip.sourceIn))
+            let durSec = max(0.05, CMTimeGetSeconds(clip.duration))
+            let captureSec = sInSec + min(1.2, durSec * 0.25)
+            let baseThumb = ThumbnailCache.shared.thumbnail(
                 for: clip.mediaItem.effectiveURL,
                 atSeconds: captureSec,
                 durationSeconds: CMTimeGetSeconds(clip.mediaItem.duration),
                 fallbackImage: clip.mediaItem.thumbnail
             )
-            if let thumb = cachedThumb {
+            var activeThumb = baseThumb
+            let isHoverScrubbingThis = !isDragging && !isMarqueeSelecting && hoveredCardClipId == clip.id
+            if isHoverScrubbingThis, let frac = hoveredCardScrubFraction {
+                let scrubSec = sInSec + frac * durSec
+                if let hoverFrame = ThumbnailCache.shared.hoverScrubFrame(
+                    for: clip.mediaItem.effectiveURL,
+                    atSeconds: scrubSec,
+                    durationSeconds: CMTimeGetSeconds(clip.mediaItem.duration)
+                ) {
+                    activeThumb = hoverFrame
+                }
+            }
+            if let thumb = activeThumb {
+                NSGraphicsContext.current?.imageInterpolation = .medium
                 Self.drawAspectFill(image: thumb, in: thumbRect)
             } else {
                 NSColor(calibratedWhite: 0.08, alpha: 1.0).setFill()
                 thumbPath.fill()
                 let icon = Lucide.image(.film, size: 22, color: NSColor(calibratedWhite: 0.48, alpha: 1.0))
                 icon.draw(in: NSRect(x: thumbRect.midX - 11, y: thumbRect.midY - 11, width: 22, height: 22))
+            }
+            if isHoverScrubbingThis, let frac = hoveredCardScrubFraction {
+                let trackBar = NSRect(x: thumbRect.minX, y: thumbRect.maxY - 3, width: thumbRect.width, height: 3)
+                NSColor.black.withAlphaComponent(0.55).setFill()
+                trackBar.fill()
+                let headX = thumbRect.minX + CGFloat(frac) * max(1.0, thumbRect.width - 3)
+                NSColor.systemCyan.setFill()
+                NSRect(x: thumbRect.minX, y: thumbRect.maxY - 2.5, width: max(2.0, CGFloat(frac) * thumbRect.width), height: 2.5).fill()
+                NSColor.white.setFill()
+                NSRect(x: headX, y: thumbRect.maxY - 3, width: 3, height: 3).fill()
             }
         } else {
             NSColor(srgbRed: 0.07, green: 0.14, blue: 0.11, alpha: 1.0).setFill()
@@ -490,6 +687,16 @@ public final class TimelineGridView: NSView {
 
         var badgeX = frame.maxX - 5
         let pillY = footerMidY - 6
+
+        if !clip.isEnabled {
+            badgeX -= 14
+            let offPill = CGRect(x: badgeX, y: pillY, width: 14, height: 12)
+            ctx.setFillColor(NSColor.systemRed.withAlphaComponent(0.75).cgColor)
+            ctx.addPath(CGPath(roundedRect: offPill, cornerWidth: 2, cornerHeight: 2, transform: nil))
+            ctx.fillPath()
+            Self.cachedEyeOffBadgeImage.draw(in: CGRect(x: badgeX + 2.5, y: pillY + 1.5, width: 9, height: 9))
+            badgeX -= 3
+        }
 
         if clip.speed < 0.99 {
             badgeX -= 15
@@ -688,6 +895,98 @@ public final class TimelineGridView: NSView {
         ctx.restoreGState()
     }
 
+    private func drawEmptyCageSlot(
+        cage: RhythmicCage,
+        frame: NSRect,
+        isDropHighlighted: Bool,
+        isBlocked: Bool,
+        ctx: CGContext
+    ) {
+        ctx.saveGState()
+        let path = NSBezierPath(roundedRect: frame, xRadius: 7, yRadius: 7)
+        if isDropHighlighted {
+            (isBlocked ? NSColor.systemRed : NSColor.systemCyan).withAlphaComponent(0.18).setFill()
+        } else {
+            NSColor(calibratedWhite: 0.095, alpha: 1.0).setFill()
+        }
+        path.fill()
+
+        let strokeColor: NSColor = isDropHighlighted
+            ? (isBlocked ? .systemRed : .systemCyan)
+            : NSColor(calibratedWhite: 0.25, alpha: 1.0)
+        strokeColor.setStroke()
+        path.lineWidth = isDropHighlighted ? 2.4 : 1.3
+        if !isDropHighlighted {
+            let dash: [CGFloat] = [5, 4]
+            path.setLineDash(dash, count: 2, phase: 0)
+        }
+        path.stroke()
+
+        let numStr = "#\(cage.index + 1)"
+        let numAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 16, weight: .bold),
+            .foregroundColor: isDropHighlighted ? strokeColor : NSColor(calibratedWhite: 0.56, alpha: 1.0)
+        ]
+        let numSz = (numStr as NSString).size(withAttributes: numAttrs)
+        (numStr as NSString).draw(at: NSPoint(x: frame.midX - numSz.width * 0.5, y: frame.midY - numSz.height * 0.72), withAttributes: numAttrs)
+
+        let durStr = String(format: "%.2fs • Vuota", cage.durationSeconds)
+        let durAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .medium),
+            .foregroundColor: NSColor(calibratedWhite: 0.45, alpha: 1.0)
+        ]
+        let durSz = (durStr as NSString).size(withAttributes: durAttrs)
+        (durStr as NSString).draw(at: NSPoint(x: frame.midX - durSz.width * 0.5, y: frame.midY + 6), withAttributes: durAttrs)
+        ctx.restoreGState()
+    }
+
+    private func drawCageNumberBadge(
+        cage: RhythmicCage,
+        clip: TimelineClip,
+        isContinuation: Bool,
+        in frame: NSRect,
+        ctx: CGContext
+    ) {
+        ctx.saveGState()
+        let label = isContinuation ? "#\(cage.index + 1) cont." : "#\(cage.index + 1)"
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .bold),
+            .foregroundColor: NSColor.black
+        ]
+        let sz = (label as NSString).size(withAttributes: attrs)
+        let pillRect = CGRect(x: frame.minX + 6, y: frame.minY + 6, width: sz.width + 8, height: 15)
+        ctx.setFillColor((isContinuation ? NSColor.systemPurple : NSColor.systemCyan).withAlphaComponent(0.92).cgColor)
+        ctx.addPath(CGPath(roundedRect: pillRect, cornerWidth: 3, cornerHeight: 3, transform: nil))
+        ctx.fillPath()
+        (label as NSString).draw(at: CGPoint(x: pillRect.minX + 4, y: pillRect.minY + 1.5), withAttributes: attrs)
+
+        let clipEnd = CMTimeGetSeconds(clip.timelineEnd)
+        if clipEnd < cage.endSeconds - 0.05 {
+            let ratio = max(0.05, min(0.95, CGFloat((clipEnd - cage.startSeconds) / max(0.05, cage.durationSeconds))))
+            let barRect = CGRect(x: frame.minX + 4, y: frame.maxY - 4, width: frame.width - 8, height: 2.5)
+            ctx.setFillColor(NSColor.white.withAlphaComponent(0.16).cgColor)
+            ctx.fill(barRect)
+            ctx.setFillColor(NSColor.systemCyan.withAlphaComponent(0.85).cgColor)
+            ctx.fill(CGRect(x: barRect.minX, y: barRect.minY, width: barRect.width * ratio, height: barRect.height))
+        }
+        ctx.restoreGState()
+    }
+
+    private func drawCageStatusPill(text: String, color: NSColor, frame: NSRect, ctx: CGContext) {
+        ctx.saveGState()
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 9.5, weight: .bold),
+            .foregroundColor: NSColor.white
+        ]
+        let sz = (text as NSString).size(withAttributes: attrs)
+        let rect = CGRect(x: frame.midX - (sz.width + 12) * 0.5, y: frame.midY - 9, width: sz.width + 12, height: 18)
+        ctx.setFillColor(color.withAlphaComponent(0.92).cgColor)
+        ctx.addPath(CGPath(roundedRect: rect, cornerWidth: 4, cornerHeight: 4, transform: nil))
+        ctx.fillPath()
+        (text as NSString).draw(at: CGPoint(x: rect.minX + 6, y: rect.minY + 2), withAttributes: attrs)
+        ctx.restoreGState()
+    }
+
     public func selectAllClips() {
         guard let model = timelineModel else { return }
         let clips = currentClips
@@ -699,6 +998,10 @@ public final class TimelineGridView: NSView {
     // MARK: - Interactive Event Tracking Loop (Smooth Dragging + Marquee Selection)
     public override func mouseDown(with event: NSEvent) {
         onSectionActivated?()
+        if hoveredCardClipId != nil {
+            hoveredCardClipId = nil
+            hoveredCardScrubFraction = nil
+        }
         let localPoint = convert(event.locationInWindow, from: nil)
         let isShift = event.modifierFlags.contains(.shift)
         let isCommand = event.modifierFlags.contains(.command)
@@ -713,6 +1016,49 @@ public final class TimelineGridView: NSView {
         }
 
         if let srcIdx = hitIndex {
+            // In Vista Gabbie ("raccolta punti"), gli slot vuoti non hanno clip draggabile: clic su slot vuoto avvia eventuale marquee / deseleziona.
+            if isShowingCageGrid {
+                guard srcIdx < cachedCageSlots.count else { return }
+                guard let hitClip = cachedCageSlots[srcIdx].clip else {
+                    if !isShift && !isCommand {
+                        timelineModel?.selectedClipIds.removeAll()
+                        onSelectionChanged?()
+                        needsDisplay = true
+                    }
+                    runMarqueeTrackingLoop(startPoint: localPoint, isAdditive: isShift || isCommand)
+                    return
+                }
+                let linkedPair = timelineModel?.linkedSelectionIds(for: [hitClip.id]) ?? [hitClip.id]
+                var collapseToPairIfNoDrag: Set<UUID>? = nil
+                if isShift || isCommand {
+                    if timelineModel?.selectedClipIds.contains(hitClip.id) == true {
+                        timelineModel?.selectedClipIds.subtract(linkedPair)
+                    } else {
+                        timelineModel?.selectedClipIds.formUnion(linkedPair)
+                    }
+                } else {
+                    if timelineModel?.selectedClipIds.contains(hitClip.id) != true {
+                        timelineModel?.selectedClipIds = linkedPair
+                    } else if (timelineModel?.selectedClipIds.count ?? 0) > linkedPair.count {
+                        collapseToPairIfNoDrag = linkedPair
+                    }
+                    onClipSelected?(hitClip)
+                }
+                onSelectionChanged?()
+                needsDisplay = true
+
+                if hitClip.isEffectivelyLocked {
+                    if allowCrossTimelineDragOut {
+                        runCageCardDragTrackingLoop(fromSlotIndex: srcIdx, clip: hitClip, startPoint: localPoint, collapseToSelectionIfNotDragged: collapseToPairIfNoDrag)
+                    } else {
+                        DebugLogger.shared.log("Clip bloccata o approvata 🔒: sblocca prima di spostarla.", level: .warning)
+                    }
+                    return
+                }
+                runCageCardDragTrackingLoop(fromSlotIndex: srcIdx, clip: hitClip, startPoint: localPoint, collapseToSelectionIfNotDragged: collapseToPairIfNoDrag)
+                return
+            }
+
             // Click or Drag on Card
             let clips = currentClips
             guard srcIdx < clips.count else { return }
@@ -798,10 +1144,19 @@ public final class TimelineGridView: NSView {
         let localPoint = convert(event.locationInWindow, from: nil)
         let clips = currentClips
         var hitClip: TimelineClip? = nil
-        for (idx, frame) in cardFrames.enumerated() where idx < clips.count {
-            if frame.contains(localPoint) {
-                hitClip = clips[idx]
-                break
+        if isShowingCageGrid {
+            for (idx, frame) in cardFrames.enumerated() where idx < cachedCageSlots.count {
+                if frame.contains(localPoint) {
+                    hitClip = cachedCageSlots[idx].clip
+                    break
+                }
+            }
+        } else {
+            for (idx, frame) in cardFrames.enumerated() where idx < clips.count {
+                if frame.contains(localPoint) {
+                    hitClip = clips[idx]
+                    break
+                }
             }
         }
         if let clip = hitClip {
@@ -854,6 +1209,140 @@ public final class TimelineGridView: NSView {
 
     public override func menu(for event: NSEvent) -> NSMenu? { nil }
 
+    public func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        .copy
+    }
+
+    private func beginCrossTimelineDragOut(forClipIds ids: [UUID], anchorClip: TimelineClip, startEvent: NSEvent) {
+        guard let model = timelineModel else { return }
+        let payloads = model.makeSegmentPayloads(for: ids)
+        guard !payloads.isEmpty, let jsonData = try? JSONEncoder().encode(payloads) else { return }
+
+        let pbItem = NSPasteboardItem()
+        pbItem.setData(jsonData, forType: kTimelineSegmentPasteboardType)
+        let dragItem = NSDraggingItem(pasteboardWriter: pbItem)
+
+        let thumbSize = NSSize(width: 96, height: 64)
+        let snapshot = NSImage(size: thumbSize, flipped: false) { rect in
+            NSColor.systemCyan.withAlphaComponent(0.24).setFill()
+            NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6).fill()
+            if let img = anchorClip.mediaItem.thumbnail {
+                TimelineGridView.drawAspectFill(image: img, in: rect.insetBy(dx: 3, dy: 3))
+            }
+            NSColor.systemCyan.setStroke()
+            let border = NSBezierPath(roundedRect: rect.insetBy(dx: 1, dy: 1), xRadius: 6, yRadius: 6)
+            border.lineWidth = 1.5
+            border.stroke()
+            return true
+        }
+        let pt = convert(startEvent.locationInWindow, from: nil)
+        dragItem.setDraggingFrame(NSRect(x: pt.x - 48, y: pt.y - 32, width: 96, height: 64), contents: snapshot)
+        beginDraggingSession(with: [dragItem], event: startEvent, source: self)
+    }
+
+    private func isCursorOutsideGridBounds(_ event: NSEvent) -> Bool {
+        guard let container = enclosingScrollView ?? superview else {
+            return !bounds.contains(convert(event.locationInWindow, from: nil))
+        }
+        let ptInContainer = container.convert(event.locationInWindow, from: nil)
+        return !container.bounds.contains(ptInContainer)
+    }
+
+    private func cageSlotIndex(at point: NSPoint) -> Int? {
+        for (idx, frame) in cardFrames.enumerated() where idx < cachedCageSlots.count {
+            if frame.insetBy(dx: -4, dy: -4).contains(point) {
+                return idx
+            }
+        }
+        return nil
+    }
+
+    private func runCageCardDragTrackingLoop(
+        fromSlotIndex srcSlotIdx: Int,
+        clip anchorClip: TimelineClip,
+        startPoint: NSPoint,
+        collapseToSelectionIfNotDragged: Set<UUID>? = nil
+    ) {
+        var didStartDrag = false
+        draggedIndex = srcSlotIdx
+        draggedGroupIndices = [srcSlotIdx]
+        dragStartLocation = startPoint
+        dragCurrentLocation = startPoint
+        activeCageDropIndex = nil
+        activeCageDropBlocked = false
+
+        while true {
+            guard let nextEvent = window?.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) else { break }
+            let currentPt = convert(nextEvent.locationInWindow, from: nil)
+
+            if nextEvent.type == .leftMouseDragged {
+                let dx = abs(currentPt.x - startPoint.x)
+                let dy = abs(currentPt.y - startPoint.y)
+
+                if !didStartDrag && (dx > 4 || dy > 4) {
+                    didStartDrag = true
+                    isDragging = true
+                }
+
+                if didStartDrag {
+                    isOptionCopyGridDrag = nextEvent.modifierFlags.contains(.option)
+                    if allowCrossTimelineDragOut && isCursorOutsideGridBounds(nextEvent) {
+                        let selIds = timelineModel?.selectedClipIds ?? []
+                        let targetIds: [UUID] = selIds.contains(anchorClip.id) ? Array(selIds) : [anchorClip.id]
+                        isDragging = false
+                        draggedIndex = nil
+                        draggedGroupIndices.removeAll()
+                        activeCageDropIndex = nil
+                        activeCageDropBlocked = false
+                        needsDisplay = true
+                        beginCrossTimelineDragOut(forClipIds: targetIds, anchorClip: anchorClip, startEvent: nextEvent)
+                        return
+                    }
+
+                    dragCurrentLocation = currentPt
+                    if let targetIdx = cageSlotIndex(at: currentPt), targetIdx < cachedCageSlots.count {
+                        activeCageDropIndex = targetIdx
+                        let slot = cachedCageSlots[targetIdx]
+                        activeCageDropBlocked = (!isOptionCopyGridDrag && anchorClip.isEffectivelyLocked) || (slot.clip != nil && (isOptionCopyGridDrag || slot.clip?.id != anchorClip.id)) || (targetIdx == srcSlotIdx)
+                    } else {
+                        activeCageDropIndex = nil
+                        activeCageDropBlocked = false
+                    }
+                    needsDisplay = true
+                }
+            } else if nextEvent.type == .leftMouseUp {
+                let copyMode = isOptionCopyGridDrag || nextEvent.modifierFlags.contains(.option)
+                if !didStartDrag, let collapseIds = collapseToSelectionIfNotDragged {
+                    timelineModel?.selectedClipIds = collapseIds
+                    onSelectionChanged?()
+                } else if didStartDrag, let targetIdx = activeCageDropIndex {
+                    if targetIdx != srcSlotIdx {
+                        if activeCageDropBlocked {
+                            DebugLogger.shared.log("Gabbia #\(targetIdx + 1) già occupata (o clip bloccata): elimina prima il contenuto con Backspace.", level: .warning)
+                        } else if copyMode {
+                            if onOptionDuplicateIntoCage?(anchorClip.id, targetIdx, selectedTrackIndex) == true
+                                || timelineModel?.duplicateClipIntoEmptyGridCage(clipId: anchorClip.id, toCageIndex: targetIdx, trackIndex: selectedTrackIndex) == true {
+                                recalculateLayout()
+                                onReorderCommitted?()
+                            }
+                        } else if onMoveClipIntoCage?(anchorClip.id, targetIdx, selectedTrackIndex) == true {
+                            recalculateLayout()
+                            onReorderCommitted?()
+                        }
+                    }
+                }
+                isDragging = false
+                isOptionCopyGridDrag = false
+                draggedIndex = nil
+                draggedGroupIndices.removeAll()
+                activeCageDropIndex = nil
+                activeCageDropBlocked = false
+                needsDisplay = true
+                break
+            }
+        }
+    }
+
     private func runCardDragTrackingLoop(fromIndex: Int, startPoint: NSPoint, collapseToSelectionIfNotDragged: Set<UUID>? = nil) {
         hoveredGapSlot = nil
         var didStartDrag = false
@@ -881,6 +1370,33 @@ public final class TimelineGridView: NSView {
                 }
 
                 if didStartDrag {
+                    isOptionCopyGridDrag = nextEvent.modifierFlags.contains(.option)
+                    if allowCrossTimelineDragOut && isCursorOutsideGridBounds(nextEvent) {
+                        let liveClips = currentClips
+                        let selectedIds = timelineModel?.selectedClipIds ?? []
+                        let anchorClip = fromIndex < liveClips.count ? liveClips[fromIndex] : nil
+                        let trackSelectedIds = liveClips.filter { selectedIds.contains($0.id) }.map(\.id)
+                        let dragIds: [UUID]
+                        if let anchor = anchorClip, trackSelectedIds.count > 1 && trackSelectedIds.contains(anchor.id) {
+                            dragIds = trackSelectedIds
+                        } else if let anchor = anchorClip {
+                            dragIds = [anchor.id]
+                        } else {
+                            dragIds = []
+                        }
+
+                        isDragging = false
+                        draggedIndex = nil
+                        draggedGroupIndices.removeAll()
+                        activeInsertionSlot = nil
+                        activeInsertionSlotBlocked = false
+                        needsDisplay = true
+                        if let anchor = anchorClip, !dragIds.isEmpty {
+                            beginCrossTimelineDragOut(forClipIds: dragIds, anchorClip: anchor, startEvent: nextEvent)
+                        }
+                        return
+                    }
+
                     dragCurrentLocation = currentPt
                     let slot = findInsertionSlot(at: currentPt, sourceIndex: fromIndex)
                     activeInsertionSlot = slot
@@ -894,14 +1410,24 @@ public final class TimelineGridView: NSView {
                     needsDisplay = true
                 }
             } else if nextEvent.type == .leftMouseUp {
+                let copyMode = isOptionCopyGridDrag || nextEvent.modifierFlags.contains(.option)
                 if !didStartDrag, let collapseIds = collapseToSelectionIfNotDragged {
                     timelineModel?.selectedClipIds = collapseIds
                     onSelectionChanged?()
-                } else if didStartDrag, let slot = activeInsertionSlot, !activeInsertionSlotBlocked {
+                } else if didStartDrag, let slot = activeInsertionSlot, (copyMode || !activeInsertionSlotBlocked) {
                     let liveClips = currentClips
                     let selectedIds = timelineModel?.selectedClipIds ?? []
-                    let trackSelectedCount = liveClips.filter { selectedIds.contains($0.id) }.count
-                    if trackSelectedCount > 1, fromIndex < liveClips.count, selectedIds.contains(liveClips[fromIndex].id) {
+                    let trackSelectedIds = liveClips.filter { selectedIds.contains($0.id) }.map(\.id)
+                    let isMulti = trackSelectedIds.count > 1 && fromIndex < liveClips.count && selectedIds.contains(liveClips[fromIndex].id)
+                    if copyMode {
+                        let copyIds = isMulti ? trackSelectedIds : (fromIndex < liveClips.count ? [liveClips[fromIndex].id] : [])
+                        if !copyIds.isEmpty,
+                           (onOptionDuplicateAtSlot?(copyIds, slot, selectedTrackIndex) == true
+                            || timelineModel?.duplicateClipsSequentiallyFromGrid(clipIds: copyIds, atSlot: slot, trackIndex: selectedTrackIndex) == true) {
+                            recalculateLayout()
+                            onReorderCommitted?()
+                        }
+                    } else if isMulti {
                         if timelineModel?.reorderClipGroup(
                             clipIds: selectedIds,
                             trackIndex: selectedTrackIndex,
@@ -924,10 +1450,11 @@ public final class TimelineGridView: NSView {
                             onReorderCommitted?()
                         }
                     }
-                } else if didStartDrag && activeInsertionSlotBlocked {
+                } else if didStartDrag && activeInsertionSlotBlocked && !copyMode {
                     DebugLogger.shared.log("Spostamento bloccato: clip bloccata o approvata 🔒 in quella posizione.", level: .warning)
                 }
                 isDragging = false
+                isOptionCopyGridDrag = false
                 draggedIndex = nil
                 draggedGroupIndices.removeAll()
                 activeInsertionSlot = nil
@@ -1180,12 +1707,49 @@ public final class TimelineGridView: NSView {
     public override func draggingExited(_ sender: NSDraggingInfo?) {
         isExternalDragOver = false
         activeInsertionSlot = nil
+        activeCageDropIndex = nil
+        activeCageDropBlocked = false
         needsDisplay = true
+    }
+
+    private func decodeDraggedSegments(from pboard: NSPasteboard) -> [DraggedTimelineSegmentPayload] {
+        guard let pbItems = pboard.pasteboardItems else { return [] }
+        for item in pbItems {
+            if let data = item.data(forType: kTimelineSegmentPasteboardType),
+               let decoded = try? JSONDecoder().decode([DraggedTimelineSegmentPayload].self, from: data),
+               !decoded.isEmpty {
+                return decoded
+            }
+        }
+        return []
+    }
+
+    private func externalDropItemCount(from pboard: NSPasteboard) -> Int {
+        let segs = decodeDraggedSegments(from: pboard)
+        if !segs.isEmpty { return segs.count }
+        if let selStr = pboard.string(forType: kSelectionPasteboardType),
+           let selId = UUID(uuidString: selStr),
+           let sel = EditorProject.shared.selectionTimelines.first(where: { $0.id == selId }) {
+            return sel.videoTracks.first?.clips.count ?? 0
+        }
+        var mediaCount = 0
+        if let pbItems = pboard.pasteboardItems {
+            for item in pbItems where item.string(forType: kMediaItemPasteboardType) != nil {
+                mediaCount += 1
+            }
+        }
+        if mediaCount > 0 { return mediaCount }
+        return MediaPoolViewController.extractFileURLs(from: pboard).count
     }
 
     private func updateExternalDragSlot(from sender: NSDraggingInfo) -> Bool {
         let pboard = sender.draggingPasteboard
-        let hasKnownType = pboard.types?.contains(kMediaItemPasteboardType) == true
+        let segs = decodeDraggedSegments(from: pboard)
+        if let firstSeg = segs.first, firstSeg.sourceTimelineId == timelineModel?.id {
+            return false
+        }
+        let hasKnownType = !segs.isEmpty
+            || pboard.types?.contains(kMediaItemPasteboardType) == true
             || pboard.types?.contains(kSelectionPasteboardType) == true
             || pboard.types?.contains(.fileURL) == true
             || !MediaPoolViewController.extractFileURLs(from: pboard).isEmpty
@@ -1193,18 +1757,98 @@ public final class TimelineGridView: NSView {
 
         isExternalDragOver = true
         let localPt = convert(sender.draggingLocation, from: nil)
-        activeInsertionSlot = findInsertionSlot(at: localPt, sourceIndex: -1)
-        needsDisplay = true
-        return true
+
+        if isShowingCageGrid {
+            activeInsertionSlot = nil
+            if let cageIdx = cageSlotIndex(at: localPt), cageIdx < cachedCageSlots.count {
+                activeCageDropIndex = cageIdx
+                let count = max(1, externalDropItemCount(from: pboard))
+                let allowed = timelineModel?.canDropIntoGridCages(count: count, startingAtCageIndex: cageIdx, trackIndex: selectedTrackIndex) ?? false
+                activeCageDropBlocked = !allowed
+                needsDisplay = true
+                return allowed
+            } else {
+                activeCageDropIndex = nil
+                activeCageDropBlocked = false
+                needsDisplay = true
+                return false
+            }
+        } else {
+            activeCageDropIndex = nil
+            activeCageDropBlocked = false
+            activeInsertionSlot = findInsertionSlot(at: localPt, sourceIndex: -1)
+            needsDisplay = true
+            return true
+        }
     }
 
     public override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         let pboard = sender.draggingPasteboard
         let localPt = convert(sender.draggingLocation, from: nil)
+        let segs = decodeDraggedSegments(from: pboard)
+        if let firstSeg = segs.first, firstSeg.sourceTimelineId == timelineModel?.id {
+            isExternalDragOver = false
+            activeInsertionSlot = nil
+            activeCageDropIndex = nil
+            activeCageDropBlocked = false
+            needsDisplay = true
+            return false
+        }
+
+        if isShowingCageGrid {
+            let cageIdx = cageSlotIndex(at: localPt)
+            isExternalDragOver = false
+            activeInsertionSlot = nil
+            activeCageDropIndex = nil
+            activeCageDropBlocked = false
+            needsDisplay = true
+
+            guard let targetCageIdx = cageIdx, targetCageIdx < cachedCageSlots.count else { return false }
+            let count = max(1, externalDropItemCount(from: pboard))
+            guard timelineModel?.canDropIntoGridCages(count: count, startingAtCageIndex: targetCageIdx, trackIndex: selectedTrackIndex) == true else {
+                DebugLogger.shared.log("Gabbia #\(targetCageIdx + 1) già occupata (o spazio gabbie insufficiente): elimina prima il contenuto con Backspace.", level: .warning)
+                return false
+            }
+
+            if !segs.isEmpty {
+                onDropSegmentsIntoCage?(segs, targetCageIdx, selectedTrackIndex)
+                return true
+            }
+            if let selIdStr = pboard.string(forType: kSelectionPasteboardType), let selId = UUID(uuidString: selIdStr) {
+                onDropSelectionIntoCage?(selId, targetCageIdx, selectedTrackIndex)
+                return true
+            }
+            var mediaIds: [UUID] = []
+            if let pbItems = pboard.pasteboardItems {
+                for item in pbItems {
+                    if let str = item.string(forType: kMediaItemPasteboardType), let uuid = UUID(uuidString: str) {
+                        mediaIds.append(uuid)
+                    }
+                }
+            }
+            if !mediaIds.isEmpty {
+                onDropMediaIdsIntoCage?(mediaIds, targetCageIdx, selectedTrackIndex)
+                return true
+            }
+            let urls = MediaPoolViewController.extractFileURLs(from: pboard)
+            if !urls.isEmpty {
+                onDropURLsIntoCage?(urls, targetCageIdx, selectedTrackIndex)
+                return true
+            }
+            return false
+        }
+
         let slot = findInsertionSlot(at: localPt, sourceIndex: -1)
         isExternalDragOver = false
         activeInsertionSlot = nil
+        activeCageDropIndex = nil
+        activeCageDropBlocked = false
         needsDisplay = true
+
+        if !segs.isEmpty {
+            onDropSegmentsAtSlot?(segs, slot, selectedTrackIndex)
+            return true
+        }
 
         if let selIdStr = pboard.string(forType: kSelectionPasteboardType), let selId = UUID(uuidString: selIdStr) {
             onDropSelectionAtSlot?(selId, slot, selectedTrackIndex)

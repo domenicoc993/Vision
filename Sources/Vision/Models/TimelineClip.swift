@@ -71,6 +71,7 @@ public struct TimelineClip: Identifiable, Hashable {
     public var priority: Int? // Priorità in Selezione: 4 = Dialogo/Intera, 1 = Hero, 2 = Buona, 3 = Filler, nil = nessuna
     public var isLocked: Bool // Lock manuale della clip in timeline (preservata in Auto-Fill e cancellazione)
     public var isApproved: Bool // Approvata ("OK"): verde, immutabile come locked ma sbloccabile solo con '\'
+    public var isEnabled: Bool // Abilitata/Disabilitata in playback ed export (shortcut D)
     public var selectionSourceIn: Double? // Limite sinistro estratto in Selezione (per Slip/Roll in Modalità Gabbie)
     public var selectionSourceOut: Double? // Limite destro estratto in Selezione (per Slip/Roll in Modalità Gabbie)
     public var colorTag: ClipColorTag? // Colore estetico/gestionale opzionale della clip (nil = Default neutro)
@@ -128,6 +129,7 @@ public struct TimelineClip: Identifiable, Hashable {
         priority: Int? = nil,
         isLocked: Bool = false,
         isApproved: Bool = false,
+        isEnabled: Bool = true,
         selectionSourceIn: Double? = nil,
         selectionSourceOut: Double? = nil,
         colorTag: ClipColorTag? = nil,
@@ -160,6 +162,7 @@ public struct TimelineClip: Identifiable, Hashable {
         self.priority = priority
         self.isLocked = isLocked
         self.isApproved = isApproved
+        self.isEnabled = isEnabled
         self.selectionSourceIn = selectionSourceIn
         self.selectionSourceOut = selectionSourceOut
         self.colorTag = colorTag
@@ -196,6 +199,7 @@ public struct TimelineClip: Identifiable, Hashable {
             priority: priority,
             isLocked: isLocked,
             isApproved: isApproved,
+            isEnabled: isEnabled,
             selectionSourceIn: selectionSourceIn,
             selectionSourceOut: selectionSourceOut,
             colorTag: colorTag,

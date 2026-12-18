@@ -1,7 +1,7 @@
 import AppKit
 import AVFoundation
 
-public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
+public final class TimelineCanvasView: NSView, NSViewToolTipOwner, NSDraggingSource {
     public var model: TimelineModel
     public var playbackController: PlaybackController
     public var pixelsPerSecond: Double = 40.0 {
@@ -27,7 +27,9 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
     public var onImportDroppedURLsToTimeline: ((_ urls: [URL], _ atTime: CMTime, _ targetTrackIndex: Int, _ isTargetVideo: Bool) -> Void)?
     public var onClipDoubleClicked: ((TimelineClip) -> Void)?
     public var onRelinkMediaItemRequested: ((MediaItem) -> Void)?
+    public var onRevealInMediaPoolRequested: ((MediaItem) -> Void)?
     public var onSelectionChanged: (() -> Void)?
+    public var canStartCrossTimelineDragOutAtScreenPoint: ((NSPoint) -> Bool)?
 
     public var selectedAlbumBlockId: String? = nil
 
@@ -86,7 +88,10 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
     private var lastValidDragTime: CMTime = .zero
     private var lastValidDragTrackIndex: Int = 0
     private var isDraggingClip = false
+    private var isOptionCopyDrag = false
+    private var optionCopyPreviewMoves: [(id: UUID, toTrack: Int, isVideo: Bool, newStartTime: CMTime)] = []
     private var activeSnapLineTime: CMTime? = nil
+    private var activeSnapState: (snappedTimeSec: Double, refPointSec: Double)? = nil
     private var preDragVideoTrackCount: Int = 1
     private var preDragAudioTrackCount: Int = 1
     private var multiDragInitialStates: [DraggedClipInitialState] = []
@@ -117,6 +122,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
     private var dropPreviewIsVideo: Bool = true
     private var currentDraggingItems: [MediaItem] = []
     private var currentDraggingExternalURLs: [URL] = []
+    private var currentDraggingSegmentPayloads: [(payload: DraggedTimelineSegmentPayload, mediaItem: MediaItem)] = []
     private var preDropVideoTrackCount: Int = 1
     private var preDropAudioTrackCount: Int = 1
 
@@ -144,7 +150,15 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
     private var trimInitialEdgeTimeSec: Double = 0
     private var trimPreDragVideoTracks: [TimelineTrack] = []
     private var trimPreDragAudioTracks: [TimelineTrack] = []
+    private let minClipWidthForEdgeTrim: CGFloat = 34.0
+    private let minClipWidthForRollCut: CGFloat = 34.0
+    private let minClipWidthForFadeHandles: CGFloat = 44.0
     private lazy var rollTrimCursor: NSCursor = Self.makeRollTrimCursor()
+
+    private func edgeHitMargin(forClipWidth clipW: CGFloat) -> CGFloat? {
+        guard clipW >= minClipWidthForEdgeTrim else { return nil }
+        return min(7.0, clipW * 0.20)
+    }
 
     private static func makeRollTrimCursor() -> NSCursor {
         let size = NSSize(width: 24, height: 24)
@@ -243,6 +257,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
     private static let cachedLockBadgeImage: NSImage = Lucide.image(.lock, size: 9, color: .black)
     private static let cachedCheckBadgeImage: NSImage = Lucide.image(.check, size: 9, color: .black)
     private static let cachedSnailBadgeImage: NSImage = Lucide.image(.snail, size: 10, color: .black)
+    private static let cachedEyeOffBadgeImage: NSImage = Lucide.image(.eyeOff, size: 9, color: .white)
 
     public init(model: TimelineModel, playbackController: PlaybackController) {
         self.model = model
@@ -250,7 +265,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
         super.init(frame: .zero)
         self.wantsLayer = true
         setupPlayheadLayers()
-        registerForDraggedTypes([kMediaItemPasteboardType, kSelectionPasteboardType, .fileURL, .URL, NSPasteboard.PasteboardType("NSFilenamesPboardType")])
+        registerForDraggedTypes([kTimelineSegmentPasteboardType, kMediaItemPasteboardType, kSelectionPasteboardType, .fileURL, .URL, NSPasteboard.PasteboardType("NSFilenamesPboardType")])
 
         NotificationCenter.default.addObserver(
             self,
@@ -295,11 +310,14 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
         isHandPanning = false
         isScrubbingRuler = false
         isDraggingClip = false
+        isOptionCopyDrag = false
+        optionCopyPreviewMoves.removeAll()
         isCageReorderDrag = false
         cageReorderTargetIndex = nil
         isMarqueeSelecting = false
         draggingMarker = nil
         activeSnapLineTime = nil
+        activeSnapState = nil
         resizingTrack = nil
         isTabKeyHeld = false
         if isFloatingSlipActive {
@@ -606,8 +624,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
 
     public var totalContentSeconds: Double {
         let rawDur = max(0.0, CMTimeGetSeconds(model.displayedTotalDuration))
-        let pad = rawDur > 0 ? min(10.0, max(2.0, rawDur * 0.02)) : 30.0
-        return max(30.0, rawDur + pad)
+        return max(60.0, rawDur * 2.0)
     }
 
     public var calculatedTotalWidth: CGFloat {
@@ -793,9 +810,19 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
         // 4. Sticky Track Headers on the left (sopra clip e griglia ritmica)
         drawHeaders(ctx: ctx, bounds: bounds, sepY: sepY, originX: stickyHeaderX)
 
-        // 5. External Drag & Drop Multi-Clip Ghost Preview
-        if let previewT = dropPreviewTime, !currentDraggingItems.isEmpty {
-            drawGhostPreviews(startTime: previewT, targetTrack: dropPreviewTrackIndex, isVideo: dropPreviewIsVideo, items: currentDraggingItems, sepY: sepY, ctx: ctx)
+        // 5. External Drag & Drop Multi-Clip Ghost Preview (and Option-Drag Copy / Live Overwrite Warning)
+        if isDraggingClip && !isCageReorderDrag {
+            drawDragOverwriteWarnings(sepY: sepY, ctx: ctx)
+        }
+        if isDraggingClip, isOptionCopyDrag, !optionCopyPreviewMoves.isEmpty {
+            drawOptionCopyGhostPreviews(moves: optionCopyPreviewMoves, sepY: sepY, ctx: ctx)
+        }
+        if let previewT = dropPreviewTime {
+            if !currentDraggingSegmentPayloads.isEmpty {
+                drawSegmentGhostPreviews(startTime: previewT, targetTrack: dropPreviewTrackIndex, isVideo: dropPreviewIsVideo, payloads: currentDraggingSegmentPayloads, sepY: sepY, ctx: ctx)
+            } else if !currentDraggingItems.isEmpty {
+                drawGhostPreviews(startTime: previewT, targetTrack: dropPreviewTrackIndex, isVideo: dropPreviewIsVideo, items: currentDraggingItems, sepY: sepY, ctx: ctx)
+            }
         }
 
         // 6. Snapping magnetic indicator line
@@ -1355,12 +1382,14 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
         let isSelected = model.selectedClipIds.contains(clip.id)
         let isOffline = clip.isOrphan || !clip.mediaItem.isMediaAvailableOnDisk
 
+        let effectiveEnabled = isTrackEnabled && clip.isEnabled
+
         // Clip background (selection does NOT alter fill color; custom colorTag overrides priority/default)
         let baseColor: NSColor
         if isOffline {
             baseColor = NSColor(calibratedRed: 0.65, green: 0.15, blue: 0.15, alpha: 1.0)
-        } else if !isTrackEnabled {
-            baseColor = NSColor.darkGray.withAlphaComponent(0.4)
+        } else if !effectiveEnabled {
+            baseColor = NSColor(calibratedWhite: 0.16, alpha: 0.52)
         } else if isTrackLocked {
             baseColor = isVideo ? NSColor(calibratedRed: 0.28, green: 0.18, blue: 0.22, alpha: 1.0) : NSColor(calibratedRed: 0.18, green: 0.22, blue: 0.28, alpha: 1.0)
         } else if clip.isApproved {
@@ -1381,7 +1410,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
         ctx.fillPath()
 
         // Audio Waveform rendering ONLY when track height >= defaultAudioRowHeight (hides below current default height)
-        if !isVideo && isTrackEnabled && !isOffline && trackHeight >= defaultAudioRowHeight - 0.5 {
+        if !isVideo && effectiveEnabled && !isOffline && trackHeight >= defaultAudioRowHeight - 0.5 {
             drawWaveform(for: clip, displayStart: displayStart, in: rect, ctx: ctx)
         }
 
@@ -1439,13 +1468,23 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
             let label = (isOffline ? "[Offline] \(clip.mediaItem.name)" : clip.mediaItem.name) as NSString
             let attrs = isOffline
                 ? Self.clipLabelAttrsOrphan
-                : (isTrackEnabled ? Self.clipLabelAttrsActive : Self.clipLabelAttrsMuted)
+                : (effectiveEnabled ? Self.clipLabelAttrsActive : Self.clipLabelAttrsMuted)
             let textRect = CGRect(x: x + 4, y: y + 2, width: max(10, w - 8), height: 14)
             label.draw(in: textRect, withAttributes: attrs)
         }
 
-        // Badges: BeatMarkers (♪), Speed (Snail), Span (2x/3x), Approved (✓), Lock, Priority (1/2/3/4), Cage (G1, G2...)
+        // Badges: BeatMarkers (♪), Disabled (OFF), Speed (Snail), Span (2x/3x), Approved (✓), Lock, Priority (1/2/3/4), Cage (G1, G2...)
         var badgeX = x + w - 4
+
+        if !clip.isEnabled && w > 22 {
+            badgeX -= 16
+            let offPill = CGRect(x: badgeX, y: y + 2, width: 14, height: 12)
+            ctx.setFillColor(NSColor.systemRed.withAlphaComponent(0.75).cgColor)
+            ctx.addPath(CGPath(roundedRect: offPill, cornerWidth: 2, cornerHeight: 2, transform: nil))
+            ctx.fillPath()
+            Self.cachedEyeOffBadgeImage.draw(in: CGRect(x: badgeX + 2.5, y: y + 3.5, width: 9, height: 9))
+            badgeX -= 3
+        }
 
         if !isVideo && !clip.beatMarkers.isEmpty && w > 48 {
             let beatText = clip.beatBPM.map { "♪ \(Int($0.rounded()))" } ?? "♪ \(clip.beatMarkers.count)"
@@ -1672,7 +1711,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
         }
 
         let isHoveredClip = (hoveredClipId == clip.id) || (hoveredFadeHandle?.clipId == clip.id) || (draggingFadeState?.clipId == clip.id)
-        if (isSelected || isHoveredClip || fadeInW > 1.5 || fadeOutW > 1.5) && rect.width >= 26 {
+        if (isSelected || isHoveredClip || fadeInW > 1.5 || fadeOutW > 1.5) && rect.width >= minClipWidthForFadeHandles {
             let handleY = rect.minY + 4
             let inHandleX = min(rect.maxX - 8, rect.minX + max(4, fadeInW))
             let outHandleX = max(rect.minX + 8, rect.maxX - max(4, fadeOutW))
@@ -1989,6 +2028,158 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
             }
 
             currentT = CMTimeAdd(currentT, item.duration)
+        }
+    }
+
+    private func drawSegmentGhostPreviews(
+        startTime: CMTime,
+        targetTrack: Int,
+        isVideo: Bool,
+        payloads: [(payload: DraggedTimelineSegmentPayload, mediaItem: MediaItem)],
+        sepY: CGFloat,
+        ctx: CGContext
+    ) {
+        var currentT = startTime
+        for entry in payloads {
+            let p = entry.payload
+            let item = entry.mediaItem
+            let durSec = max(0.05, p.durationSeconds)
+            let startSec = CMTimeGetSeconds(currentT)
+            let x = headerWidth + CGFloat(startSec * pixelsPerSecond)
+            let w = max(3.0, CGFloat(durSec * pixelsPerSecond))
+
+            let hasVid = !p.isAudioOnly && item.hasVideo && isVideo
+            let hasAud = p.isAudioOnly || (!isVideo) || (item.hasAudio && model.isLinkActive)
+
+            if hasVid {
+                let trackH = heightForVideoTrack(targetTrack)
+                let trackY = yForVideoTrack(targetTrack, sepY: sepY)
+                let rect = CGRect(x: x, y: trackY + 2, width: w, height: trackH - 4)
+                ctx.setFillColor(NSColor.systemCyan.withAlphaComponent(0.35).cgColor)
+                let path = CGPath(roundedRect: rect, cornerWidth: 3, cornerHeight: 3, transform: nil)
+                ctx.addPath(path)
+                ctx.fillPath()
+                ctx.setStrokeColor(NSColor.systemCyan.cgColor)
+                ctx.setLineWidth(1.5)
+                ctx.addPath(path)
+                ctx.strokePath()
+            }
+
+            if hasAud {
+                let endT = CMTimeAdd(currentT, CMTime(seconds: durSec, preferredTimescale: 600))
+                let aTrackIdx = (!isVideo || p.isAudioOnly)
+                    ? targetTrack
+                    : (model.preferredLinkedAudioTrackIndex(forVideoTrack: targetTrack, start: currentT, end: endT) ?? min(targetTrack, model.maxAudioTracks - 1))
+                let trackH = heightForAudioTrack(aTrackIdx)
+                let trackY = yForAudioTrack(aTrackIdx, sepY: sepY)
+                let rect = CGRect(x: x, y: trackY + 2, width: w, height: trackH - 4)
+                ctx.setFillColor(NSColor.systemGreen.withAlphaComponent(0.35).cgColor)
+                let path = CGPath(roundedRect: rect, cornerWidth: 3, cornerHeight: 3, transform: nil)
+                ctx.addPath(path)
+                ctx.fillPath()
+                ctx.setStrokeColor(NSColor.systemGreen.cgColor)
+                ctx.setLineWidth(1.5)
+                ctx.addPath(path)
+                ctx.strokePath()
+            }
+
+            currentT = CMTimeAdd(currentT, CMTime(seconds: durSec, preferredTimescale: 600))
+        }
+    }
+
+    private func drawOptionCopyGhostPreviews(
+        moves: [(id: UUID, toTrack: Int, isVideo: Bool, newStartTime: CMTime)],
+        sepY: CGFloat,
+        ctx: CGContext
+    ) {
+        var durationById: [UUID: CMTime] = [:]
+        for t in model.videoTracks {
+            for c in t.clips { durationById[c.id] = c.duration }
+        }
+        for t in model.audioTracks {
+            for c in t.clips { durationById[c.id] = c.duration }
+        }
+        for mv in moves {
+            guard let dur = durationById[mv.id] else { continue }
+            let startSec = max(0.0, CMTimeGetSeconds(mv.newStartTime))
+            let durSec = max(0.05, CMTimeGetSeconds(dur))
+            let x = headerWidth + CGFloat(startSec * pixelsPerSecond)
+            let w = max(3.0, CGFloat(durSec * pixelsPerSecond))
+            let trackH = mv.isVideo ? heightForVideoTrack(mv.toTrack) : heightForAudioTrack(mv.toTrack)
+            let trackY = mv.isVideo ? yForVideoTrack(mv.toTrack, sepY: sepY) : yForAudioTrack(mv.toTrack, sepY: sepY)
+            let rect = CGRect(x: x, y: trackY + 2, width: w, height: trackH - 4)
+            let fillCol = mv.isVideo ? NSColor.systemCyan : NSColor.systemGreen
+            ctx.setFillColor(fillCol.withAlphaComponent(0.32).cgColor)
+            let path = CGPath(roundedRect: rect, cornerWidth: 3, cornerHeight: 3, transform: nil)
+            ctx.addPath(path)
+            ctx.fillPath()
+            ctx.setStrokeColor(fillCol.cgColor)
+            ctx.setLineWidth(1.6)
+            ctx.addPath(path)
+            ctx.strokePath()
+        }
+    }
+
+    private func drawDragOverwriteWarnings(sepY: CGFloat, ctx: CGContext) {
+        let planned: [(id: UUID, toTrack: Int, isVideo: Bool, newStartTime: CMTime)]
+        let excludingIds: Set<UUID>
+        if isOptionCopyDrag && !optionCopyPreviewMoves.isEmpty {
+            planned = optionCopyPreviewMoves
+            excludingIds = []
+        } else if currentMultiDragMoves.count > 1 {
+            planned = currentMultiDragMoves
+            excludingIds = Set(currentMultiDragMoves.map(\.id))
+        } else if let cId = draggedClipId {
+            var list: [(id: UUID, toTrack: Int, isVideo: Bool, newStartTime: CMTime)] = [
+                (id: cId, toTrack: currentDragTrackIndex, isVideo: draggedClipIsVideo, newStartTime: currentDragTime)
+            ]
+            if model.isLinkActive, let compId = linkedCompanionId {
+                let deltaSec = CMTimeGetSeconds(currentDragTime) - CMTimeGetSeconds(dragInitialStartTime)
+                let compTime = CMTime(seconds: max(0.0, CMTimeGetSeconds(linkedCompanionInitialStart) + deltaSec), preferredTimescale: 600)
+                list.append((id: compId, toTrack: linkedCompanionInitialTrack, isVideo: !draggedClipIsVideo, newStartTime: compTime))
+            }
+            planned = list
+            excludingIds = Set(list.map(\.id))
+        } else {
+            return
+        }
+
+        var durationById: [UUID: CMTime] = [:]
+        for t in model.videoTracks {
+            for c in t.clips { durationById[c.id] = c.duration }
+        }
+        for t in model.audioTracks {
+            for c in t.clips { durationById[c.id] = c.duration }
+        }
+
+        for mv in planned {
+            guard let dur = durationById[mv.id] else { continue }
+            let tracks = mv.isVideo ? model.videoTracks : model.audioTracks
+            guard mv.toTrack >= 0 && mv.toTrack < tracks.count else { continue }
+            let newS = max(0.0, CMTimeGetSeconds(mv.newStartTime))
+            let newE = newS + max(0.05, CMTimeGetSeconds(dur))
+            let trackH = mv.isVideo ? heightForVideoTrack(mv.toTrack) : heightForAudioTrack(mv.toTrack)
+            let trackY = mv.isVideo ? yForVideoTrack(mv.toTrack, sepY: sepY) : yForAudioTrack(mv.toTrack, sepY: sepY)
+
+            for other in tracks[mv.toTrack].clips where !excludingIds.contains(other.id) {
+                let oS = CMTimeGetSeconds(other.timelineStart)
+                let oE = CMTimeGetSeconds(other.timelineEnd)
+                let ovS = max(newS, oS)
+                let ovE = min(newE, oE)
+                guard ovE - ovS > 0.005 else { continue }
+
+                let x = headerWidth + CGFloat(ovS * pixelsPerSecond)
+                let w = max(3.0, CGFloat((ovE - ovS) * pixelsPerSecond))
+                let rect = CGRect(x: x, y: trackY + 2, width: w, height: trackH - 4)
+                let path = CGPath(roundedRect: rect, cornerWidth: 3, cornerHeight: 3, transform: nil)
+                ctx.setFillColor(NSColor.systemOrange.withAlphaComponent(0.38).cgColor)
+                ctx.addPath(path)
+                ctx.fillPath()
+                ctx.setStrokeColor(NSColor.systemRed.withAlphaComponent(0.9).cgColor)
+                ctx.setLineWidth(1.6)
+                ctx.addPath(path)
+                ctx.strokePath()
+            }
         }
     }
 
@@ -2347,6 +2538,10 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
                     let right = displayed[i + 1]
                     guard !left.clip.isEffectivelyLocked && !right.clip.isEffectivelyLocked else { continue }
 
+                    let leftW = CGFloat(CMTimeGetSeconds(left.clip.duration) * pixelsPerSecond)
+                    let rightW = CGFloat(CMTimeGetSeconds(right.clip.duration) * pixelsPerSecond)
+                    guard leftW >= minClipWidthForRollCut && rightW >= minClipWidthForRollCut else { continue }
+
                     let leftEndSec = CMTimeGetSeconds(CMTimeAdd(left.displayStart, left.clip.duration))
                     let rightStartSec = CMTimeGetSeconds(right.displayStart)
                     guard abs(rightStartSec - leftEndSec) <= 0.015 else { continue }
@@ -2383,7 +2578,6 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
         }
         let localPoint = convert(event.locationInWindow, from: nil)
         let sepY = separatorY
-        let edgeMargin: CGFloat = 8.0
 
         let markerHit = markerHitTest(at: localPoint)
         if markerHit != hoveredMarker {
@@ -2443,6 +2637,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
                 for (clip, dStart) in model.displayedClips(isVideo: true, trackIndex: track.id) where !clip.isEffectivelyLocked {
                     let clipX = headerWidth + CGFloat(CMTimeGetSeconds(dStart) * pixelsPerSecond)
                     let clipW = CGFloat(CMTimeGetSeconds(clip.duration) * pixelsPerSecond)
+                    guard let edgeMargin = edgeHitMargin(forClipWidth: clipW) else { continue }
                     if localPoint.x >= clipX - 2 && localPoint.x <= clipX + edgeMargin {
                         foundClipId = clip.id
                         foundEdge = .start
@@ -2466,6 +2661,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
                     for (clip, dStart) in model.displayedClips(isVideo: false, trackIndex: track.id) where !clip.isEffectivelyLocked {
                         let clipX = headerWidth + CGFloat(CMTimeGetSeconds(dStart) * pixelsPerSecond)
                         let clipW = CGFloat(CMTimeGetSeconds(clip.duration) * pixelsPerSecond)
+                        guard let edgeMargin = edgeHitMargin(forClipWidth: clipW) else { continue }
                         if localPoint.x >= clipX - 2 && localPoint.x <= clipX + edgeMargin {
                             foundClipId = clip.id
                             foundEdge = .start
@@ -2830,8 +3026,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
                                 }
                             }
 
-                            let edgeMargin: CGFloat = min(8.0, max(2.0, clipW * 0.25))
-                            if localPoint.x <= clipX + edgeMargin {
+                            if let edgeMargin = edgeHitMargin(forClipWidth: clipW), localPoint.x <= clipX + edgeMargin {
                                 isTrimmingEdge = true
                                 isRollTrimming = false
                                 didTrimCurrentEdge = false
@@ -2846,7 +3041,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
                                 needsDisplay = true
                                 onSelectionChanged?()
                                 return
-                            } else if localPoint.x >= clipX + clipW - edgeMargin {
+                            } else if let edgeMargin = edgeHitMargin(forClipWidth: clipW), localPoint.x >= clipX + clipW - edgeMargin {
                                 isTrimmingEdge = true
                                 isRollTrimming = false
                                 didTrimCurrentEdge = false
@@ -2970,8 +3165,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
                                 }
                             }
 
-                            let edgeMargin: CGFloat = min(8.0, max(2.0, clipW * 0.25))
-                            if localPoint.x <= clipX + edgeMargin {
+                            if let edgeMargin = edgeHitMargin(forClipWidth: clipW), localPoint.x <= clipX + edgeMargin {
                                 isTrimmingEdge = true
                                 isRollTrimming = false
                                 didTrimCurrentEdge = false
@@ -2986,7 +3180,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
                                 needsDisplay = true
                                 onSelectionChanged?()
                                 return
-                            } else if localPoint.x >= clipX + clipW - edgeMargin {
+                            } else if let edgeMargin = edgeHitMargin(forClipWidth: clipW), localPoint.x >= clipX + clipW - edgeMargin {
                                 isTrimmingEdge = true
                                 isRollTrimming = false
                                 didTrimCurrentEdge = false
@@ -3071,7 +3265,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
             for (clip, dStart) in model.displayedClips(isVideo: false, trackIndex: track.id) where !clip.isEffectivelyLocked {
                 let clipX = headerWidth + CGFloat(CMTimeGetSeconds(dStart) * pixelsPerSecond)
                 let clipW = CGFloat(CMTimeGetSeconds(clip.duration) * pixelsPerSecond)
-                guard clipW >= 26 else { continue }
+                guard clipW >= minClipWidthForFadeHandles else { continue }
                 let durSec = max(0.05, CMTimeGetSeconds(clip.duration))
                 let fadeInW = min(clipW, CGFloat(clip.fadeInSeconds / durSec) * clipW)
                 let fadeOutW = min(clipW - fadeInW, CGFloat(clip.fadeOutSeconds / durSec) * clipW)
@@ -3126,6 +3320,25 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
             isHandPanning = false
             NSCursor.arrow.set()
         }
+    }
+
+    private func applySnapHysteresis(
+        rawTimeSec: Double,
+        engageThresholdSec: Double,
+        findBestSnap: (_ thresholdSec: Double) -> (snappedSec: Double, refSec: Double)?
+    ) -> (timeSec: Double, refSec: Double?) {
+        let releaseThresholdSec = engageThresholdSec * 1.65
+        if let locked = activeSnapState {
+            if abs(rawTimeSec - locked.snappedTimeSec) <= releaseThresholdSec {
+                return (locked.snappedTimeSec, locked.refPointSec)
+            }
+            activeSnapState = nil
+        }
+        if let found = findBestSnap(engageThresholdSec) {
+            activeSnapState = (found.snappedSec, found.refSec)
+            return (found.snappedSec, found.refSec)
+        }
+        return (rawTimeSec, nil)
     }
 
     public override func mouseDragged(with event: NSEvent) {
@@ -3333,7 +3546,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
             if isRollTrimming, let leftId = rollCutLeftClipId, let rightId = rollCutRightClipId {
                 var desiredEdgeSec = rawEdgeSec
                 if model.isSnappingActive {
-                    let snapThresholdSec = 10.0 / pixelsPerSecond
+                    let engageThresholdSec = 5.5 / pixelsPerSecond
                     var focalPts = model.timelineFocalPoints(excludingClipIds: [leftId, rightId])
                     if model.isCageLockActive && activeTrimIsVideo {
                         focalPts.append(contentsOf: model.activeCageBoundaries())
@@ -3342,20 +3555,22 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
                     if playheadSec.isFinite && playheadSec >= 0 {
                         focalPts.append(playheadSec)
                     }
-                    var bestPt: Double? = nil
-                    var bestDiff = snapThresholdSec
-                    for pt in focalPts {
-                        let diff = abs(rawEdgeSec - pt)
-                        if diff < bestDiff {
-                            bestDiff = diff
-                            bestPt = pt
+                    let hyst = applySnapHysteresis(rawTimeSec: rawEdgeSec, engageThresholdSec: engageThresholdSec) { thresh in
+                        var bestPt: Double? = nil
+                        var bestDiff = thresh
+                        for pt in focalPts {
+                            let diff = abs(rawEdgeSec - pt)
+                            if diff < bestDiff {
+                                bestDiff = diff
+                                bestPt = pt
+                            }
                         }
+                        return bestPt.map { ($0, $0) }
                     }
-                    if let snapped = bestPt {
-                        desiredEdgeSec = snapped
-                    }
-                    activeSnapLineTime = bestPt.map { CMTime(seconds: $0, preferredTimescale: 600) }
+                    desiredEdgeSec = hyst.timeSec
+                    activeSnapLineTime = hyst.refSec.map { CMTime(seconds: $0, preferredTimescale: 600) }
                 } else {
+                    activeSnapState = nil
                     activeSnapLineTime = nil
                 }
 
@@ -3377,17 +3592,30 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
 
             if let clipId = activeTrimClipId {
                 if model.isCageLockActive && activeTrimIsVideo && !model.activeCageIntervals().isEmpty {
-                    let snapThresholdSec = 14.0 / pixelsPerSecond
+                    let engageThresholdSec = 7.5 / pixelsPerSecond
                     var extraPts = model.timelineFocalPoints(excludingClipIds: [clipId])
                     let playheadSec = CMTimeGetSeconds(playbackController.currentTime)
                     if playheadSec.isFinite && playheadSec >= 0 {
                         extraPts.append(playheadSec)
                     }
+                    let hyst = applySnapHysteresis(rawTimeSec: rawEdgeSec, engageThresholdSec: engageThresholdSec) { thresh in
+                        let allSnapPts = model.activeCageBoundaries() + extraPts
+                        var bestPt: Double? = nil
+                        var bestDiff = thresh
+                        for pt in allSnapPts {
+                            let diff = abs(rawEdgeSec - pt)
+                            if diff < bestDiff {
+                                bestDiff = diff
+                                bestPt = pt
+                            }
+                        }
+                        return bestPt.map { ($0, $0) }
+                    }
                     let didTrim = model.trimClipEdgeInCages(
                         clipId: clipId,
                         isStart: activeTrimIsStart,
-                        targetTimeSeconds: rawEdgeSec,
-                        snapThresholdSeconds: model.isSnappingActive ? snapThresholdSec : 0.0,
+                        targetTimeSeconds: hyst.timeSec,
+                        snapThresholdSeconds: model.isSnappingActive ? engageThresholdSec : 0.0,
                         extraSnapPoints: model.isSnappingActive ? extraPts : []
                     )
                     if didTrim {
@@ -3411,26 +3639,28 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
                 } else {
                     var desiredEdgeSec = rawEdgeSec
                     if !activeTrimIsVideo && model.isSnappingActive {
-                        let snapThresholdSec = 10.0 / pixelsPerSecond
+                        let engageThresholdSec = 5.5 / pixelsPerSecond
                         var focalPts = model.timelineFocalPoints(excludingClipIds: [clipId])
                         let playheadSec = CMTimeGetSeconds(playbackController.currentTime)
                         if playheadSec.isFinite && playheadSec >= 0 {
                             focalPts.append(playheadSec)
                         }
-                        var bestPt: Double? = nil
-                        var bestDiff = snapThresholdSec
-                        for pt in focalPts {
-                            let diff = abs(rawEdgeSec - pt)
-                            if diff < bestDiff {
-                                bestDiff = diff
-                                bestPt = pt
+                        let hyst = applySnapHysteresis(rawTimeSec: rawEdgeSec, engageThresholdSec: engageThresholdSec) { thresh in
+                            var bestPt: Double? = nil
+                            var bestDiff = thresh
+                            for pt in focalPts {
+                                let diff = abs(rawEdgeSec - pt)
+                                if diff < bestDiff {
+                                    bestDiff = diff
+                                    bestPt = pt
+                                }
                             }
+                            return bestPt.map { ($0, $0) }
                         }
-                        if let snapped = bestPt {
-                            desiredEdgeSec = snapped
-                        }
-                        activeSnapLineTime = bestPt.map { CMTime(seconds: $0, preferredTimescale: 600) }
+                        desiredEdgeSec = hyst.timeSec
+                        activeSnapLineTime = hyst.refSec.map { CMTime(seconds: $0, preferredTimescale: 600) }
                     } else {
+                        activeSnapState = nil
                         activeSnapLineTime = nil
                     }
 
@@ -3488,6 +3718,19 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
                 return
             }
 
+            if canStartCrossTimelineDragOutAtScreenPoint?(NSEvent.mouseLocation) == true {
+                beginCrossTimelineDragOut(primaryClipId: clipId, localPoint: localPoint, event: event)
+                return
+            }
+
+            let wantsOptionCopy = event.modifierFlags.contains(.option)
+            if wantsOptionCopy != isOptionCopyDrag {
+                if wantsOptionCopy {
+                    restoreDraggedClipsToInitialPositions(primaryClipId: clipId)
+                }
+                isOptionCopyDrag = wantsOptionCopy
+            }
+
             let deltaX = localPoint.x - dragInitialPoint.x
             let deltaSeconds = Double(deltaX) / pixelsPerSecond
             let rawSeconds = max(0, CMTimeGetSeconds(dragInitialStartTime) + deltaSeconds)
@@ -3529,21 +3772,31 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
                 targetTrackIndex = dragInitialTrackIndex
             }
 
-            // Snapping / Magnetic Cage snap calculation
-            let snapThreshold = (model.isCageLockActive ? 16.0 : 10.0) / pixelsPerSecond
-            let snapRes = model.snap(
-                startTime: newTime,
-                duration: clipDuration,
-                playhead: playbackController.currentTime,
-                thresholdSeconds: snapThreshold,
-                draggedClip: draggedClipObj,
-                targetTrackIndex: targetTrackIndex,
-                isVideo: draggedClipIsVideo
-            )
-            if snapRes.didSnap {
-                newTime = snapRes.snappedTime
-                activeSnapLineTime = snapRes.snapPoint
+            // Snapping / Magnetic Cage snap calculation (tighter threshold + sticky hysteresis + exclude dragged clips & markers)
+            var excludedSnapIds = Set(multiDragInitialStates.map(\.id))
+            excludedSnapIds.insert(clipId)
+            if let cId = linkedCompanionId { excludedSnapIds.insert(cId) }
+
+            let engageThreshold = (model.isCageLockActive ? 7.5 : 5.5) / pixelsPerSecond
+            if model.isSnappingActive {
+                let hyst = applySnapHysteresis(rawTimeSec: rawSeconds, engageThresholdSec: engageThreshold) { thresh in
+                    let snapRes = model.snap(
+                        startTime: newTime,
+                        duration: clipDuration,
+                        playhead: playbackController.currentTime,
+                        thresholdSeconds: thresh,
+                        draggedClip: draggedClipObj,
+                        targetTrackIndex: targetTrackIndex,
+                        isVideo: draggedClipIsVideo,
+                        excludingClipIds: excludedSnapIds
+                    )
+                    guard snapRes.didSnap, let ref = snapRes.snapPoint else { return nil }
+                    return (CMTimeGetSeconds(snapRes.snappedTime), CMTimeGetSeconds(ref))
+                }
+                newTime = CMTime(seconds: hyst.timeSec, preferredTimescale: 600)
+                activeSnapLineTime = hyst.refSec.map { CMTime(seconds: $0, preferredTimescale: 600) }
             } else {
+                activeSnapState = nil
                 activeSnapLineTime = nil
             }
 
@@ -3619,7 +3872,8 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
                     let destTime = CMTime(seconds: max(0.0, CMTimeGetSeconds(st.initialStartTime) + clampedDeltaSec), preferredTimescale: 600)
                     let tracks = st.isVideo ? model.videoTracks : model.audioTracks
                     let dur = tracks.compactMap { $0.clips.first(where: { $0.id == st.id })?.duration }.first ?? CMTime(seconds: 0.1, preferredTimescale: 600)
-                    if model.hasLockedClipOverlap(start: destTime, end: CMTimeAdd(destTime, dur), trackIndex: destTrack, isVideo: st.isVideo, excludingClipIds: draggedSetIds) {
+                    let excludeSet: Set<UUID> = isOptionCopyDrag ? [] : draggedSetIds
+                    if model.hasLockedClipOverlap(start: destTime, end: CMTimeAdd(destTime, dur), trackIndex: destTrack, isVideo: st.isVideo, excludingClipIds: excludeSet) {
                         hasLockedCollision = true
                         break
                     }
@@ -3634,14 +3888,20 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
                     currentDragTime = lastValidDragTime
                     currentDragTrackIndex = lastValidDragTrackIndex
                 }
-                for mv in finalMoves {
-                    model.previewMoveClip(id: mv.id, toTrack: mv.toTrack, isVideo: mv.isVideo, newStartTime: mv.newStartTime)
+                if isOptionCopyDrag {
+                    optionCopyPreviewMoves = finalMoves
+                } else {
+                    optionCopyPreviewMoves.removeAll()
+                    for mv in finalMoves {
+                        model.previewMoveClip(id: mv.id, toTrack: mv.toTrack, isVideo: mv.isVideo, newStartTime: mv.newStartTime)
+                    }
                 }
                 currentMultiDragMoves = finalMoves
             } else {
                 var resolvedTrack = targetTrackIndex
                 var resolvedTime = effectiveNewTime
-                if let candidateTime = model.resolveNonLockedStartTime(proposedStart: effectiveNewTime, duration: clipDuration, trackIndex: targetTrackIndex, isVideo: draggedClipIsVideo, excludingClipIds: [clipId]) {
+                let excludeSingle: Set<UUID> = isOptionCopyDrag ? [] : [clipId]
+                if let candidateTime = model.resolveNonLockedStartTime(proposedStart: effectiveNewTime, duration: clipDuration, trackIndex: targetTrackIndex, isVideo: draggedClipIsVideo, excludingClipIds: excludeSingle) {
                     let deltaSec = CMTimeGetSeconds(candidateTime) - CMTimeGetSeconds(dragInitialStartTime)
                     var companionValid = true
                     if model.isLinkActive, let cId = linkedCompanionId {
@@ -3649,7 +3909,8 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
                         let compTime = CMTime(seconds: compStartSec, preferredTimescale: 600)
                         let compTracks = !draggedClipIsVideo ? model.videoTracks : model.audioTracks
                         let compDur = compTracks.compactMap { $0.clips.first(where: { $0.id == cId })?.duration }.first ?? clipDuration
-                        if model.hasLockedClipOverlap(start: compTime, end: CMTimeAdd(compTime, compDur), trackIndex: linkedCompanionInitialTrack, isVideo: !draggedClipIsVideo, excludingClipIds: [cId]) {
+                        let excludeComp: Set<UUID> = isOptionCopyDrag ? [] : [cId]
+                        if model.hasLockedClipOverlap(start: compTime, end: CMTimeAdd(compTime, compDur), trackIndex: linkedCompanionInitialTrack, isVideo: !draggedClipIsVideo, excludingClipIds: excludeComp) {
                             companionValid = false
                         }
                     }
@@ -3668,12 +3929,25 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
 
                 currentDragTime = resolvedTime
                 currentDragTrackIndex = resolvedTrack
-                model.previewMoveClip(id: clipId, toTrack: resolvedTrack, isVideo: draggedClipIsVideo, newStartTime: resolvedTime)
+                var singleMoves: [(id: UUID, toTrack: Int, isVideo: Bool, newStartTime: CMTime)] = [
+                    (id: clipId, toTrack: resolvedTrack, isVideo: draggedClipIsVideo, newStartTime: resolvedTime)
+                ]
+                var resolvedCompTime: CMTime? = nil
                 if model.isLinkActive, let cId = linkedCompanionId {
                     let resolvedDeltaSec = CMTimeGetSeconds(resolvedTime) - CMTimeGetSeconds(dragInitialStartTime)
                     let compStartSec = max(0, CMTimeGetSeconds(linkedCompanionInitialStart) + resolvedDeltaSec)
                     let compTime = CMTime(seconds: compStartSec, preferredTimescale: 600)
-                    model.previewMoveClip(id: cId, toTrack: linkedCompanionInitialTrack, isVideo: !draggedClipIsVideo, newStartTime: compTime)
+                    resolvedCompTime = compTime
+                    singleMoves.append((id: cId, toTrack: linkedCompanionInitialTrack, isVideo: !draggedClipIsVideo, newStartTime: compTime))
+                }
+                if isOptionCopyDrag {
+                    optionCopyPreviewMoves = singleMoves
+                } else {
+                    optionCopyPreviewMoves.removeAll()
+                    model.previewMoveClip(id: clipId, toTrack: resolvedTrack, isVideo: draggedClipIsVideo, newStartTime: resolvedTime)
+                    if model.isLinkActive, let cId = linkedCompanionId, let compTime = resolvedCompTime {
+                        model.previewMoveClip(id: cId, toTrack: linkedCompanionInitialTrack, isVideo: !draggedClipIsVideo, newStartTime: compTime)
+                    }
                 }
                 currentMultiDragMoves = []
             }
@@ -3726,6 +4000,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
     public override func mouseUp(with event: NSEvent) {
         let localPoint = convert(event.locationInWindow, from: nil)
         activeSnapLineTime = nil
+        activeSnapState = nil
 
         if isDraggingCenterDivider || resizingTrack != nil {
             isDraggingCenterDivider = false
@@ -3832,30 +4107,60 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
                 return
             }
 
+            let wasOptionCopy = isOptionCopyDrag || event.modifierFlags.contains(.option)
+            let optionMoves = optionCopyPreviewMoves
+            isOptionCopyDrag = false
+            optionCopyPreviewMoves.removeAll()
+
             let savedCompanionId = model.isLinkActive ? linkedCompanionId : nil
             let movesToCommit = currentMultiDragMoves
+            if wasOptionCopy {
+                restoreDraggedClipsToInitialPositions(primaryClipId: clipId)
+            }
             draggedClipId = nil
             linkedCompanionId = nil
             multiDragInitialStates.removeAll()
             currentMultiDragMoves.removeAll()
 
-            if movesToCommit.count > 1 {
-                model.commitMoveClips(movesToCommit)
+            if wasOptionCopy {
+                var finalCopies = optionMoves
+                if finalCopies.isEmpty {
+                    if movesToCommit.count > 1 {
+                        finalCopies = movesToCommit
+                    } else {
+                        finalCopies = [(id: clipId, toTrack: currentDragTrackIndex, isVideo: draggedClipIsVideo, newStartTime: currentDragTime)]
+                        if let cId = savedCompanionId {
+                            let deltaSec = CMTimeGetSeconds(currentDragTime) - CMTimeGetSeconds(dragInitialStartTime)
+                            let compTime = CMTime(seconds: max(0.0, CMTimeGetSeconds(linkedCompanionInitialStart) + deltaSec), preferredTimescale: 600)
+                            finalCopies.append((id: cId, toTrack: linkedCompanionInitialTrack, isVideo: !draggedClipIsVideo, newStartTime: compTime))
+                        }
+                    }
+                }
+                _ = model.duplicateClipsForOptionDrag(finalCopies)
+                model.trimEmptyTracksCreatedSince(videoCount: preDragVideoTrackCount, audioCount: preDragAudioTrackCount)
+                updateWidth()
+                notifyModified(finalCopies.count > 1 ? "Copia Clip Selezionate (⌥+Drag)" : "Copia Clip (⌥+Drag)")
             } else {
-                model.commitMoveClip(
-                    id: clipId,
-                    toTrack: currentDragTrackIndex,
-                    isVideo: draggedClipIsVideo,
-                    newStartTime: currentDragTime,
-                    companionId: savedCompanionId
-                )
-            }
+                if movesToCommit.count > 1 {
+                    model.commitMoveClips(movesToCommit)
+                } else {
+                    model.commitMoveClip(
+                        id: clipId,
+                        toTrack: currentDragTrackIndex,
+                        isVideo: draggedClipIsVideo,
+                        newStartTime: currentDragTime,
+                        companionId: savedCompanionId
+                    )
+                }
 
-            model.trimEmptyTracksCreatedSince(videoCount: preDragVideoTrackCount, audioCount: preDragAudioTrackCount)
-            updateWidth()
-            notifyModified(movesToCommit.count > 1 ? "Sposta Clip Selezionate" : "Sposta Clip in Timeline")
+                model.trimEmptyTracksCreatedSince(videoCount: preDragVideoTrackCount, audioCount: preDragAudioTrackCount)
+                updateWidth()
+                notifyModified(movesToCommit.count > 1 ? "Sposta Clip Selezionate" : "Sposta Clip in Timeline")
+            }
             needsDisplay = true
         } else {
+            isOptionCopyDrag = false
+            optionCopyPreviewMoves.removeAll()
             draggedClipId = nil
             linkedCompanionId = nil
             multiDragInitialStates.removeAll()
@@ -4226,6 +4531,25 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
             }
         })
 
+        let anyEnabledInTarget = model.videoTracks.flatMap(\.clips).contains(where: { targetIds.contains($0.id) && $0.isEnabled })
+            || model.audioTracks.flatMap(\.clips).contains(where: { targetIds.contains($0.id) && $0.isEnabled })
+        items.append(.action(
+            title: anyEnabledInTarget
+                ? (targetIds.count > 1 ? "Disabilita clip selezionate" : "Disabilita clip")
+                : (targetIds.count > 1 ? "Abilita clip selezionate" : "Abilita clip"),
+            icon: anyEnabledInTarget ? .eyeOff : .eye,
+            iconColor: anyEnabledInTarget ? .secondaryLabelColor : .systemCyan,
+            shortcut: "D",
+            isEnabled: !clip.isEffectivelyLocked
+        ) { [weak self] in
+            guard let self else { return }
+            let res = self.model.toggleClipEnabled(ids: targetIds)
+            if res.toggledCount > 0 {
+                self.needsDisplay = true
+                self.notifyModified(res.isNowEnabled ? "Abilita Clip (D)" : "Disabilita Clip (D)")
+            }
+        })
+
         let anchorScreenPoint = sourceView.window?.convertPoint(toScreen: event.locationInWindow) ?? NSEvent.mouseLocation
         let anchorScreenRect = NSRect(origin: anchorScreenPoint, size: NSSize(width: 2, height: 2))
         items.append(.action(
@@ -4315,6 +4639,22 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
             })
         }
 
+        func makeOrientationMenuItem() -> VisionMenuItem {
+            let orientTitle = targetIds.count > 1 ? "Orientamento clip selezionate" : "Orientamento clip"
+            let orientChildren: [VisionMenuItem] = ClipOrientation.allCases.map { orient in
+                .action(title: orient.rawValue, isSelected: clip.orientation == orient) { [weak self] in
+                    guard let self else { return }
+                    let changed = self.model.setClipOrientation(ids: targetIds, orientation: orient)
+                    if changed > 0 {
+                        DebugLogger.shared.log("Orientamento aggiornato (\(changed) clip) a: \(orient.rawValue)", level: .info)
+                        self.needsDisplay = true
+                        self.notifyModified(targetIds.count > 1 ? "Orientamento Clip Selezionate" : "Orientamento Clip")
+                    }
+                }
+            }
+            return .submenu(title: orientTitle, icon: .rotateCw, items: orientChildren)
+        }
+
         if isVideo {
             items.append(.separator)
             let reqSlowMoFPS = TimelineModel.formatFPSLabel(model.format.fps * 2.0)
@@ -4373,27 +4713,34 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
                 })
             }
             items.append(.separator)
-            let orientChildren: [VisionMenuItem] = ClipOrientation.allCases.map { orient in
-                .action(title: orient.rawValue, isSelected: clip.orientation == orient) { [weak self] in
-                    self?.model.setClipOrientation(id: clip.id, orientation: orient)
-                    DebugLogger.shared.log("Orientamento clip aggiornato a: \(orient.rawValue)", level: .info)
-                    self?.needsDisplay = true
-                    self?.notifyModified("Orientamento Clip")
-                }
+            items.append(makeOrientationMenuItem())
+        } else {
+            if !model.isSelection {
+                items.append(.separator)
+                items.append(.action(
+                    title: "Beat Finder (Analisi & Sbarre)...",
+                    icon: .wandSparkles,
+                    iconColor: .systemCyan
+                ) { [weak self] in
+                    self?.onOpenBeatFinderForClip?(clip)
+                })
             }
-            items.append(.submenu(title: "Orientamento clip", icon: .rotateCw, items: orientChildren))
-        } else if !model.isSelection {
-            items.append(.separator)
-            items.append(.action(
-                title: "Beat Finder (Analisi & Sbarre)...",
-                icon: .wandSparkles,
-                iconColor: .systemCyan
-            ) { [weak self] in
-                self?.onOpenBeatFinderForClip?(clip)
-            })
+            let expandedTarget = model.expandLinkedClipIds(targetIds)
+            if model.videoTracks.flatMap(\.clips).contains(where: { expandedTarget.contains($0.id) }) {
+                items.append(.separator)
+                items.append(makeOrientationMenuItem())
+            }
         }
 
-        if targetIds.count == 1 {
+        let targetedMediaIds: Set<UUID> = Set(
+            (model.videoTracks.flatMap(\.clips) + model.audioTracks.flatMap(\.clips))
+                .filter { targetIds.contains($0.id) }
+                .map(\.mediaItem.id)
+        )
+        if targetedMediaIds.count <= 1 {
+            items.append(.action(title: "Trova nel Media Pool", icon: .search, iconColor: .systemCyan) { [weak self] in
+                self?.onRevealInMediaPoolRequested?(clip.mediaItem)
+            })
             items.append(.action(title: "Ricollega / Cambia sorgente...", icon: .link, iconColor: .systemCyan) { [weak self] in
                 self?.onRelinkMediaItemRequested?(clip.mediaItem)
             })
@@ -4626,13 +4973,60 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
         return "Media offline"
     }
 
+    private func restoreDraggedClipsToInitialPositions(primaryClipId: UUID) {
+        if multiDragInitialStates.count > 1 {
+            for st in multiDragInitialStates {
+                model.previewMoveClip(id: st.id, toTrack: st.initialTrackIndex, isVideo: st.isVideo, newStartTime: st.initialStartTime)
+            }
+        } else {
+            model.previewMoveClip(id: primaryClipId, toTrack: dragInitialTrackIndex, isVideo: draggedClipIsVideo, newStartTime: dragInitialStartTime)
+            if model.isLinkActive, let cId = linkedCompanionId {
+                model.previewMoveClip(id: cId, toTrack: linkedCompanionInitialTrack, isVideo: !draggedClipIsVideo, newStartTime: linkedCompanionInitialStart)
+            }
+        }
+        model.trimEmptyTracksCreatedSince(videoCount: preDragVideoTrackCount, audioCount: preDragAudioTrackCount)
+    }
+
+    private func beginCrossTimelineDragOut(primaryClipId: UUID, localPoint: CGPoint, event: NSEvent) {
+        restoreDraggedClipsToInitialPositions(primaryClipId: primaryClipId)
+
+        let draggedIds = multiDragInitialStates.count > 1 ? multiDragInitialStates.map(\.id) : [primaryClipId]
+        let payloads = model.makeSegmentPayloads(for: draggedIds)
+
+        draggedClipId = nil
+        linkedCompanionId = nil
+        isOptionCopyDrag = false
+        optionCopyPreviewMoves.removeAll()
+        multiDragInitialStates.removeAll()
+        currentMultiDragMoves.removeAll()
+        lastValidMultiDragMoves.removeAll()
+        isDraggingClip = false
+        activeSnapLineTime = nil
+        activeSnapState = nil
+        updateWidth()
+        needsDisplay = true
+
+        guard !payloads.isEmpty, let data = try? JSONEncoder().encode(payloads) else { return }
+        let pbItem = NSPasteboardItem()
+        pbItem.setData(data, forType: kTimelineSegmentPasteboardType)
+        let draggingItem = NSDraggingItem(pasteboardWriter: pbItem)
+        let dragRect = NSRect(x: localPoint.x - 44, y: localPoint.y - 16, width: 88, height: 32)
+        draggingItem.setDraggingFrame(dragRect, contents: nil)
+        beginDraggingSession(with: [draggingItem], event: event, source: self)
+    }
+
+    public func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        return .copy
+    }
+
     // MARK: - NSDraggingDestination (Multi-Clip Drag from Media Pool / Finder)
     public override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        currentDraggingSegmentPayloads = extractSegmentPayloads(from: sender)
         let extracted = extractDraggedContent(from: sender)
         currentDraggingItems = extracted.items
         currentDraggingExternalURLs = extracted.externalURLs
         let hasSelection = sender.draggingPasteboard.types?.contains(kSelectionPasteboardType) == true
-        guard !currentDraggingItems.isEmpty || !currentDraggingExternalURLs.isEmpty || hasSelection else { return [] }
+        guard !currentDraggingSegmentPayloads.isEmpty || !currentDraggingItems.isEmpty || !currentDraggingExternalURLs.isEmpty || hasSelection else { return [] }
         preDropVideoTrackCount = model.videoTracks.count
         preDropAudioTrackCount = model.audioTracks.count
         updateDropPreview(with: sender)
@@ -4642,7 +5036,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
 
     public override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
         let hasSelection = sender.draggingPasteboard.types?.contains(kSelectionPasteboardType) == true
-        guard !currentDraggingItems.isEmpty || !currentDraggingExternalURLs.isEmpty || hasSelection else { return [] }
+        guard !currentDraggingSegmentPayloads.isEmpty || !currentDraggingItems.isEmpty || !currentDraggingExternalURLs.isEmpty || hasSelection else { return [] }
         updateDropPreview(with: sender)
         needsDisplay = true
         return .copy
@@ -4650,6 +5044,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
 
     public override func draggingExited(_ sender: NSDraggingInfo?) {
         dropPreviewTime = nil
+        currentDraggingSegmentPayloads = []
         currentDraggingItems = []
         currentDraggingExternalURLs = []
         activeSnapLineTime = nil
@@ -4660,6 +5055,25 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
 
     public override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         let pboard = sender.draggingPasteboard
+
+        let droppedSegments = extractSegmentPayloads(from: sender)
+        if !droppedSegments.isEmpty, let dropTime = dropPreviewTime {
+            let isVideo = dropPreviewIsVideo
+            let targetTrack = dropPreviewTrackIndex
+            let didInsert = model.insertSegmentPayloads(droppedSegments, atTime: dropTime, targetTrackIndex: targetTrack, isTargetVideo: isVideo)
+            dropPreviewTime = nil
+            currentDraggingSegmentPayloads = []
+            currentDraggingItems = []
+            currentDraggingExternalURLs = []
+            activeSnapLineTime = nil
+            model.trimEmptyTracksCreatedSince(videoCount: preDropVideoTrackCount, audioCount: preDropAudioTrackCount)
+            updateWidth()
+            if didInsert {
+                notifyModified("Copia Spezzoni da Grid")
+            }
+            needsDisplay = true
+            return didInsert
+        }
 
         // Verifica se è stata trascinata un'intera Selezione dal Media Pool
         if let selStr = pboard.string(forType: kSelectionPasteboardType),
@@ -4707,6 +5121,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
                 currentT = CMTimeAdd(currentT, sClip.duration)
             }
             dropPreviewTime = nil
+            currentDraggingSegmentPayloads = []
             currentDraggingItems = []
             currentDraggingExternalURLs = []
             activeSnapLineTime = nil
@@ -4723,6 +5138,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
         let externalURLs = extracted.externalURLs
         guard (!items.isEmpty || !externalURLs.isEmpty), let dropTime = dropPreviewTime else {
             dropPreviewTime = nil
+            currentDraggingSegmentPayloads = []
             currentDraggingItems = []
             currentDraggingExternalURLs = []
             model.trimEmptyTracksCreatedSince(videoCount: preDropVideoTrackCount, audioCount: preDropAudioTrackCount)
@@ -4756,6 +5172,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
         }
 
         dropPreviewTime = nil
+        currentDraggingSegmentPayloads = []
         currentDraggingItems = []
         currentDraggingExternalURLs = []
         activeSnapLineTime = nil
@@ -4768,10 +5185,12 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
         let sepY = separatorY
 
         var isVideo = localPoint.y < sepY
-        let allItemsAudioOnly = !currentDraggingItems.isEmpty && currentDraggingItems.allSatisfy { !$0.hasVideo && $0.hasAudio }
-        let allURLsAudioOnly = currentDraggingItems.isEmpty && !currentDraggingExternalURLs.isEmpty && currentDraggingExternalURLs.allSatisfy { MediaPoolViewController.isAudioOnlyURL($0) }
+        let allPayloadsAudioOnly = !currentDraggingSegmentPayloads.isEmpty && currentDraggingSegmentPayloads.allSatisfy { $0.payload.isAudioOnly || (!$0.mediaItem.hasVideo && $0.mediaItem.hasAudio) }
+        let allPayloadsVideoOnly = !currentDraggingSegmentPayloads.isEmpty && currentDraggingSegmentPayloads.allSatisfy { !$0.payload.isAudioOnly && $0.mediaItem.hasVideo && !$0.mediaItem.hasAudio }
+        let allItemsAudioOnly = (!currentDraggingItems.isEmpty && currentDraggingItems.allSatisfy { !$0.hasVideo && $0.hasAudio }) || allPayloadsAudioOnly
+        let allURLsAudioOnly = currentDraggingSegmentPayloads.isEmpty && currentDraggingItems.isEmpty && !currentDraggingExternalURLs.isEmpty && currentDraggingExternalURLs.allSatisfy { MediaPoolViewController.isAudioOnlyURL($0) }
         let forceAudioTarget = allItemsAudioOnly || allURLsAudioOnly
-        let allItemsVideoOnly = !currentDraggingItems.isEmpty && currentDraggingItems.allSatisfy { $0.hasVideo && !$0.hasAudio }
+        let allItemsVideoOnly = (!currentDraggingItems.isEmpty && currentDraggingItems.allSatisfy { $0.hasVideo && !$0.hasAudio }) || allPayloadsVideoOnly
 
         if forceAudioTarget {
             isVideo = false
@@ -4809,7 +5228,9 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
         var proposedTime = CMTime(seconds: rawSeconds, preferredTimescale: 600)
 
         if model.isSnappingActive {
-            let totalDur = currentDraggingItems.reduce(CMTime.zero) { CMTimeAdd($0, $1.duration) }
+            let totalDur: CMTime = !currentDraggingSegmentPayloads.isEmpty
+                ? currentDraggingSegmentPayloads.reduce(CMTime.zero) { CMTimeAdd($0, CMTime(seconds: $1.payload.durationSeconds, preferredTimescale: 600)) }
+                : currentDraggingItems.reduce(CMTime.zero) { CMTimeAdd($0, $1.duration) }
             let snapThreshold = (model.isCageLockActive ? 16.0 : 10.0) / pixelsPerSecond
             let snapRes = model.snap(startTime: proposedTime, duration: totalDur, playhead: playbackController.currentTime, thresholdSeconds: snapThreshold)
             if snapRes.didSnap {
@@ -4823,6 +5244,22 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
         }
 
         dropPreviewTime = proposedTime
+    }
+
+    private func extractSegmentPayloads(from sender: NSDraggingInfo) -> [(payload: DraggedTimelineSegmentPayload, mediaItem: MediaItem)] {
+        guard let data = sender.draggingPasteboard.data(forType: kTimelineSegmentPasteboardType),
+              let payloads = try? JSONDecoder().decode([DraggedTimelineSegmentPayload].self, from: data),
+              !payloads.isEmpty else {
+            return []
+        }
+        // Drag tra la stessa timeline disattivato: copia permessa solo tra timeline diverse
+        if payloads.contains(where: { $0.sourceTimelineId == model.id }) {
+            return []
+        }
+        return payloads.compactMap { p in
+            guard let item = onResolveMediaItem?(p.mediaItemId, p.mediaFileURL) else { return nil }
+            return (p, item)
+        }
     }
 
     private func extractDraggedContent(from sender: NSDraggingInfo) -> (items: [MediaItem], externalURLs: [URL]) {
@@ -4871,8 +5308,8 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner {
     }
 }
 
-private final class TimelinePillButton: NSView {
-    var onClicked: (() -> Void)?
+public final class TimelinePillButton: NSView {
+    public var onClicked: (() -> Void)?
     private let iconView = NSImageView()
     private let titleLabel = NSTextField(labelWithString: "")
     private let chevronView = NSImageView()
@@ -4883,7 +5320,7 @@ private final class TimelinePillButton: NSView {
     private var isSelectionStyle = false
     private var isCompareStyle = false
 
-    override init(frame frameRect: NSRect) {
+    public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
         layer?.cornerRadius = 6
@@ -4930,7 +5367,7 @@ private final class TimelinePillButton: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func configure(name: String, isSelection: Bool, isCompare: Bool = false, showDropdownIndicator: Bool = false) {
+    public func configure(name: String, isSelection: Bool, isCompare: Bool = false, showDropdownIndicator: Bool = false) {
         isSelectionStyle = isSelection
         isCompareStyle = isCompare
         titleLabel.stringValue = isCompare ? "\(name) (Temporanea)" : name
@@ -4946,7 +5383,7 @@ private final class TimelinePillButton: NSView {
         applyColors()
     }
 
-    override func updateTrackingAreas() {
+    public override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let ta = trackingArea { removeTrackingArea(ta) }
         let ta = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow], owner: self, userInfo: nil)
@@ -4954,19 +5391,19 @@ private final class TimelinePillButton: NSView {
         trackingArea = ta
     }
 
-    override func mouseEntered(with event: NSEvent) {
+    public override func mouseEntered(with event: NSEvent) {
         isHovered = true
         applyColors()
     }
 
-    override func mouseExited(with event: NSEvent) {
+    public override func mouseExited(with event: NSEvent) {
         isHovered = false
         applyColors()
     }
 
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    public override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    override func mouseDown(with event: NSEvent) {
+    public override func mouseDown(with event: NSEvent) {
         onClicked?()
     }
 
@@ -5010,7 +5447,9 @@ public final class TimelineViewController: NSViewController {
     public var onExitCompareTimeline: (() -> Void)?
     public var onClipDoubleClicked: ((TimelineClip) -> Void)?
     public var onRelinkMediaItemRequested: ((MediaItem) -> Void)?
+    public var onRevealInMediaPoolRequested: ((MediaItem) -> Void)?
     public var onSelectionChanged: (() -> Void)?
+    public var canStartCrossTimelineDragOutAtScreenPoint: ((NSPoint) -> Bool)?
 
     private var canvasView: TimelineCanvasView!
     private let scrollView = NSScrollView()
@@ -5123,8 +5562,14 @@ public final class TimelineViewController: NSViewController {
         canvasView.onRelinkMediaItemRequested = { [weak self] item in
             self?.onRelinkMediaItemRequested?(item)
         }
+        canvasView.onRevealInMediaPoolRequested = { [weak self] item in
+            self?.onRevealInMediaPoolRequested?(item)
+        }
         canvasView.onSelectionChanged = { [weak self] in
             self?.onSelectionChanged?()
+        }
+        canvasView.canStartCrossTimelineDragOutAtScreenPoint = { [weak self] pt in
+            self?.canStartCrossTimelineDragOutAtScreenPoint?(pt) ?? false
         }
         canvasView.onCanvasWidthChanged = { [weak self] in
             self?.syncCanvasFrame()
@@ -6198,11 +6643,10 @@ public final class TimelineViewController: NSViewController {
 
     public func adaptiveMinPixelsPerSecond() -> Double {
         let viewportW = Double(max(240.0, scrollView.contentView.bounds.width - canvasView.headerWidth))
-        let contentSec = canvasView.totalContentSeconds
         let rawDur = max(0.0, CMTimeGetSeconds(model.displayedTotalDuration))
         let pad = rawDur > 0 ? min(10.0, max(2.0, rawDur * 0.02)) : 0.0
-        let fitSec = min(maxAdaptiveFitSeconds + pad, contentSec)
-        let computed = viewportW / max(30.0, fitSec)
+        let fitSec = min(maxAdaptiveFitSeconds + pad, max(30.0, rawDur + pad))
+        let computed = viewportW / fitSec
         return max(0.05, min(maxZoomPPS * 0.5, computed))
     }
 

@@ -185,6 +185,9 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         timelineVC.onRelinkMediaItemRequested = { [weak self] item in
             self?.mediaPoolVC.relinkOrReplaceMediaItems([item], allowSingleFile: true, forceManualReplace: false)
         }
+        timelineVC.onRevealInMediaPoolRequested = { [weak self] item in
+            self?.mediaPoolVC.revealMediaItemInPool(item)
+        }
         timelineVC.onSelectionChanged = { [weak self] in
             self?.audioInspectorVC.refreshFromModel()
         }
@@ -206,6 +209,14 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
             self.playerVC.showAlbumFrame(block: block, totalCount: total)
             self.audioInspectorVC.refreshFromModel()
         }
+        timelineVC.canStartCrossTimelineDragOutAtScreenPoint = { [weak self] screenPoint in
+            guard let self = self,
+                  self.mediaPoolVC.isTimelineGridVisible,
+                  self.mediaPoolVC.isGridShowingDifferentTimeline else {
+                return false
+            }
+            return self.mediaPoolVC.timelineGridScreenFrame.contains(screenPoint)
+        }
 
         print(">>> loadView: setting up splits and views...")
         fflush(stdout)
@@ -215,6 +226,7 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
             DispatchQueue.main.async {
                 self.mediaPoolVC.updateTimelinePopUp()
                 self.mediaPoolVC.updateFolderPopUp()
+                self.mediaPoolVC.refreshTimelineGrid()
                 self.timelineVC.updateTimelineIndicator()
                 self.playerVC.updateProxyUI()
                 self.updateActiveTimelinePill()
@@ -231,6 +243,22 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
             let timeStr = Self.autosaveTimeFormatter.string(from: Date())
             self.autosaveStatusLabel.stringValue = "● Salvato (\(timeStr))"
             self.autosaveStatusLabel.textColor = NSColor.systemGreen.withAlphaComponent(0.85)
+        }
+
+        NotificationCenter.default.addObserver(
+            forName: NSNotification.Name("VisionProjectDidRename"),
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let self = self,
+                  let info = note.userInfo,
+                  let pId = info["projectId"] as? UUID,
+                  let newName = info["name"] as? String,
+                  pId == EditorProject.shared.projectId else { return }
+            EditorProject.shared.projectName = newName
+            self.view.window?.title = "Vision — \(newName)"
+            self.mediaPoolVC.refreshMediaPoolDisplay()
+            ProjectDatabase.shared.saveProjectImmediately(project: EditorProject.shared, mediaItems: self.mediaPoolVC.mediaItems)
         }
 
         NotificationCenter.default.addObserver(
@@ -564,6 +592,59 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         sourceView: NSView,
         extraItems: [VisionMenuItem]
     ) {
+        if mediaPoolVC.isGridShowingDifferentTimeline,
+           let gridTL = mediaPoolVC.effectiveGridTimelineModel {
+            let targetIds: Set<UUID> = gridTL.selectedClipIds.contains(clip.id) && gridTL.selectedClipIds.count > 1
+                ? gridTL.selectedClipIds
+                : [clip.id]
+            var items = extraItems
+            items.append(.action(title: "Anteprima nel Viewer", icon: .eye, iconColor: .systemCyan) { [weak self] in
+                self?.playerVC.showGridTimelinePreview(timeline: gridTL, targetClip: clip)
+            })
+            let anyEnabled = gridTL.videoTracks.flatMap(\.clips).contains(where: { targetIds.contains($0.id) && $0.isEnabled })
+            items.append(.action(
+                title: anyEnabled
+                    ? (targetIds.count > 1 ? "Disabilita clip selezionate" : "Disabilita clip")
+                    : (targetIds.count > 1 ? "Abilita clip selezionate" : "Abilita clip"),
+                icon: anyEnabled ? .eyeOff : .eye,
+                iconColor: anyEnabled ? .secondaryLabelColor : .systemCyan,
+                shortcut: "D",
+                isEnabled: !clip.isEffectivelyLocked
+            ) { [weak self] in
+                let res = gridTL.toggleClipEnabled(ids: targetIds)
+                if res.toggledCount > 0 {
+                    self?.didEditTimelineGridModel(gridTL, actionTitle: res.isNowEnabled ? "Abilita Clip in Grid (D)" : "Disabilita Clip in Grid (D)")
+                }
+            })
+            let orientTitle = targetIds.count > 1 ? "Orientamento clip selezionate" : "Orientamento clip"
+            let orientChildren: [VisionMenuItem] = ClipOrientation.allCases.map { orient in
+                .action(title: orient.rawValue, isSelected: clip.orientation == orient) { [weak self] in
+                    let changed = gridTL.setClipOrientation(ids: targetIds, orientation: orient)
+                    if changed > 0 {
+                        self?.didEditTimelineGridModel(gridTL, actionTitle: targetIds.count > 1 ? "Orientamento Clip in Grid" : "Orientamento Clip")
+                    }
+                }
+            }
+            items.append(.submenu(title: orientTitle, icon: .rotateCw, items: orientChildren))
+            let targetedMediaIds: Set<UUID> = Set(
+                (gridTL.videoTracks.flatMap(\.clips) + gridTL.audioTracks.flatMap(\.clips))
+                    .filter { targetIds.contains($0.id) }
+                    .map(\.mediaItem.id)
+            )
+            if targetedMediaIds.count <= 1 {
+                items.append(.action(title: "Trova nel Media Pool", icon: .search, iconColor: .systemCyan) { [weak self] in
+                    self?.mediaPoolVC.revealMediaItemInPool(clip.mediaItem)
+                })
+            }
+            items.append(.separator)
+            items.append(.action(title: "Elimina con Scarto (Backspace)", icon: .trash, isDestructive: true) { [weak self] in
+                gridTL.selectedClipIds = gridTL.selectedClipIds.isEmpty ? [clip.id] : gridTL.selectedClipIds
+                gridTL.removeSelectedClipsWithoutRipple()
+                self?.didEditTimelineGridModel(gridTL, actionTitle: "Elimina Clip con Scarto da Grid")
+            })
+            VisionMenu(items: items).show(for: event, in: sourceView)
+            return
+        }
         timelineVC.presentClipContextMenu(
             for: clip,
             isVideo: true,
@@ -624,7 +705,7 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
                 }
 
                 // In Media Pool focus, Backspace/Delete elimina elementi dal Pool invece che dalla timeline
-                if binding.action == .rippleDelete && self.isMediaPoolFocusedForDeletion() && (event.keyCode == 51 || event.keyCode == 117) {
+                if (binding.action == .deleteWithGap || binding.action == .rippleDelete) && self.isMediaPoolFocusedForDeletion() && (event.keyCode == 51 || event.keyCode == 117) {
                     if self.mediaPoolVC.deleteSelectedPoolItems(requireConfirmation: true) {
                         return nil
                     }
@@ -633,7 +714,7 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
 
                 // In Album mode, Backspace rimuove marcatore Album e ←/→ scorre gli scatti
                 if self.timelineModel.isAlbumMode {
-                    if binding.action == .rippleDelete || binding.action == .toggleMarker {
+                    if binding.action == .deleteWithGap || binding.action == .rippleDelete || binding.action == .toggleMarker {
                         if self.timelineVC.deleteSelectedAlbumMarker() {
                             self.commitTimelineEdit(title: "Rimuovi Marcatore Album", rebuild: false)
                         }
@@ -647,14 +728,6 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
                         self.timelineVC.stepAlbumBlock(direction: +1)
                         return nil
                     }
-                }
-
-                // Backspace/Canc senza override forza Ripple solo quando non è il tasto Backspace standard in modalità A
-                if binding.action == .rippleDelete && (event.keyCode == 51 || event.keyCode == 117) {
-                    if self.performBackspaceOrRippleDelete(forceRipple: nil) {
-                        return nil
-                    }
-                    return event
                 }
 
                 self.executeCommand(binding.action)
@@ -751,6 +824,28 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
 
     @discardableResult
     private func performBackspaceOrRippleDelete(forceRipple: Bool? = nil) -> Bool {
+        if view.window?.firstResponder === self.mediaPoolVC.timelineGridView,
+           self.mediaPoolVC.isTimelineGridVisible,
+           self.mediaPoolVC.isGridShowingDifferentTimeline,
+           let gridTL = self.mediaPoolVC.effectiveGridTimelineModel,
+           !gridTL.selectedClipIds.isEmpty {
+            let useRippleGrid = forceRipple ?? false
+            if useRippleGrid {
+                if gridTL.selectedClipIds.count <= 1,
+                   let selId = gridTL.selectedClipId,
+                   !gridTL.activeCageIntervals().isEmpty,
+                   gridTL.slotRippleDelete(clipId: selId) {
+                    self.didEditTimelineGridModel(gridTL, actionTitle: "Elimina Clip Ritmica da Grid")
+                    return true
+                }
+                gridTL.removeSelectedClips()
+                self.didEditTimelineGridModel(gridTL, actionTitle: "Elimina Clip (Ripple) da Grid")
+            } else {
+                gridTL.removeSelectedClipsWithoutRipple()
+                self.didEditTimelineGridModel(gridTL, actionTitle: "Elimina Clip con Scarto da Grid")
+            }
+            return true
+        }
         if self.timelineVC.deleteSelectedMarker() {
             self.commitTimelineEdit(title: "Elimina Marcatore", rebuild: false)
             return true
@@ -761,7 +856,9 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         if self.timelineModel.selectedClipIds.isEmpty && self.timelineModel.isSelectionFollowsPlayhead {
             self.timelineModel.updateSelectionAtPlayhead(time: realPlayhead)
         }
-        if self.timelineModel.selectedClipIds.count <= 1,
+        let useRipple = forceRipple ?? (self.timelineModel.isRippleTrimMode || self.timelineModel.isSelection)
+        if useRipple,
+           self.timelineModel.selectedClipIds.count <= 1,
            let selId = self.timelineModel.selectedClipId,
            !self.timelineModel.activeCageIntervals().isEmpty {
             if self.timelineModel.slotRippleDelete(clipId: selId) {
@@ -770,7 +867,6 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
             }
         }
         if !self.timelineModel.selectedClipIds.isEmpty {
-            let useRipple = forceRipple ?? (self.timelineModel.isRippleTrimMode || self.timelineModel.isSelection)
             if useRipple {
                 self.timelineModel.removeSelectedClips()
                 self.commitTimelineEdit(title: "Elimina Clip (Ripple)")
@@ -894,6 +990,8 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
             if timelineModel.splitClip(at: editTime) {
                 commitTimelineEdit(title: "Spezza Clip")
             }
+        case .deleteWithGap:
+            _ = performBackspaceOrRippleDelete(forceRipple: false)
         case .rippleDelete:
             _ = performBackspaceOrRippleDelete(forceRipple: true)
         case .closeGaps:
@@ -918,6 +1016,22 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
             let res = timelineModel.toggleSelectedClipsLock(at: playbackController.accurateCurrentTime)
             if res.toggledCount > 0 {
                 commitTimelineEdit(title: res.isNowLocked ? "Blocca Clip (L)" : "Sblocca Clip (L)", rebuild: false)
+            }
+        case .toggleClipEnabled:
+            if view.window?.firstResponder === mediaPoolVC.timelineGridView,
+               mediaPoolVC.isTimelineGridVisible,
+               mediaPoolVC.isGridShowingDifferentTimeline,
+               let gridTL = mediaPoolVC.effectiveGridTimelineModel,
+               !gridTL.selectedClipIds.isEmpty {
+                let res = gridTL.toggleClipEnabled(ids: gridTL.selectedClipIds)
+                if res.toggledCount > 0 {
+                    didEditTimelineGridModel(gridTL, actionTitle: res.isNowEnabled ? "Abilita Clip in Grid (D)" : "Disabilita Clip in Grid (D)")
+                }
+            } else {
+                let res = timelineModel.toggleSelectedClipsEnabled(at: playbackController.accurateCurrentTime)
+                if res.toggledCount > 0 {
+                    commitTimelineEdit(title: res.isNowEnabled ? "Abilita Clip (D)" : "Disabilita Clip (D)")
+                }
             }
         case .toggleLink:
             timelineVC.onLinkToggleClicked()
@@ -1496,14 +1610,16 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
             self.timelineVC.reloadTimelineUI()
             self.updateActiveTimelinePill()
         }
+        self.mediaPoolVC.refreshTimelineGrid()
         HistoryManager.shared.record(title: "Rinomina Timeline", project: EditorProject.shared, mediaItems: mediaPoolVC.mediaItems)
         ProjectDatabase.shared.scheduleRealtimeAutosave(project: EditorProject.shared, mediaItems: mediaPoolVC.mediaItems)
     }
 
     public func didRenameProject(_ newName: String) {
+        EditorProject.shared.projectName = newName
         self.view.window?.title = "Vision — \(newName)"
         HistoryManager.shared.record(title: "Rinomina Progetto", project: EditorProject.shared, mediaItems: mediaPoolVC.mediaItems)
-        ProjectDatabase.shared.scheduleRealtimeAutosave(project: EditorProject.shared, mediaItems: mediaPoolVC.mediaItems)
+        ProjectDatabase.shared.saveProjectImmediately(project: EditorProject.shared, mediaItems: mediaPoolVC.mediaItems)
     }
 
     public func didRenameMediaItem(_ item: MediaItem) {
@@ -1727,14 +1843,24 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
     }
 
     public func didChangeMediaOrientation(_ item: MediaItem) {
-        for trackIdx in 0..<timelineModel.videoTracks.count where !timelineModel.videoTracks[trackIdx].isLocked {
-            for clipIdx in 0..<timelineModel.videoTracks[trackIdx].clips.count {
-                if timelineModel.videoTracks[trackIdx].clips[clipIdx].mediaItem.url == item.url {
-                    timelineModel.videoTracks[trackIdx].clips[clipIdx].orientation = item.orientation
+        didChangeMediaOrientations([item])
+    }
+
+    public func didChangeMediaOrientations(_ items: [MediaItem]) {
+        guard !items.isEmpty else { return }
+        let byId = Dictionary(items.map { ($0.id, $0.orientation) }, uniquingKeysWith: { _, latest in latest })
+        let byUrl = Dictionary(items.map { ($0.url, $0.orientation) }, uniquingKeysWith: { _, latest in latest })
+        for tl in EditorProject.shared.timelines {
+            for trackIdx in 0..<tl.videoTracks.count where !tl.videoTracks[trackIdx].isLocked {
+                for clipIdx in 0..<tl.videoTracks[trackIdx].clips.count {
+                    let clip = tl.videoTracks[trackIdx].clips[clipIdx]
+                    if let newOrient = byId[clip.mediaItem.id] ?? byUrl[clip.mediaItem.url] {
+                        tl.videoTracks[trackIdx].clips[clipIdx].orientation = newOrient
+                    }
                 }
             }
         }
-        commitTimelineEdit(title: "Orientamento Media")
+        commitTimelineEdit(title: items.count > 1 ? "Orientamento \(items.count) Media" : "Orientamento Media")
     }
 
     public func didSelectSeekToClip(_ clip: TimelineClip) {
@@ -1787,6 +1913,24 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
 
     public func didReorderTimelineFromGrid() {
         commitTimelineEdit(title: "Riordina Timeline da Griglia", preserveSelection: true)
+    }
+
+    public func didSelectTimelineGridClipForPreview(_ clip: TimelineClip, in gridTimeline: TimelineModel) {
+        playerVC.showGridTimelinePreview(timeline: gridTimeline, targetClip: clip)
+    }
+
+    public func didEditTimelineGridModel(_ gridTimeline: TimelineModel, actionTitle: String) {
+        if gridTimeline.id == timelineModel.id {
+            commitTimelineEdit(title: actionTitle, preserveSelection: true)
+            return
+        }
+        playerVC.refreshGridTimelinePreviewIfActive(timeline: gridTimeline)
+        mediaPoolVC.refreshTimelineGrid()
+        if !gridTimeline.isTemporaryCompare {
+            HistoryManager.shared.record(title: actionTitle, project: EditorProject.shared, mediaItems: mediaPoolVC.mediaItems)
+            updateHistoryNavButtons()
+        }
+        ProjectDatabase.shared.scheduleRealtimeAutosave(project: EditorProject.shared, mediaItems: mediaPoolVC.mediaItems)
     }
 
     public func didDeleteMediaItemsFromPool(_ items: [MediaItem]) {
@@ -2206,6 +2350,9 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         let preservedPlayheads: [UUID: Double] = preservePerTimelinePlayheads
             ? Dictionary(uniqueKeysWithValues: EditorProject.shared.timelines.map { ($0.id, $0.playheadSeconds) })
             : [:]
+        let preservedGhostGaps: [UUID: Bool] = preservePerTimelinePlayheads
+            ? Dictionary(uniqueKeysWithValues: EditorProject.shared.timelines.map { ($0.id, $0.isEmptyGapsHighlighted) })
+            : [:]
         let restoredMedia = snapshot.mediaItems.map { $0.toMediaItem() }
         let backfilledCount: Int = zip(snapshot.mediaItems, restoredMedia).reduce(0) { count, pair in
             let wasMissingMeta = (pair.0.fileSizeBytes == nil || (pair.0.originalFileName?.isEmpty ?? true))
@@ -2220,6 +2367,9 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
             }
             if let ph = preservedPlayheads[timeline.id] {
                 timeline.playheadSeconds = max(0.0, ph)
+            }
+            if let gh = preservedGhostGaps[timeline.id] {
+                timeline.isEmptyGapsHighlighted = gh
             }
         }
         LUTEngine.shared.applySavedProjectState(enabled: snapshot.lutEnabled, presetRaw: snapshot.lutPreset, customPath: snapshot.lutCustomPath)

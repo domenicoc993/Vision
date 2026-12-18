@@ -374,6 +374,7 @@ public final class CompositionEngine {
             offlineVideoRanges[track.id] = []
 
             for clip in track.clips {
+                guard clip.isEnabled else { continue }
                 let effURL = clip.mediaItem.effectiveURL
                 let isAvailable = !clip.isOrphan && fileExistsCached(effURL)
                 if !isAvailable {
@@ -439,6 +440,7 @@ public final class CompositionEngine {
             var audioSegmentsByTrackID: [CMPersistentTrackID: [(start: CMTime, duration: CMTime, gain: Float, fadeIn: Double, fadeOut: Double)]] = [:]
 
             for clip in track.clips {
+                guard clip.isEnabled else { continue }
                 guard !clip.isOrphan else { continue }
                 let effURL = clip.mediaItem.effectiveURL
                 guard fileExistsCached(effURL) else {

@@ -123,6 +123,7 @@ public final class KeyboardShortcutManager {
         KeyboardShortcutBinding(id: "def_close_gaps", action: .closeGaps, section: "MONTAGGIO & SELEZIONE (TIMELINE)", primaryKeyIds: ["key-w"], modifiers: [.option, .command]),
         KeyboardShortcutBinding(id: "def_snap", action: .toggleSnap, section: "MONTAGGIO & SELEZIONE (TIMELINE)", primaryKeyIds: ["key-n"]),
         KeyboardShortcutBinding(id: "def_lock", action: .toggleLock, section: "MONTAGGIO & SELEZIONE (TIMELINE)", primaryKeyIds: ["key-l"]),
+        KeyboardShortcutBinding(id: "def_toggle_clip_enabled", action: .toggleClipEnabled, section: "MONTAGGIO & SELEZIONE (TIMELINE)", primaryKeyIds: ["key-d"]),
         KeyboardShortcutBinding(id: "def_approve", action: .toggleApproveClip, section: "MONTAGGIO & SELEZIONE (TIMELINE)", primaryKeyIds: ["key-backslash"]),
         KeyboardShortcutBinding(id: "def_color_palette", action: .colorPalette, section: "MONTAGGIO & SELEZIONE (TIMELINE)", primaryKeyIds: ["key-c"]),
         KeyboardShortcutBinding(id: "def_link_cmd", action: .toggleLink, section: "MONTAGGIO & SELEZIONE (TIMELINE)", primaryKeyIds: ["key-l"], modifiers: [.command]),
@@ -130,7 +131,7 @@ public final class KeyboardShortcutManager {
         KeyboardShortcutBinding(id: "def_sel_playhead", action: .toggleSelectionFollowsPlayhead, section: "MONTAGGIO & SELEZIONE (TIMELINE)", primaryKeyIds: ["key-p"], modifiers: [.option]),
         KeyboardShortcutBinding(id: "def_move_up", action: .moveClipUp, section: "MONTAGGIO & SELEZIONE (TIMELINE)", primaryKeyIds: ["key-arrow-up"], modifiers: [.option]),
         KeyboardShortcutBinding(id: "def_move_down", action: .moveClipDown, section: "MONTAGGIO & SELEZIONE (TIMELINE)", primaryKeyIds: ["key-arrow-down"], modifiers: [.option]),
-        KeyboardShortcutBinding(id: "def_delete", action: .rippleDelete, section: "MONTAGGIO & SELEZIONE (TIMELINE)", primaryKeyIds: ["key-backspace", "key-forward-delete"]),
+        KeyboardShortcutBinding(id: "def_delete", action: .deleteWithGap, section: "MONTAGGIO & SELEZIONE (TIMELINE)", primaryKeyIds: ["key-backspace", "key-forward-delete"]),
         KeyboardShortcutBinding(id: "def_delete_e", action: .rippleDelete, section: "MONTAGGIO & SELEZIONE (TIMELINE)", primaryKeyIds: ["key-e"]),
 
         // GABBIE RITMATE
@@ -167,8 +168,15 @@ public final class KeyboardShortcutManager {
         if let data = UserDefaults.standard.data(forKey: Self.defaultsKey),
            let decoded = try? JSONDecoder().decode([KeyboardShortcutBinding].self, from: data),
            !decoded.isEmpty {
-            var merged = decoded
-            let existingIds = Set(decoded.map(\.id))
+            var merged = decoded.map { b -> KeyboardShortcutBinding in
+                var copy = b
+                // Migrazione: Backspace/Canc di default ora eseguono sempre Delete con scarto (`deleteWithGap`), mentre E esegue Ripple Delete
+                if copy.id == "def_delete" && !copy.isCustom && copy.action == .rippleDelete {
+                    copy.action = .deleteWithGap
+                }
+                return copy
+            }
+            let existingIds = Set(merged.map(\.id))
             // Aggiunge eventuali nuovi comandi introdotti in aggiornamenti futuri se non già personalizzati o conflittuali
             for def in Self.defaultBindings where !existingIds.contains(def.id) {
                 let conflicts = merged.contains { existing in
