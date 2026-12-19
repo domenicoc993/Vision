@@ -5,6 +5,11 @@ import CoreImage
 import AppKit
 import Metal
 
+public enum CompositionRenderMode: Sendable {
+    case livePlayback
+    case offlineExport(lutParameters: LUTParameters?)
+}
+
 public final class VisionLUTInstruction: NSObject, AVVideoCompositionInstructionProtocol, @unchecked Sendable {
     public struct ClipTransformSegment {
         public let clipID: UUID
@@ -40,6 +45,7 @@ public final class VisionLUTInstruction: NSObject, AVVideoCompositionInstruction
     public let primaryRenderSize: CGSize
     public let secondaryRenderSize: CGSize
     public let dualLayout: DualViewportLayout?
+    public let renderMode: CompositionRenderMode
 
     public init(
         timeRange: CMTimeRange,
@@ -47,7 +53,8 @@ public final class VisionLUTInstruction: NSObject, AVVideoCompositionInstruction
         viewerMode: HybridViewerMode = .primary,
         primaryRenderSize: CGSize = CGSize(width: 1920, height: 1080),
         secondaryRenderSize: CGSize = CGSize(width: 1080, height: 1920),
-        dualLayout: DualViewportLayout? = nil
+        dualLayout: DualViewportLayout? = nil,
+        renderMode: CompositionRenderMode = .livePlayback
     ) {
         self.timeRange = timeRange
         self.trackLayers = trackLayers
@@ -56,6 +63,7 @@ public final class VisionLUTInstruction: NSObject, AVVideoCompositionInstruction
         self.primaryRenderSize = primaryRenderSize
         self.secondaryRenderSize = secondaryRenderSize
         self.dualLayout = dualLayout
+        self.renderMode = renderMode
         super.init()
     }
 }
@@ -174,7 +182,8 @@ public final class VisionLUTCompositor: NSObject, AVVideoCompositing, @unchecked
         logicalSize: CGSize,
         viewportRect: CGRect,
         gradedSources: [CMPersistentTrackID: (image: CIImage, size: CGSize, seg: VisionLUTInstruction.ClipTransformSegment)],
-        lutParams: LUTParameters?
+        lutParams: LUTParameters?,
+        isOfflineExport: Bool
     ) -> CIImage {
         var pane = CIImage(color: CIColor.black).cropped(to: viewportRect)
         let lw = max(1.0, logicalSize.width)
@@ -195,7 +204,9 @@ public final class VisionLUTCompositor: NSObject, AVVideoCompositing, @unchecked
             guard let entry = gradedSources[layer.trackID] else { continue }
             let seg = entry.seg
             let fallbackT = (slot == .primary) ? seg.transformPrimary : seg.transformSecondary
-            let t = LiveTransformEngine.shared.resolvedTransform(for: seg.clipID, slot: slot, fallback: fallbackT)
+            let t = isOfflineExport
+                ? fallbackT
+                : LiveTransformEngine.shared.resolvedTransform(for: seg.clipID, slot: slot, fallback: fallbackT)
 
             var img = entry.image
             let orientedW = max(1.0, entry.size.width)
@@ -290,6 +301,10 @@ public final class VisionLUTCompositor: NSObject, AVVideoCompositing, @unchecked
     public func cancelAllPendingVideoCompositionRequests() {}
 
     public func startRequest(_ asyncVideoCompositionRequest: AVAsynchronousVideoCompositionRequest) {
+        Self.renderRequest(asyncVideoCompositionRequest)
+    }
+
+    internal static func renderRequest(_ asyncVideoCompositionRequest: AVAsynchronousVideoCompositionRequest) {
         autoreleasepool {
             guard let instruction = asyncVideoCompositionRequest.videoCompositionInstruction as? VisionLUTInstruction else {
                 asyncVideoCompositionRequest.finishCancelledRequest()
@@ -299,6 +314,17 @@ public final class VisionLUTCompositor: NSObject, AVVideoCompositing, @unchecked
             guard let dstBuffer = asyncVideoCompositionRequest.renderContext.newPixelBuffer() else {
                 asyncVideoCompositionRequest.finish(with: NSError(domain: "VisionLUTCompositor", code: -1))
                 return
+            }
+
+            let isOfflineExport: Bool
+            let lutParams: LUTParameters?
+            switch instruction.renderMode {
+            case .livePlayback:
+                isOfflineExport = false
+                lutParams = LUTEngine.shared.currentLUTParameters()
+            case .offlineExport(let frozenLUT):
+                isOfflineExport = true
+                lutParams = frozenLUT
             }
 
             let renderSize = asyncVideoCompositionRequest.renderContext.size
@@ -322,9 +348,11 @@ public final class VisionLUTCompositor: NSObject, AVVideoCompositing, @unchecked
                     continue
                 }
                 var srcImg = LUTEngine.makeUnColorManagedImage(cvPixelBuffer: srcBuffer)
-                let liveGrade = LUTEngine.shared.resolvedColorGrade(for: seg.clipID, fallback: seg.colorGrade)
-                if !liveGrade.isIdentity {
-                    srcImg = LUTEngine.applyGrade(liveGrade, to: srcImg).cropped(to: srcImg.extent)
+                let resolvedGrade = isOfflineExport
+                    ? seg.colorGrade
+                    : LUTEngine.shared.resolvedColorGrade(for: seg.clipID, fallback: seg.colorGrade)
+                if !resolvedGrade.isIdentity {
+                    srcImg = LUTEngine.applyGrade(resolvedGrade, to: srcImg).cropped(to: srcImg.extent)
                 }
                 let oriented = Self.orientSourceImage(
                     srcImg,
@@ -334,7 +362,6 @@ public final class VisionLUTCompositor: NSObject, AVVideoCompositing, @unchecked
                 gradedSources[layer.trackID] = (image: oriented.image, size: oriented.size, seg: seg)
             }
 
-            let lutParams = LUTEngine.shared.currentLUTParameters()
             let composited: CIImage
             let scopeSource: (image: CIImage, extent: CGRect)
 
@@ -347,7 +374,8 @@ public final class VisionLUTCompositor: NSObject, AVVideoCompositing, @unchecked
                     logicalSize: instruction.primaryRenderSize,
                     viewportRect: renderRect,
                     gradedSources: gradedSources,
-                    lutParams: lutParams
+                    lutParams: lutParams,
+                    isOfflineExport: isOfflineExport
                 )
                 composited = pane
                 scopeSource = (pane, renderRect)
@@ -360,7 +388,8 @@ public final class VisionLUTCompositor: NSObject, AVVideoCompositing, @unchecked
                     logicalSize: instruction.secondaryRenderSize,
                     viewportRect: renderRect,
                     gradedSources: gradedSources,
-                    lutParams: lutParams
+                    lutParams: lutParams,
+                    isOfflineExport: isOfflineExport
                 )
                 composited = pane
                 scopeSource = (pane, renderRect)
@@ -378,7 +407,8 @@ public final class VisionLUTCompositor: NSObject, AVVideoCompositing, @unchecked
                     logicalSize: instruction.primaryRenderSize,
                     viewportRect: layout.primaryRect,
                     gradedSources: gradedSources,
-                    lutParams: lutParams
+                    lutParams: lutParams,
+                    isOfflineExport: isOfflineExport
                 )
                 let paneR2 = Self.renderPane(
                     instruction: instruction,
@@ -387,19 +417,46 @@ public final class VisionLUTCompositor: NSObject, AVVideoCompositing, @unchecked
                     logicalSize: instruction.secondaryRenderSize,
                     viewportRect: layout.secondaryRect,
                     gradedSources: gradedSources,
-                    lutParams: lutParams
+                    lutParams: lutParams,
+                    isOfflineExport: isOfflineExport
                 )
                 composited = paneR2.composited(over: paneR1.composited(over: bg)).cropped(to: renderRect)
                 scopeSource = (paneR1, layout.primaryRect)
             }
 
             LUTEngine.unColorManagedCIContext.render(composited, to: dstBuffer, bounds: renderRect, colorSpace: nil)
-            LUTEngine.applyOutputColorAttachments(to: dstBuffer)
-            if VectorscopeEngine.shared.isVisible {
-                VectorscopeEngine.shared.submitFrame(ciImage: scopeSource.image, extent: scopeSource.extent)
+            if isOfflineExport {
+                LUTEngine.applyRec709ExportColorAttachments(to: dstBuffer)
+            } else {
+                LUTEngine.applyOutputColorAttachments(to: dstBuffer)
+                if VectorscopeEngine.shared.isVisible {
+                    VectorscopeEngine.shared.submitFrame(ciImage: scopeSource.image, extent: scopeSource.extent)
+                }
             }
             asyncVideoCompositionRequest.finish(withComposedVideoFrame: dstBuffer)
         }
+    }
+}
+
+/// Compositor ad alta profondità bit (64-bit half-float RGBA) per export HEVC 10-bit e Apple ProRes.
+public final class VisionHighBitDepthCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
+    public var sourcePixelBufferAttributes: [String: any Sendable]? {
+        [kCVPixelBufferPixelFormatTypeKey as String: [kCVPixelFormatType_64RGBAHalf]]
+    }
+
+    public var requiredPixelBufferAttributesForRenderContext: [String: any Sendable] {
+        [kCVPixelBufferPixelFormatTypeKey as String: [kCVPixelFormatType_64RGBAHalf]]
+    }
+
+    public var supportsWideColorSourceFrames: Bool { true }
+    public var supportsHDRSourceFrames: Bool { true }
+
+    public func renderContextChanged(_ newRenderContext: AVVideoCompositionRenderContext) {}
+
+    public func cancelAllPendingVideoCompositionRequests() {}
+
+    public func startRequest(_ asyncVideoCompositionRequest: AVAsynchronousVideoCompositionRequest) {
+        VisionLUTCompositor.renderRequest(asyncVideoCompositionRequest)
     }
 }
 
@@ -543,7 +600,14 @@ public final class CompositionEngine {
 
     public func buildComposition(
         from model: TimelineModel,
-        forcedSlot: TimelineResolutionSlot? = nil
+        forcedSlot: TimelineResolutionSlot? = nil,
+        preferOriginalMedia: Bool = false,
+        overrideRenderSize: CGSize? = nil,
+        overrideFrameDuration: CMTime? = nil,
+        renderMode: CompositionRenderMode = .livePlayback,
+        useHighBitDepthCompositor: Bool = false,
+        includeVideo: Bool = true,
+        includeAudio: Bool = true
     ) async throws -> (AVComposition, AVVideoComposition?, AVAudioMix?) {
         let startTime = CFAbsoluteTimeGetCurrent()
         let composition = AVMutableComposition()
@@ -582,8 +646,10 @@ public final class CompositionEngine {
         var totalClipsCount = 0
         var urlExistsCache: [URL: Bool] = [:]
 
-        LUTEngine.shared.syncLiveColorGrades(from: model.videoTracks)
-        LiveTransformEngine.shared.sync(from: model)
+        if case .livePlayback = renderMode {
+            LUTEngine.shared.syncLiveColorGrades(from: model.videoTracks)
+            LiveTransformEngine.shared.sync(from: model)
+        }
 
         func fileExistsCached(_ url: URL) -> Bool {
             if let cached = urlExistsCache[url] { return cached }
@@ -592,8 +658,15 @@ public final class CompositionEngine {
             return exists
         }
 
+        func resolvedClipURL(_ clip: TimelineClip) -> URL {
+            if preferOriginalMedia && fileExistsCached(clip.mediaItem.url) {
+                return clip.mediaItem.url
+            }
+            return clip.mediaItem.effectiveURL
+        }
+
         // 1. Populate Video Tracks that have clips and are enabled
-        for track in model.videoTracks {
+        for track in (includeVideo ? model.videoTracks : []) {
             guard track.isEnabled else { continue }
             guard !track.clips.isEmpty else { continue }
             
@@ -607,7 +680,7 @@ public final class CompositionEngine {
 
             for clip in track.clips {
                 guard clip.isEnabled else { continue }
-                let effURL = clip.mediaItem.effectiveURL
+                let effURL = resolvedClipURL(clip)
                 let isAvailable = !clip.isOrphan && fileExistsCached(effURL)
                 if !isAvailable {
                     DebugLogger.shared.log("Media offline per '\(clip.mediaItem.name)' in V\(track.id + 1)", level: .warning)
@@ -662,7 +735,7 @@ public final class CompositionEngine {
 
         // 2. Populate Audio Tracks that have clips and are enabled (mute check), reusing channel tracks per TimelineTrack
         //    so 65 clips x 4 channels uses only 4 composition tracks instead of 260 parallel pipelines.
-        for track in model.audioTracks {
+        for track in (includeAudio ? model.audioTracks : []) {
             guard track.isEnabled else { continue }
             guard !track.clips.isEmpty else { continue }
 
@@ -673,7 +746,7 @@ public final class CompositionEngine {
             for clip in track.clips {
                 guard clip.isEnabled else { continue }
                 guard !clip.isOrphan else { continue }
-                let effURL = clip.mediaItem.effectiveURL
+                let effURL = resolvedClipURL(clip)
                 guard fileExistsCached(effURL) else {
                     DebugLogger.shared.log("Media offline per '\(clip.mediaItem.name)' in A\(track.id + 1)", level: .warning)
                     continue
@@ -801,9 +874,9 @@ public final class CompositionEngine {
         }
 
         // If timeline has offline audio-only clips extending beyond composition.duration, pad a silent video range so playback works
-        if CMTimeCompare(composition.duration, model.totalDuration) < 0 {
+        if includeVideo && CMTimeCompare(composition.duration, model.totalDuration) < 0 {
             let anyOfflineAudio = model.audioTracks.contains { tr in
-                tr.isEnabled && tr.clips.contains { $0.isOrphan || !fileExistsCached($0.mediaItem.effectiveURL) }
+                tr.isEnabled && tr.clips.contains { $0.isOrphan || !fileExistsCached(resolvedClipURL($0)) }
             }
             if anyOfflineAudio,
                let blankURL = await ensureOfflineBlankVideoURL(),
@@ -832,13 +905,13 @@ public final class CompositionEngine {
         let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - startTime) * 1000)
 
         var videoComposition: AVVideoComposition? = nil
-        if CMTimeCompare(totalDuration, .zero) > 0 && !compVideoTracks.isEmpty {
+        if includeVideo && CMTimeCompare(totalDuration, .zero) > 0 && !compVideoTracks.isEmpty {
             let vComp = AVMutableVideoComposition()
-            vComp.renderSize = renderSize
-            vComp.frameDuration = CMTime(value: 1, timescale: Int32(frameRate > 0 ? frameRate : 30))
+            vComp.renderSize = overrideRenderSize ?? renderSize
+            vComp.frameDuration = overrideFrameDuration ?? VideoExportFPSOption.exactFrameDuration(for: frameRate)
 
-            // Always attach VisionLUTCompositor so live Color Grading, Auto-Sat x5 boost, LUT,
-            // Vectorscope, and Offline frames respond immediately without rebuilding the composition.
+            // Always attach VisionLUTCompositor (or VisionHighBitDepthCompositor for 10-bit/ProRes export)
+            // so Color Grading, LUT, Transform/Crop, and Offline frames share the exact same GPU math.
             var layers: [VisionLUTInstruction.TrackLayer] = []
             for track in model.videoTracks where track.isEnabled {
                 if let compTrack = compVideoTracks[track.id] {
@@ -851,14 +924,24 @@ public final class CompositionEngine {
                 let offRanges = offlineVideoRanges[firstTrack.key] ?? []
                 layers.append(VisionLUTInstruction.TrackLayer(trackID: firstTrack.value.trackID, segments: [], offlineRanges: offRanges))
             }
-            vComp.customVideoCompositorClass = VisionLUTCompositor.self
+            if case .offlineExport = renderMode {
+                vComp.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
+                vComp.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
+                vComp.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
+                vComp.customVideoCompositorClass = useHighBitDepthCompositor
+                    ? VisionHighBitDepthCompositor.self
+                    : VisionLUTCompositor.self
+            } else {
+                vComp.customVideoCompositorClass = VisionLUTCompositor.self
+            }
             vComp.instructions = [VisionLUTInstruction(
                 timeRange: CMTimeRange(start: .zero, duration: totalDuration),
                 trackLayers: layers,
                 viewerMode: effectiveMode,
                 primaryRenderSize: primarySize,
                 secondaryRenderSize: secondarySize,
-                dualLayout: dualLayout
+                dualLayout: dualLayout,
+                renderMode: renderMode
             )]
             videoComposition = vComp
         }

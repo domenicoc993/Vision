@@ -5433,6 +5433,7 @@ public final class TimelineViewController: NSViewController {
     public var onResolveMediaItem: ((UUID?, URL?) -> MediaItem?)?
     public var onSectionActivated: (() -> Void)?
     public var onSwitchTimeline: ((TimelineModel) -> Void)?
+    public var onExportVideo: (() -> Void)?
     public var onExportFCPXML: (() -> Void)?
     public var onSendToResolve: (() -> Void)?
     public var onSlipDualPreviewUpdate: ((_ url: URL, _ inSeconds: Double, _ outSeconds: Double, _ fps: Double, _ clipName: String) -> Void)?
@@ -5456,7 +5457,7 @@ public final class TimelineViewController: NSViewController {
     private let timelineScrollbar = TimelineHorizontalScrollbarView()
     private let timelineIndicatorBtn = TimelinePillButton()
     private let albumModeButton = IconActionButton(toolTip: "Modalità Album (blocchi fotografici dai marcatori M video a max risoluzione, senza play)")
-    private let shareButton = IconActionButton(toolTip: "Condividi / Esporta XML / Invia a DaVinci Resolve", isToggleMode: false)
+    private let shareButton = IconActionButton(toolTip: "Esporta Video / XML / Invia a DaVinci Resolve", isToggleMode: false)
     private let timecodeLabel = NSTextField(labelWithString: "00:00:00:00")
 
     // Pro NLE Toolbar Controls
@@ -6233,6 +6234,14 @@ public final class TimelineViewController: NSViewController {
         let items: [VisionMenuItem] = [
             .header(model.isAlbumMode ? "Condividi Vista Album" : (model.isSelection ? "Condividi Selezione" : "Condividi Timeline")),
             .action(
+                title: "Esporta Video (.mp4 / .mov / ProRes)...",
+                icon: .film,
+                iconColor: .systemGreen
+            ) { [weak self] in
+                self?.onExportVideo?()
+            },
+            .separator,
+            .action(
                 title: "Converti in XML (FCPXML)...",
                 icon: .fileCode2,
                 iconColor: .systemCyan
@@ -6247,7 +6256,7 @@ public final class TimelineViewController: NSViewController {
                 self?.onSendToResolve?()
             }
         ]
-        VisionMenu(items: items).show(below: shareButton, minWidth: 225)
+        VisionMenu(items: items).show(below: shareButton, minWidth: 255)
     }
 
     public func resolvedSelectedAlbumBlock() -> TimelineModel.AlbumFrameBlock? {

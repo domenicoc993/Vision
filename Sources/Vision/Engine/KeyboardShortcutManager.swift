@@ -85,6 +85,7 @@ public final class KeyboardShortcutManager {
         KeyboardShortcutBinding(id: "def_save_project", action: .saveProject, section: "GENERALE", primaryKeyIds: ["key-s"], modifiers: [.command]),
         KeyboardShortcutBinding(id: "def_open_pm", action: .openProjectManager, section: "GENERALE", primaryKeyIds: ["key-o"], modifiers: [.command]),
         KeyboardShortcutBinding(id: "def_export_visionproj", action: .exportVisionProj, section: "GENERALE", primaryKeyIds: ["key-e"], modifiers: [.shift, .command]),
+        KeyboardShortcutBinding(id: "def_export_video", action: .exportVideo, section: "GENERALE", primaryKeyIds: ["key-e"], modifiers: [.option, .command]),
         KeyboardShortcutBinding(id: "def_export_fcpxml", action: .exportFCPXML, section: "GENERALE", primaryKeyIds: ["key-e"], modifiers: [.command]),
         KeyboardShortcutBinding(id: "def_undo", action: .undo, section: "GENERALE", primaryKeyIds: ["key-z"], modifiers: [.command]),
         KeyboardShortcutBinding(id: "def_redo_shift_cmd_z", action: .redo, section: "GENERALE", primaryKeyIds: ["key-z"], modifiers: [.shift, .command]),

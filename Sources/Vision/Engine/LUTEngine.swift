@@ -452,6 +452,12 @@ public final class LUTEngine: @unchecked Sendable {
         CVBufferSetAttachment(pixelBuffer, kCVImageBufferTransferFunctionKey, transfer, .shouldPropagate)
     }
 
+    public static func applyRec709ExportColorAttachments(to pixelBuffer: CVPixelBuffer) {
+        CVBufferSetAttachment(pixelBuffer, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
+        CVBufferSetAttachment(pixelBuffer, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, .shouldPropagate)
+        CVBufferSetAttachment(pixelBuffer, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2, .shouldPropagate)
+    }
+
     public var isEnabled: Bool = false {
         didSet {
             if !suppressNotifications {
@@ -733,11 +739,32 @@ public final class LUTEngine: @unchecked Sendable {
         return grade
     }
 
+    /// Nome leggibile della LUT configurata (anche se attualmente disattivata).
+    public var activeLUTDisplayName: String {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        if currentPreset == .custom, let path = activeCustomLUTPath, !path.isEmpty {
+            return URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
+        }
+        return currentPreset.rawValue
+    }
+
     /// Snapshot thread-safe e immutabile dei parametri LUT per l'esecuzione hardware Metal su `AVVideoCompositing`.
     public func currentLUTParameters() -> LUTParameters? {
         stateLock.lock()
         defer { stateLock.unlock() }
         guard isEnabled else { return nil }
+        return resolveLUTParametersLocked()
+    }
+
+    /// Restituisce i parametri della LUT selezionata ignorando lo stato ON/OFF del viewer (usato dall'export "Applica LUT").
+    public func configuredLUTParameters() -> LUTParameters {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return resolveLUTParametersLocked()
+    }
+
+    private func resolveLUTParametersLocked() -> LUTParameters {
         switch currentPreset {
         case .panasonicVLog:
             if let cube = Self.cachedPanasonicVLogCube {

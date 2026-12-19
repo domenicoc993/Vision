@@ -125,6 +125,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    @objc func menuExportVideo() {
+        if let editor = window?.contentViewController as? MainEditorViewController {
+            editor.exportActiveTimelineToVideo()
+        }
+    }
+
     @objc func menuExportFCPXML() {
         if let editor = window?.contentViewController as? MainEditorViewController {
             editor.exportActiveTimelineToFCPXML()
@@ -214,6 +220,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let exportProjectItem = NSMenuItem(title: "Esporta Progetto (.visionproj)...", action: #selector(menuExportProject), keyEquivalent: "E")
         exportProjectItem.keyEquivalentModifierMask = [.command, .shift]
         fileMenu.addItem(exportProjectItem)
+        let exportVideoItem = NSMenuItem(title: "Esporta Video (.mp4 / .mov / ProRes)...", action: #selector(menuExportVideo), keyEquivalent: "e")
+        exportVideoItem.keyEquivalentModifierMask = [.command, .option]
+        fileMenu.addItem(exportVideoItem)
         let exportFCPXMLItem = fileMenu.addItem(withTitle: "Esporta Final Cut XML (.fcpxmld)...", action: #selector(menuExportFCPXML), keyEquivalent: "e")
         fileMenu.addItem(NSMenuItem.separator())
         fileMenu.addItem(withTitle: "Chiudi Finestra", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
@@ -238,6 +247,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             (pmItem, .openProjectManager),
             (saveItem, .saveProject),
             (exportProjectItem, .exportVisionProj),
+            (exportVideoItem, .exportVideo),
             (exportFCPXMLItem, .exportFCPXML),
             (undoItem, .undo),
             (redoItem, .redo),

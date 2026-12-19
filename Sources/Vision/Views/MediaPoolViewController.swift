@@ -24,6 +24,7 @@ public protocol MediaPoolDelegate: AnyObject {
     func didDeleteTimelinesFromPool(activeChanged: Bool, deletedCount: Int)
     func didUpdateTimelineFormat(_ timeline: TimelineModel)
     func didImportTimelinesFromXML(_ timelines: [TimelineModel])
+    func didRequestExportTimelineToVideo(_ timeline: TimelineModel)
     func didRequestExportTimelineToFCPXML(_ timeline: TimelineModel)
     func didRenameTimeline(_ timeline: TimelineModel)
     func didRenameMediaItem(_ item: MediaItem)
@@ -1610,6 +1611,9 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
         gridView.onConvertToTimeline = { [weak self] idx in
             self?.convertSelectionToTimeline(index: idx)
         }
+        gridView.onExportTimelineVideo = { [weak self] tl, _ in
+            self?.delegate?.didRequestExportTimelineToVideo(tl)
+        }
         gridView.onExportTimeline = { [weak self] tl, _ in
             self?.delegate?.didRequestExportTimelineToFCPXML(tl)
         }
@@ -2581,6 +2585,9 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
             })
             items.append(.action(title: "Duplica", icon: .copy) { [weak self] in
                 self?.duplicateTimeline(index: index)
+            })
+            items.append(.action(title: "Esporta Video (.mp4 / .mov / ProRes)...", icon: .film, iconColor: .systemGreen) { [weak self] in
+                self?.delegate?.didRequestExportTimelineToVideo(timeline)
             })
             items.append(.action(title: "Esporta Final Cut XML (.fcpxmld)...", icon: .fileCode2, iconColor: .systemCyan) { [weak self] in
                 self?.delegate?.didRequestExportTimelineToFCPXML(timeline)

@@ -152,6 +152,9 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         timelineVC.onSwitchTimeline = { [weak self] targetTL in
             self?.didSwitchActiveTimeline(to: targetTL)
         }
+        timelineVC.onExportVideo = { [weak self] in
+            self?.exportActiveTimelineToVideo()
+        }
         timelineVC.onExportFCPXML = { [weak self] in
             guard let self = self else { return }
             self.exportTimelineToFCPXML(self.timelineModel)
@@ -1171,6 +1174,8 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
             saveProjectWithFeedback()
         case .openProjectManager:
             openProjectManager()
+        case .exportVideo:
+            exportActiveTimelineToVideo()
         case .exportFCPXML:
             exportActiveTimelineToFCPXML()
         case .exportVisionProj:
@@ -2027,6 +2032,22 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         HistoryManager.shared.record(title: "Impostazioni Timeline", project: EditorProject.shared, mediaItems: mediaPoolVC.mediaItems)
         updateHistoryNavButtons()
         ProjectDatabase.shared.scheduleRealtimeAutosave(project: EditorProject.shared, mediaItems: mediaPoolVC.mediaItems)
+    }
+
+    public func didRequestExportTimelineToVideo(_ timeline: TimelineModel) {
+        exportTimelineToVideo(timeline)
+    }
+
+    public func exportActiveTimelineToVideo() {
+        exportTimelineToVideo(timelineModel)
+    }
+
+    public func exportTimelineToVideo(_ timeline: TimelineModel) {
+        if playbackController.isPlaying {
+            playbackController.pause()
+        }
+        let dialog = VideoExportDialog(timeline: timeline, parentWindow: view.window)
+        dialog.showWindow(nil)
     }
 
     public func didRequestExportTimelineToFCPXML(_ timeline: TimelineModel) {

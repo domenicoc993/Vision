@@ -54,6 +54,7 @@ public enum VisionCommandAction: String, CaseIterable, Codable, Sendable {
     case zoomFit = "zoom_fit"
     case saveProject = "save_project"
     case openProjectManager = "open_project_manager"
+    case exportVideo = "export_video"
     case exportFCPXML = "export_fcpxml"
     case exportVisionProj = "export_vision_proj"
     case toggleInspector = "toggle_inspector"
@@ -130,6 +131,7 @@ public enum VisionCommandAction: String, CaseIterable, Codable, Sendable {
         case .zoomFit: return "Riporta zoom Viewer su 'Adatta'"
         case .saveProject: return "Salva progetto"
         case .openProjectManager: return "Apri Project Manager"
+        case .exportVideo: return "Esporta timeline come Video (.mp4 / .mov / ProRes)"
         case .exportFCPXML: return "Esporta timeline in Final Cut XML (.fcpxmld)"
         case .exportVisionProj: return "Esporta intero progetto (.visionproj)"
         case .toggleInspector: return "Mostra / nascondi Inspector Audio"
@@ -157,7 +159,7 @@ public enum VisionCommandAction: String, CaseIterable, Codable, Sendable {
 
     public var defaultSectionTitle: String {
         switch self {
-        case .saveProject, .openProjectManager, .exportFCPXML, .exportVisionProj, .undo, .redo, .toggleFullScreen, .zoomFit, .selectAll, .cut, .copy, .paste, .toggleInspector:
+        case .saveProject, .openProjectManager, .exportVideo, .exportFCPXML, .exportVisionProj, .undo, .redo, .toggleFullScreen, .zoomFit, .selectAll, .cut, .copy, .paste, .toggleInspector:
             return "GENERALE"
         case .playPause, .fastPlayback, .stepBack, .stepForward, .stepFocalPrev, .stepFocalNext:
             return "RIPRODUZIONE"

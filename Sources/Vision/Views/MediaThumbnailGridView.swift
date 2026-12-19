@@ -731,6 +731,9 @@ public final class MediaThumbnailCardView: NSView, NSDraggingSource {
             items.append(.action(title: "Duplica", icon: .copy) { [weak self] in
                 self?.onDuplicateTimeline?(idx)
             })
+            items.append(.action(title: "Esporta Video (.mp4 / .mov / ProRes)...", icon: .film, iconColor: .systemGreen) { [weak self] in
+                self?.onExportTimelineVideo?(tl, idx)
+            })
             items.append(.action(title: "Esporta Final Cut XML (.fcpxmld)...", icon: .fileCode2, iconColor: .systemCyan) { [weak self] in
                 self?.onExportTimeline?(tl, idx)
             })
@@ -941,6 +944,7 @@ public final class MediaThumbnailGridView: NSView {
     public var onTimelineSettings: ((TimelineModel, Int) -> Void)?
     public var onConvertToSelection: ((Int) -> Void)?
     public var onConvertToTimeline: ((Int) -> Void)?
+    public var onExportTimelineVideo: ((TimelineModel, Int) -> Void)?
     public var onExportTimeline: ((TimelineModel, Int) -> Void)?
     public var onDeleteTimeline: ((Int) -> Void)?
     public var onOpenFolder: ((MediaFolder) -> Void)?
