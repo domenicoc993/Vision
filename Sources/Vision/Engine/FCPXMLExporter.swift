@@ -43,9 +43,10 @@ public final class FCPXMLExporter {
     public static func exportTimeline(
         _ timeline: TimelineModel,
         to destinationURL: URL,
-        eventName: String? = nil
+        eventName: String? = nil,
+        slot: TimelineResolutionSlot = .primary
     ) throws -> URL {
-        let xmlString = generateXML(for: timeline, eventName: eventName)
+        let xmlString = generateXML(for: timeline, eventName: eventName, slot: slot)
         guard let data = xmlString.data(using: .utf8) else {
             throw NSError(domain: "FCPXMLExporter", code: 1, userInfo: [NSLocalizedDescriptionKey: "Impossibile codificare XML UTF-8."])
         }
@@ -233,12 +234,17 @@ public final class FCPXMLExporter {
         return result
     }
 
-    public static func generateXML(for rawTimeline: TimelineModel, eventName: String? = nil) -> String {
-        let timeline = rawTimeline.materializedForExport()
+    public static func generateXML(
+        for rawTimeline: TimelineModel,
+        eventName: String? = nil,
+        slot: TimelineResolutionSlot = .primary
+    ) -> String {
+        let timeline = rawTimeline.materializedForExport(resolvingSlot: slot)
         let seqFps = Double(timeline.format.fps > 0 ? timeline.format.fps : 25.0)
         let seqRat = rationalFrameSpec(for: seqFps)
         let seqWidth = max(1, Int(timeline.format.size.width.rounded()))
         let seqHeight = max(1, Int(timeline.format.size.height.rounded()))
+        let seqSize = CGSize(width: seqWidth, height: seqHeight)
 
         // 1. Raccolta formati unici: r0 = formato timeline
         var formatIndexByKey: [String: String] = [:]
@@ -483,6 +489,7 @@ public final class FCPXMLExporter {
 
                 var innerXML = ""
                 innerXML += "                            <video ref=\"\(info.assetId)\" offset=\"\(assetTCStr)\" start=\"\(assetTCStr)\" duration=\"\(assetDurStr)\"/>\n"
+                innerXML += videoTransformXML(for: vClip, seqSize: seqSize, indent: "                            ")
                 if vClip.speed > 0 && abs(vClip.speed - 1.0) > 0.001 {
                     innerXML += speedTimeMapXML(
                         sourceStartSec: localStartSec,
@@ -527,6 +534,7 @@ public final class FCPXMLExporter {
                     parentTimelineStart: node.timelineStartSec,
                     parentLocalStart: node.localStartSec,
                     seqFps: seqFps,
+                    seqSize: seqSize,
                     registerAsset: registerAsset,
                     indent: "                            "
                 )
@@ -540,6 +548,7 @@ public final class FCPXMLExporter {
                     parentTimelineStart: node.timelineStartSec,
                     parentLocalStart: node.localStartSec,
                     seqFps: seqFps,
+                    seqSize: seqSize,
                     registerAsset: registerAsset,
                     indent: "                            "
                 )
@@ -586,6 +595,7 @@ public final class FCPXMLExporter {
         parentTimelineStart: Double,
         parentLocalStart: Double,
         seqFps: Double,
+        seqSize: CGSize,
         registerAsset: (MediaItem) -> (assetId: String, fmtId: String, startTC: Double, itemFps: Double, itemDur: Double, totalCh: Int),
         indent: String
     ) -> String {
@@ -609,6 +619,7 @@ public final class FCPXMLExporter {
             var nested = ""
             if entry.lane > 0 {
                 nested += "\(indent)    <video ref=\"\(info.assetId)\" offset=\"\(assetTCStr)\" start=\"\(assetTCStr)\" duration=\"\(assetDurStr)\"/>\n"
+                nested += videoTransformXML(for: clip, seqSize: seqSize, indent: indent + "    ")
             } else {
                 let srcCh = entry.srcChSpec
                 let roleAttr = entry.role.map { " role=\"\(xmlEscape($0))\"" } ?? ""
@@ -633,6 +644,48 @@ public final class FCPXMLExporter {
             out += nested
             out += "\(indent)</clip>\n"
         }
+        return out
+    }
+
+    private static func videoTransformXML(for clip: TimelineClip, seqSize: CGSize, indent: String) -> String {
+        let t = clip.transformPrimary
+        var out = ""
+
+        if t.scalingMode != .fit {
+            out += "\(indent)<adjust-conform type=\"\(t.scalingMode.fcpxmlConformType)\"/>\n"
+        }
+
+        if t.hasCrop {
+            let lStr = String(format: "%.3f", t.cropLeft)
+            let rStr = String(format: "%.3f", t.cropRight)
+            let tStr = String(format: "%.3f", t.cropTop)
+            let bStr = String(format: "%.3f", t.cropBottom)
+            out += "\(indent)<adjust-crop mode=\"trim\">\n"
+            out += "\(indent)    <trim-rect left=\"\(lStr)\" right=\"\(rStr)\" top=\"\(tStr)\" bottom=\"\(bStr)\"/>\n"
+            out += "\(indent)</adjust-crop>\n"
+        }
+
+        if t.hasGeometricAdjustments || clip.orientation != .normal {
+            let refH = max(1.0, Double(seqSize.height))
+            // In FCPXML posizione e anchor sono espressi in % rispetto all'altezza della sequenza
+            let xPct = (t.positionX / refH) * 100.0
+            let yPct = (t.positionY / refH) * 100.0
+            let axPct = (t.anchorX / refH) * 100.0
+            let ayPct = (t.anchorY / refH) * 100.0
+            let sx = t.zoomX * (t.flipHorizontal ? -1.0 : 1.0)
+            let sy = t.zoomY * (t.flipVertical ? -1.0 : 1.0)
+            // Convenzione FCPXML/Resolve: + = antiorario, mentre ClipOrientation.rotate90 = 90° orario
+            var totalRot = t.rotationDegrees - Double(clip.orientation.degrees)
+            while totalRot > 360.0 { totalRot -= 360.0 }
+            while totalRot < -360.0 { totalRot += 360.0 }
+
+            let posAttr = String(format: "%.4f %.4f", xPct, yPct)
+            let scaleAttr = String(format: "%.4f %.4f", sx, sy)
+            let rotAttr = String(format: "%.3f", totalRot)
+            let ancAttr = String(format: "%.4f %.4f", axPct, ayPct)
+            out += "\(indent)<adjust-transform position=\"\(posAttr)\" scale=\"\(scaleAttr)\" rotation=\"\(rotAttr)\" anchor=\"\(ancAttr)\"/>\n"
+        }
+
         return out
     }
 

@@ -33,6 +33,8 @@ public struct ClipboardClipEntry {
     public let contrastLum: Double
     public let contrastNorm: Double
     public let hsvSaturation: Double
+    public let transformPrimary: ClipTransform
+    public let transformSecondary: ClipTransform?
 }
 
 public final class VisionTimelineClipboard {
@@ -145,6 +147,8 @@ public struct DraggedTimelineSegmentPayload: Codable, Sendable {
     public let linkedAudioVolumeDb: Double?
     public let linkedAudioFadeIn: Double?
     public let linkedAudioFadeOut: Double?
+    public let transformPrimary: ClipTransform?
+    public let transformSecondary: ClipTransform?
 
     public var durationSeconds: Double {
         max(0.05, (sourceOutSeconds - sourceInSeconds) / max(0.01, speed))
@@ -341,6 +345,79 @@ public final class TimelineModel {
     }
 
     public var format: TimelineFormat = .fhdLandscape
+
+    // MARK: - Hybrid Dual-Resolution Timeline
+    public var isHybridMode: Bool = false
+    public var secondaryFormat: TimelineFormat? = nil
+    public var secondaryDefaultScaling: ClipScalingMode = .fill
+    public var hybridViewerMode: HybridViewerMode = .primary
+    public var activeEditingSlot: TimelineResolutionSlot = .primary
+
+    /// Formato secondario effettivo (con FPS sincronizzato al formato primario `R1`).
+    public var effectiveSecondaryFormat: TimelineFormat {
+        let baseFps = format.fps > 0 ? format.fps : 25.0
+        if let sec = secondaryFormat, sec.size.width >= 64, sec.size.height >= 64 {
+            return TimelineFormat(id: sec.id, name: sec.name, size: sec.size, fps: baseFps)
+        }
+        let isPortraitOrSquare = format.size.height > format.size.width
+        let fallback = isPortraitOrSquare ? TimelineFormat.fhdLandscape : TimelineFormat.fhdVertical
+        return TimelineFormat(id: fallback.id, name: fallback.name, size: fallback.size, fps: baseFps)
+    }
+
+    public func format(for slot: TimelineResolutionSlot) -> TimelineFormat {
+        switch slot {
+        case .primary:
+            return format
+        case .secondary:
+            return effectiveSecondaryFormat
+        }
+    }
+
+    public var activeViewerDisplaySize: CGSize {
+        guard isHybridMode else { return format.size }
+        switch hybridViewerMode {
+        case .primary:
+            return format.size
+        case .secondary:
+            return effectiveSecondaryFormat.size
+        case .both:
+            return DualViewportLayout.compute(
+                primarySize: format.size,
+                secondarySize: effectiveSecondaryFormat.size
+            ).canvasSize
+        }
+    }
+
+    public func resolvedTransform(for clip: TimelineClip, slot: TimelineResolutionSlot) -> ClipTransform {
+        clip.resolvedTransform(for: slot, secondaryDefaultScaling: secondaryDefaultScaling)
+    }
+
+    @discardableResult
+    public func applyHybridSettings(
+        primaryFormat: TimelineFormat,
+        isHybridMode: Bool,
+        secondaryFormat: TimelineFormat?,
+        secondaryDefaultScaling: ClipScalingMode
+    ) -> (fpsChanged: Bool, adjustedClips: Int) {
+        let conv = applyFormatConversion(to: primaryFormat)
+        self.isHybridMode = isHybridMode
+        self.secondaryDefaultScaling = secondaryDefaultScaling
+        if isHybridMode {
+            let baseFps = primaryFormat.fps > 0 ? primaryFormat.fps : 25.0
+            if let sec = secondaryFormat, sec.size.width >= 64, sec.size.height >= 64 {
+                self.secondaryFormat = TimelineFormat(id: sec.id, name: sec.name, size: sec.size, fps: baseFps)
+            } else {
+                self.secondaryFormat = self.effectiveSecondaryFormat
+            }
+        } else {
+            self.secondaryFormat = secondaryFormat.map {
+                TimelineFormat(id: $0.id, name: $0.name, size: $0.size, fps: primaryFormat.fps > 0 ? primaryFormat.fps : 25.0)
+            }
+            self.hybridViewerMode = .primary
+            self.activeEditingSlot = .primary
+        }
+        return conv
+    }
 
     // Pro NLE toggles
     public var isLinkActive: Bool = true                  // Link / Unlink A/V
@@ -702,6 +779,11 @@ public final class TimelineModel {
     public func compactedFilteredModel() -> TimelineModel {
         let copy = TimelineModel(name: name, isSelection: true)
         copy.format = format
+        copy.isHybridMode = isHybridMode
+        copy.secondaryFormat = secondaryFormat
+        copy.secondaryDefaultScaling = secondaryDefaultScaling
+        copy.hybridViewerMode = hybridViewerMode
+        copy.activeEditingSlot = activeEditingSlot
         copy.isLinkActive = isLinkActive
         let entries = filteredSelectionEntries()
         for entry in entries {
@@ -1525,7 +1607,9 @@ public final class TimelineModel {
             linkedAudioSourceOutSeconds: linkedAudio.map { max(0.0, CMTimeGetSeconds($0.sourceOut)) },
             linkedAudioVolumeDb: linkedAudio?.volumeDb,
             linkedAudioFadeIn: linkedAudio?.fadeInSeconds,
-            linkedAudioFadeOut: linkedAudio?.fadeOutSeconds
+            linkedAudioFadeOut: linkedAudio?.fadeOutSeconds,
+            transformPrimary: vClip.transformPrimary.isIdentity ? nil : vClip.transformPrimary,
+            transformSecondary: vClip.transformSecondary
         )
     }
 
@@ -1580,7 +1664,9 @@ public final class TimelineModel {
                 linkedAudioSourceOutSeconds: nil,
                 linkedAudioVolumeDb: nil,
                 linkedAudioFadeIn: nil,
-                linkedAudioFadeOut: nil
+                linkedAudioFadeOut: nil,
+                transformPrimary: nil,
+                transformSecondary: nil
             ))
         }
 
@@ -1663,7 +1749,9 @@ public final class TimelineModel {
             wbTint: payload.wbTint,
             contrastLum: payload.contrastLum,
             contrastNorm: payload.contrastNorm,
-            hsvSaturation: payload.hsvSaturation
+            hsvSaturation: payload.hsvSaturation,
+            transformPrimary: payload.transformPrimary ?? .identity,
+            transformSecondary: payload.transformSecondary
         )
 
         var aClip: TimelineClip? = nil
@@ -2289,7 +2377,9 @@ public final class TimelineModel {
                 wbTint: clip.wbTint,
                 contrastLum: clip.contrastLum,
                 contrastNorm: clip.contrastNorm,
-                hsvSaturation: clip.hsvSaturation
+                hsvSaturation: clip.hsvSaturation,
+                transformPrimary: clip.transformPrimary,
+                transformSecondary: clip.transformSecondary
             )
         }
         return collected.count
@@ -2364,7 +2454,9 @@ public final class TimelineModel {
                 wbTint: entry.wbTint,
                 contrastLum: entry.contrastLum,
                 contrastNorm: entry.contrastNorm,
-                hsvSaturation: entry.hsvSaturation
+                hsvSaturation: entry.hsvSaturation,
+                transformPrimary: entry.transformPrimary,
+                transformSecondary: entry.transformSecondary
             )
             overwriteAndInsert(incoming: newClip, trackIndex: destTrackIdx, isVideo: entry.isVideo)
             pastedIds.insert(newClip.id)
@@ -2568,7 +2660,9 @@ public final class TimelineModel {
                         wbTint: clip.wbTint,
                         contrastLum: clip.contrastLum,
                         contrastNorm: clip.contrastNorm,
-                        hsvSaturation: clip.hsvSaturation
+                        hsvSaturation: clip.hsvSaturation,
+                        transformPrimary: clip.transformPrimary,
+                        transformSecondary: clip.transformSecondary
                     )
                     result.append(rightClip)
                 }
@@ -3662,6 +3756,109 @@ public final class TimelineModel {
         )
     }
 
+    @discardableResult
+    public func setVideoTransform(
+        clipIds: [UUID],
+        slot: TimelineResolutionSlot,
+        notify: Bool = true,
+        _ mutate: (inout ClipTransform) -> Void
+    ) -> Bool {
+        let idSet = Set(clipIds)
+        guard !idSet.isEmpty else { return false }
+        var changed = false
+
+        for tIdx in 0..<videoTracks.count where !videoTracks[tIdx].isLocked {
+            for cIdx in 0..<videoTracks[tIdx].clips.count where idSet.contains(videoTracks[tIdx].clips[cIdx].id) {
+                let current = resolvedTransform(for: videoTracks[tIdx].clips[cIdx], slot: slot)
+                var updated = current
+                mutate(&updated)
+                updated.clampValues()
+                if updated != current {
+                    videoTracks[tIdx].clips[cIdx].setTransform(updated, for: slot)
+                    changed = true
+                }
+            }
+        }
+        if changed && notify {
+            onModelChanged?()
+        }
+        return changed
+    }
+
+    @discardableResult
+    public func applyVideoTransform(
+        _ transform: ClipTransform,
+        to clipIds: [UUID],
+        slot: TimelineResolutionSlot,
+        notify: Bool = true
+    ) -> Bool {
+        var clamped = transform
+        clamped.clampValues()
+        return setVideoTransform(clipIds: clipIds, slot: slot, notify: notify) { t in
+            t = clamped
+        }
+    }
+
+    @discardableResult
+    public func resetVideoTransform(
+        clipIds: [UUID],
+        slot: TimelineResolutionSlot,
+        notify: Bool = true
+    ) -> Bool {
+        let idSet = Set(clipIds)
+        guard !idSet.isEmpty else { return false }
+        var changed = false
+
+        for tIdx in 0..<videoTracks.count where !videoTracks[tIdx].isLocked {
+            for cIdx in 0..<videoTracks[tIdx].clips.count where idSet.contains(videoTracks[tIdx].clips[cIdx].id) {
+                switch slot {
+                case .primary:
+                    if !videoTracks[tIdx].clips[cIdx].transformPrimary.isIdentity {
+                        videoTracks[tIdx].clips[cIdx].transformPrimary = .identity
+                        changed = true
+                    }
+                case .secondary:
+                    if videoTracks[tIdx].clips[cIdx].transformSecondary != nil {
+                        videoTracks[tIdx].clips[cIdx].transformSecondary = nil
+                        changed = true
+                    }
+                }
+            }
+        }
+        if changed && notify {
+            onModelChanged?()
+        }
+        return changed
+    }
+
+    @discardableResult
+    public func copyVideoTransformBetweenSlots(
+        clipIds: [UUID],
+        from sourceSlot: TimelineResolutionSlot,
+        to targetSlot: TimelineResolutionSlot,
+        notify: Bool = true
+    ) -> Bool {
+        guard sourceSlot != targetSlot else { return false }
+        let idSet = Set(clipIds)
+        guard !idSet.isEmpty else { return false }
+        var changed = false
+
+        for tIdx in 0..<videoTracks.count where !videoTracks[tIdx].isLocked {
+            for cIdx in 0..<videoTracks[tIdx].clips.count where idSet.contains(videoTracks[tIdx].clips[cIdx].id) {
+                let src = resolvedTransform(for: videoTracks[tIdx].clips[cIdx], slot: sourceSlot)
+                let dst = resolvedTransform(for: videoTracks[tIdx].clips[cIdx], slot: targetSlot)
+                if src != dst {
+                    videoTracks[tIdx].clips[cIdx].setTransform(src, for: targetSlot)
+                    changed = true
+                }
+            }
+        }
+        if changed && notify {
+            onModelChanged?()
+        }
+        return changed
+    }
+
     // MARK: - Orphan Clips (File eliminati dal Media Pool)
     public func markOrphans(forMediaId id: UUID, url: URL? = nil) {
         var didMark = false
@@ -4315,7 +4512,9 @@ public final class TimelineModel {
                             wbTint: clip.wbTint,
                             contrastLum: clip.contrastLum,
                             contrastNorm: clip.contrastNorm,
-                            hsvSaturation: clip.hsvSaturation
+                            hsvSaturation: clip.hsvSaturation,
+                            transformPrimary: clip.transformPrimary,
+                            transformSecondary: clip.transformSecondary
                         )
 
                         let rightClip = TimelineClip(
@@ -4348,7 +4547,9 @@ public final class TimelineModel {
                             wbTint: clip.wbTint,
                             contrastLum: clip.contrastLum,
                             contrastNorm: clip.contrastNorm,
-                            hsvSaturation: clip.hsvSaturation
+                            hsvSaturation: clip.hsvSaturation,
+                            transformPrimary: clip.transformPrimary,
+                            transformSecondary: clip.transformSecondary
                         )
 
                         newClips.append(leftClip)
@@ -7144,7 +7345,9 @@ public final class TimelineModel {
                 wbTint: sClip.wbTint,
                 contrastLum: sClip.contrastLum,
                 contrastNorm: sClip.contrastNorm,
-                hsvSaturation: sClip.hsvSaturation
+                hsvSaturation: sClip.hsvSaturation,
+                transformPrimary: sClip.transformPrimary,
+                transformSecondary: sClip.transformSecondary
             )
             videoTracks[targetTrackIndex].clips.append(vClip)
 
@@ -7211,7 +7414,9 @@ public final class TimelineModel {
                 wbTint: sClip.wbTint,
                 contrastLum: sClip.contrastLum,
                 contrastNorm: sClip.contrastNorm,
-                hsvSaturation: sClip.hsvSaturation
+                hsvSaturation: sClip.hsvSaturation,
+                transformPrimary: sClip.transformPrimary,
+                transformSecondary: sClip.transformSecondary
             )
             videoTracks[targetTrackIndex].clips.append(vClip)
 
@@ -8899,7 +9104,9 @@ public final class TimelineModel {
                     wbTint: vClip.wbTint,
                     contrastLum: vClip.contrastLum,
                     contrastNorm: vClip.contrastNorm,
-                    hsvSaturation: vClip.hsvSaturation
+                    hsvSaturation: vClip.hsvSaturation,
+                    transformPrimary: vClip.transformPrimary,
+                    transformSecondary: vClip.transformSecondary
                 )
                 compareTL.videoTracks[0].clips.append(newV)
 
@@ -9129,10 +9336,17 @@ public final class TimelineModel {
                     wbTint: block.clip.wbTint,
                     contrastLum: block.clip.contrastLum,
                     contrastNorm: block.clip.contrastNorm,
-                    hsvSaturation: block.clip.hsvSaturation
+                    hsvSaturation: block.clip.hsvSaturation,
+                    transformPrimary: block.clip.transformPrimary,
+                    transformSecondary: block.clip.transformSecondary
                 )
                 clips.append(singleFrameClip)
             }
+            exportTL.isHybridMode = isHybridMode
+            exportTL.secondaryFormat = secondaryFormat
+            exportTL.secondaryDefaultScaling = secondaryDefaultScaling
+            exportTL.hybridViewerMode = hybridViewerMode
+            exportTL.activeEditingSlot = activeEditingSlot
             exportTL.videoTracks = [TimelineTrack(id: 0, name: "V1", mediaType: .video, clips: clips)]
             exportTL.audioTracks = []
             return exportTL
@@ -9143,6 +9357,46 @@ public final class TimelineModel {
         }
 
         return self
+    }
+
+    /// Restituisce una copia esportabile risolta su uno specifico slot (`R1` o `R2`) con formato e trasformazioni finali.
+    public func materializedForExport(resolvingSlot slot: TimelineResolutionSlot) -> TimelineModel {
+        let base = materializedForExport()
+        let slotFormat = format(for: slot)
+        let copy = TimelineModel(name: base.name, isSelection: base.isSelection)
+        copy.id = base.id
+        copy.format = slotFormat
+        copy.isHybridMode = false
+        copy.secondaryFormat = nil
+        copy.secondaryDefaultScaling = secondaryDefaultScaling
+        copy.hybridViewerMode = .primary
+        copy.activeEditingSlot = .primary
+        copy.isLinkActive = base.isLinkActive
+        copy.isSnappingActive = base.isSnappingActive
+        copy.isSelectionFollowsPlayhead = base.isSelectionFollowsPlayhead
+        copy.isRippleTrimMode = base.isRippleTrimMode
+        copy.isCageLockActive = base.isCageLockActive
+        copy.isSelectionSourceConstrained = base.isSelectionSourceConstrained
+        copy.isEmptyGapsHighlighted = base.isEmptyGapsHighlighted
+        copy.rhythmicCages = base.rhythmicCages
+        copy.detectedBPM = base.detectedBPM
+        copy.beatIntervalMode = base.beatIntervalMode
+        copy.peakSensitivity = base.peakSensitivity
+        copy.isRhythmicGridVisible = base.isRhythmicGridVisible
+        copy.isAlbumMode = base.isAlbumMode
+        copy.playheadSeconds = base.playheadSeconds
+        copy.videoTracks = base.videoTracks.map { track in
+            var t = track
+            t.clips = track.clips.map { clip in
+                var c = clip
+                c.transformPrimary = resolvedTransform(for: clip, slot: slot)
+                c.transformSecondary = nil
+                return c
+            }
+            return t
+        }
+        copy.audioTracks = base.audioTracks
+        return copy
     }
 
     private func exactFrameCMTime(for fps: Double) -> CMTime {

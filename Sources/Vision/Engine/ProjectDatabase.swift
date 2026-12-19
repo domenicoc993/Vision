@@ -117,6 +117,8 @@ public struct TimelineClipData: Codable {
     public var contrastLum: Double?
     public var contrastNorm: Double?
     public var hsvSaturation: Double?
+    public var transformPrimary: ClipTransform?
+    public var transformSecondary: ClipTransform?
 
     public init(clip: TimelineClip) {
         self.id = clip.id
@@ -151,6 +153,8 @@ public struct TimelineClipData: Codable {
         self.contrastLum = abs(clip.contrastLum - 1.0) > 0.001 ? clip.contrastLum : nil
         self.contrastNorm = abs(clip.contrastNorm - 1.0) > 0.001 ? clip.contrastNorm : nil
         self.hsvSaturation = abs(clip.hsvSaturation - 1.0) > 0.001 ? clip.hsvSaturation : nil
+        self.transformPrimary = clip.transformPrimary.isIdentity ? nil : clip.transformPrimary
+        self.transformSecondary = clip.transformSecondary
     }
 
     public func toClip(mediaItems: [UUID: MediaItem]) -> TimelineClip? {
@@ -189,7 +193,9 @@ public struct TimelineClipData: Codable {
             wbTint: wbTint ?? 0.0,
             contrastLum: contrastLum ?? 1.0,
             contrastNorm: contrastNorm ?? 1.0,
-            hsvSaturation: hsvSaturation ?? 1.0
+            hsvSaturation: hsvSaturation ?? 1.0,
+            transformPrimary: transformPrimary ?? .identity,
+            transformSecondary: transformSecondary
         )
     }
 }
@@ -249,6 +255,12 @@ public struct TimelineModelData: Codable {
     public var beatIntervalMode: BeatIntervalMode?
     public var peakSensitivity: Double?
     public var playheadSeconds: Double?
+    public var isHybridMode: Bool?
+    public var secondaryWidth: Double?
+    public var secondaryHeight: Double?
+    public var secondaryDefaultScaling: ClipScalingMode?
+    public var hybridViewerMode: HybridViewerMode?
+    public var activeEditingSlot: TimelineResolutionSlot?
 
     public init(model: TimelineModel) {
         self.id = model.id
@@ -271,12 +283,45 @@ public struct TimelineModelData: Codable {
         self.beatIntervalMode = model.beatIntervalMode
         self.peakSensitivity = model.peakSensitivity
         self.playheadSeconds = model.playheadSeconds
+        self.isHybridMode = model.isHybridMode ? true : nil
+        if let sec = model.secondaryFormat {
+            self.secondaryWidth = Double(sec.size.width)
+            self.secondaryHeight = Double(sec.size.height)
+        } else if model.isHybridMode {
+            let eff = model.effectiveSecondaryFormat
+            self.secondaryWidth = Double(eff.size.width)
+            self.secondaryHeight = Double(eff.size.height)
+        } else {
+            self.secondaryWidth = nil
+            self.secondaryHeight = nil
+        }
+        self.secondaryDefaultScaling = (model.isHybridMode || model.secondaryDefaultScaling != .fill) ? model.secondaryDefaultScaling : nil
+        self.hybridViewerMode = (model.isHybridMode && model.hybridViewerMode != .primary) ? model.hybridViewerMode : nil
+        self.activeEditingSlot = (model.isHybridMode && model.activeEditingSlot != .primary) ? model.activeEditingSlot : nil
     }
 
     public func toModel(mediaItems: [UUID: MediaItem]) -> TimelineModel {
         let isSel = isSelection ?? false
         let model = TimelineModel(name: name, isSelection: isSel)
-        model.format = TimelineFormat(id: "custom", name: "\(Int(width))×\(Int(height))", size: CGSize(width: width, height: height), fps: Float(fps))
+        let fFps = Float(fps)
+        model.format = TimelineFormat(id: "custom", name: "\(Int(width))×\(Int(height))", size: CGSize(width: width, height: height), fps: fFps)
+        model.isHybridMode = isHybridMode ?? false
+        if let sw = secondaryWidth, let sh = secondaryHeight, sw >= 64, sh >= 64 {
+            model.secondaryFormat = TimelineFormat(
+                id: "custom_\(Int(sw))x\(Int(sh))",
+                name: "\(Int(sw)) × \(Int(sh))",
+                size: CGSize(width: sw, height: sh),
+                fps: fFps
+            )
+        }
+        model.secondaryDefaultScaling = secondaryDefaultScaling ?? .fill
+        if model.isHybridMode {
+            model.hybridViewerMode = hybridViewerMode ?? .primary
+            model.activeEditingSlot = activeEditingSlot ?? .primary
+        } else {
+            model.hybridViewerMode = .primary
+            model.activeEditingSlot = .primary
+        }
         model.id = id
         model.videoTracks = videoTracks.map { $0.toTrack(mediaItems: mediaItems) }
         model.audioTracks = audioTracks.map { $0.toTrack(mediaItems: mediaItems) }

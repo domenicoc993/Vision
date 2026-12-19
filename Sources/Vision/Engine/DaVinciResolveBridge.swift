@@ -94,6 +94,21 @@ public final class DaVinciResolveBridge {
         let contrastLum: Double
         let contrastNorm: Double
         let hsvSaturation: Double
+        let scalingMode: Int
+        let zoomX: Double
+        let zoomY: Double
+        let zoomGang: Bool
+        let pan: Double
+        let tilt: Double
+        let rotationAngle: Double
+        let anchorPointX: Double
+        let anchorPointY: Double
+        let flipX: Bool
+        let flipY: Bool
+        let cropLeft: Double
+        let cropRight: Double
+        let cropTop: Double
+        let cropBottom: Double
     }
 
     private struct DirectClipPayload: Encodable {
@@ -119,6 +134,21 @@ public final class DaVinciResolveBridge {
         let contrastLum: Double
         let contrastNorm: Double
         let hsvSaturation: Double
+        let scalingMode: Int
+        let zoomX: Double
+        let zoomY: Double
+        let zoomGang: Bool
+        let pan: Double
+        let tilt: Double
+        let rotationAngle: Double
+        let anchorPointX: Double
+        let anchorPointY: Double
+        let flipX: Bool
+        let flipY: Bool
+        let cropLeft: Double
+        let cropRight: Double
+        let cropTop: Double
+        let cropBottom: Double
     }
 
     private struct ScriptPayload: Encodable {
@@ -162,7 +192,91 @@ public final class DaVinciResolveBridge {
         }
     }
 
-    public static func sendTimelineToResolve(_ timeline: TimelineModel) async throws -> SendResult {
+    private static func resolveTransformPayloadValues(
+        for clip: TimelineClip,
+        seqWidth: Int,
+        seqHeight: Int
+    ) -> (
+        scalingMode: Int,
+        zoomX: Double,
+        zoomY: Double,
+        zoomGang: Bool,
+        pan: Double,
+        tilt: Double,
+        rotationAngle: Double,
+        anchorPointX: Double,
+        anchorPointY: Double,
+        flipX: Bool,
+        flipY: Bool,
+        cropLeft: Double,
+        cropRight: Double,
+        cropTop: Double,
+        cropBottom: Double
+    ) {
+        let t = clip.transformPrimary
+        var srcW = Double(clip.mediaItem.resolution.width)
+        var srcH = Double(clip.mediaItem.resolution.height)
+        if srcW <= 1 || srcH <= 1 {
+            srcW = Double(seqWidth)
+            srcH = Double(seqHeight)
+        }
+        let isQuarterTurn = (clip.orientation == .rotate90 || clip.orientation == .rotate270)
+        let orientedW = isQuarterTurn ? srcH : srcW
+        let orientedH = isQuarterTurn ? srcW : srcH
+
+        // Resolve RotationAngle: + = antiorario; ClipOrientation.rotate90 = 90° orario
+        var rotDeg = t.rotationDegrees - Double(clip.orientation.degrees)
+        while rotDeg > 360.0 { rotDeg -= 360.0 }
+        while rotDeg < -360.0 { rotDeg += 360.0 }
+
+        return (
+            scalingMode: t.scalingMode.resolveScalingConstant,
+            zoomX: t.zoomX,
+            zoomY: t.zoomY,
+            zoomGang: t.linkZoom,
+            pan: t.positionX,
+            tilt: t.positionY,
+            rotationAngle: rotDeg,
+            anchorPointX: t.anchorX,
+            anchorPointY: t.anchorY,
+            flipX: t.flipHorizontal,
+            flipY: t.flipVertical,
+            cropLeft: orientedW * (t.cropLeft / 100.0),
+            cropRight: orientedW * (t.cropRight / 100.0),
+            cropTop: orientedH * (t.cropTop / 100.0),
+            cropBottom: orientedH * (t.cropBottom / 100.0)
+        )
+    }
+
+    public static func sendHybridTimelineToResolve(
+        _ timeline: TimelineModel,
+        target: HybridExportTarget
+    ) async throws -> [SendResult] {
+        var results: [SendResult] = []
+        switch target {
+        case .primary:
+            let pSize = timeline.format(for: .primary).size
+            let suffix = timeline.isHybridMode ? " (\(Int(pSize.width))x\(Int(pSize.height)))" : nil
+            results.append(try await sendTimelineToResolve(timeline, slot: .primary, timelineNameSuffix: suffix))
+        case .secondary:
+            let sSize = timeline.format(for: .secondary).size
+            let suffix = " (\(Int(sSize.width))x\(Int(sSize.height)))"
+            results.append(try await sendTimelineToResolve(timeline, slot: .secondary, timelineNameSuffix: suffix))
+        case .both:
+            let pSize = timeline.format(for: .primary).size
+            let sSize = timeline.format(for: .secondary).size
+            let r1 = try await sendTimelineToResolve(timeline, slot: .primary, timelineNameSuffix: " (\(Int(pSize.width))x\(Int(pSize.height)))")
+            let r2 = try await sendTimelineToResolve(timeline, slot: .secondary, timelineNameSuffix: " (\(Int(sSize.width))x\(Int(sSize.height)))")
+            results = [r1, r2]
+        }
+        return results
+    }
+
+    public static func sendTimelineToResolve(
+        _ timeline: TimelineModel,
+        slot: TimelineResolutionSlot = .primary,
+        timelineNameSuffix: String? = nil
+    ) async throws -> SendResult {
         let fm = FileManager.default
         guard fm.fileExists(atPath: (resolveModulesDir as NSString).appendingPathComponent("DaVinciResolveScript.py")) else {
             throw BridgeError.resolveModulesNotFound
@@ -172,7 +286,7 @@ public final class DaVinciResolveBridge {
         }
 
         let isAlbum = timeline.isAlbumMode
-        let exportTL = timeline.materializedForExport()
+        let exportTL = timeline.materializedForExport(resolvingSlot: slot)
         let seqFps = Double(exportTL.format.fps > 0 ? exportTL.format.fps : 25.0)
         let seqWidth = max(1, Int(exportTL.format.size.width.rounded()))
         let seqHeight = max(1, Int(exportTL.format.size.height.rounded()))
@@ -195,6 +309,9 @@ public final class DaVinciResolveBridge {
                 let targetURL = fm.fileExists(atPath: rawURL.path) ? rawURL : block.clip.mediaItem.effectiveURL
                 let srcFps = Double(block.clip.mediaItem.frameRate > 0 ? block.clip.mediaItem.frameRate : Float(seqFps))
                 let slope = block.clip.colorGrade.wbLinearSlope
+                var resolvedClip = block.clip
+                resolvedClip.transformPrimary = timeline.resolvedTransform(for: block.clip, slot: slot)
+                let tf = resolveTransformPayloadValues(for: resolvedClip, seqWidth: seqWidth, seqHeight: seqHeight)
                 albumPayloads.append(AlbumFramePayload(
                     path: targetURL.path,
                     name: block.clip.mediaItem.name,
@@ -206,7 +323,22 @@ public final class DaVinciResolveBridge {
                     wbSlopeB: slope.b,
                     contrastLum: block.clip.contrastLum,
                     contrastNorm: block.clip.contrastNorm,
-                    hsvSaturation: block.clip.hsvSaturation
+                    hsvSaturation: block.clip.hsvSaturation,
+                    scalingMode: tf.scalingMode,
+                    zoomX: tf.zoomX,
+                    zoomY: tf.zoomY,
+                    zoomGang: tf.zoomGang,
+                    pan: tf.pan,
+                    tilt: tf.tilt,
+                    rotationAngle: tf.rotationAngle,
+                    anchorPointX: tf.anchorPointX,
+                    anchorPointY: tf.anchorPointY,
+                    flipX: tf.flipX,
+                    flipY: tf.flipY,
+                    cropLeft: tf.cropLeft,
+                    cropRight: tf.cropRight,
+                    cropTop: tf.cropTop,
+                    cropBottom: tf.cropBottom
                 ))
             }
         } else {
@@ -216,7 +348,7 @@ public final class DaVinciResolveBridge {
             }
 
             let tempXML = fm.temporaryDirectory.appendingPathComponent("vision_resolve_\(UUID().uuidString).fcpxml")
-            let xmlString = FCPXMLExporter.generateXML(for: exportTL, eventName: EditorProject.shared.projectName)
+            let xmlString = FCPXMLExporter.generateXML(for: timeline, eventName: EditorProject.shared.projectName, slot: slot)
             try xmlString.write(to: tempXML, atomically: true, encoding: .utf8)
             fcpxmlTempURL = tempXML
 
@@ -236,6 +368,7 @@ public final class DaVinciResolveBridge {
                     let targetURL = fm.fileExists(atPath: rawURL.path) ? rawURL : clip.mediaItem.effectiveURL
                     let srcFps = Double(clip.mediaItem.frameRate > 0 ? clip.mediaItem.frameRate : Float(seqFps))
                     let slope = clip.colorGrade.wbLinearSlope
+                    let tf = resolveTransformPayloadValues(for: clip, seqWidth: seqWidth, seqHeight: seqHeight)
                     directPayloads.append(DirectClipPayload(
                         path: targetURL.path,
                         name: clip.mediaItem.name,
@@ -258,7 +391,22 @@ public final class DaVinciResolveBridge {
                         wbSlopeB: slope.b,
                         contrastLum: clip.contrastLum,
                         contrastNorm: clip.contrastNorm,
-                        hsvSaturation: clip.hsvSaturation
+                        hsvSaturation: clip.hsvSaturation,
+                        scalingMode: tf.scalingMode,
+                        zoomX: tf.zoomX,
+                        zoomY: tf.zoomY,
+                        zoomGang: tf.zoomGang,
+                        pan: tf.pan,
+                        tilt: tf.tilt,
+                        rotationAngle: tf.rotationAngle,
+                        anchorPointX: tf.anchorPointX,
+                        anchorPointY: tf.anchorPointY,
+                        flipX: tf.flipX,
+                        flipY: tf.flipY,
+                        cropLeft: tf.cropLeft,
+                        cropRight: tf.cropRight,
+                        cropTop: tf.cropTop,
+                        cropBottom: tf.cropBottom
                     ))
                 }
             }
@@ -307,16 +455,33 @@ public final class DaVinciResolveBridge {
                         wbSlopeB: 1.0,
                         contrastLum: 1.0,
                         contrastNorm: 1.0,
-                        hsvSaturation: 1.0
+                        hsvSaturation: 1.0,
+                        scalingMode: 2,
+                        zoomX: 1.0,
+                        zoomY: 1.0,
+                        zoomGang: true,
+                        pan: 0.0,
+                        tilt: 0.0,
+                        rotationAngle: 0.0,
+                        anchorPointX: 0.0,
+                        anchorPointY: 0.0,
+                        flipX: false,
+                        flipY: false,
+                        cropLeft: 0.0,
+                        cropRight: 0.0,
+                        cropTop: 0.0,
+                        cropBottom: 0.0
                     ))
                 }
             }
         }
 
         let cfg = DaVinciResolveBridge.colorConfig
+        let baseName = isAlbum ? "\(timeline.name) (Album)" : exportTL.name
+        let finalName = timelineNameSuffix.map { "\(baseName)\($0)" } ?? baseName
         let payload = ScriptPayload(
             mode: isAlbum ? "album" : "timeline",
-            timelineName: isAlbum ? "\(timeline.name) (Album)" : exportTL.name,
+            timelineName: finalName,
             projectHint: EditorProject.shared.projectName,
             fps: seqFps,
             width: seqWidth,
@@ -868,6 +1033,72 @@ def ensure_aces_project_color_settings(project):
                 mismatched.append(f"{k}={after or '?'} (atteso {target})")
     return changed, mismatched
 
+def apply_video_transform_props(tl_item, c_meta):
+    if not tl_item or not isinstance(c_meta, dict) or not c_meta:
+        return False
+    applied = False
+    def safe_set(key, val):
+        nonlocal applied
+        try:
+            if tl_item.SetProperty(key, val):
+                applied = True
+        except Exception:
+            pass
+
+    scaling = c_meta.get("scalingMode")
+    if scaling is not None:
+        s_int = int(scaling)
+        if s_int in (1, 2, 3, 4) and s_int != 2:
+            safe_set("Scaling", s_int)
+
+    zoom_gang = bool(c_meta.get("zoomGang", True))
+    zoom_x = float(c_meta.get("zoomX", 1.0) or 1.0)
+    zoom_y = float(c_meta.get("zoomY", 1.0) or 1.0)
+    if not zoom_gang:
+        safe_set("ZoomGang", False)
+    if abs(zoom_x - 1.0) > 0.0005:
+        safe_set("ZoomX", max(0.05, min(100.0, zoom_x)))
+    if abs(zoom_y - 1.0) > 0.0005:
+        safe_set("ZoomY", max(0.05, min(100.0, zoom_y)))
+
+    pan = float(c_meta.get("pan", 0.0) or 0.0)
+    tilt = float(c_meta.get("tilt", 0.0) or 0.0)
+    if abs(pan) > 0.05:
+        safe_set("Pan", pan)
+    if abs(tilt) > 0.05:
+        safe_set("Tilt", tilt)
+
+    rot = float(c_meta.get("rotationAngle", 0.0) or 0.0)
+    if abs(rot) > 0.01:
+        safe_set("RotationAngle", max(-360.0, min(360.0, rot)))
+
+    anc_x = float(c_meta.get("anchorPointX", 0.0) or 0.0)
+    anc_y = float(c_meta.get("anchorPointY", 0.0) or 0.0)
+    if abs(anc_x) > 0.05:
+        safe_set("AnchorPointX", anc_x)
+    if abs(anc_y) > 0.05:
+        safe_set("AnchorPointY", anc_y)
+
+    if bool(c_meta.get("flipX", False)):
+        safe_set("FlipX", True)
+    if bool(c_meta.get("flipY", False)):
+        safe_set("FlipY", True)
+
+    crop_l = float(c_meta.get("cropLeft", 0.0) or 0.0)
+    crop_r = float(c_meta.get("cropRight", 0.0) or 0.0)
+    crop_t = float(c_meta.get("cropTop", 0.0) or 0.0)
+    crop_b = float(c_meta.get("cropBottom", 0.0) or 0.0)
+    if crop_l > 0.1:
+        safe_set("CropLeft", crop_l)
+    if crop_r > 0.1:
+        safe_set("CropRight", crop_r)
+    if crop_t > 0.1:
+        safe_set("CropTop", crop_t)
+    if crop_b > 0.1:
+        safe_set("CropBottom", crop_b)
+
+    return applied
+
 def apply_color_pipeline(project, tl, video_pairs, payload):
     apply_cfg = bool(payload.get("applyColorConfig", True))
     cg_name = (payload.get("colorGroupName") or "").strip()
@@ -910,10 +1141,13 @@ def apply_color_pipeline(project, tl, video_pairs, payload):
     cg_count = 0
     drx_count = 0
     cdl_count = 0
+    transform_count = 0
 
     for c_meta, tl_item in video_pairs:
         if not tl_item:
             continue
+        if apply_video_transform_props(tl_item, c_meta):
+            transform_count += 1
         if target_cg:
             try:
                 if tl_item.AssignToColorGroup(target_cg):
@@ -1026,6 +1260,8 @@ def apply_color_pipeline(project, tl, video_pairs, payload):
         notes.append("File .drx non trovato su disco")
     if cdl_count > 0:
         notes.append(f"Grade Nodi 1-6 ({cdl_count} clip)")
+    if transform_count > 0:
+        notes.append(f"Transform/Scaling ({transform_count} clip)")
     return " • ".join(notes) if notes else None
 
 def main():

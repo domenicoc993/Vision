@@ -84,6 +84,8 @@ public struct TimelineClip: Identifiable, Hashable {
     public var contrastLum: Double // Contrasto Luminosity Pivot 0.435 (0.40...2.00, Nodo 3 CON Luminosity)
     public var contrastNorm: Double // Contrasto Normale Pivot 0.435 (0.40...2.00, Nodo 4 CON)
     public var hsvSaturation: Double // Saturazione HSV Canale 2 Gain (0.0...5.0, Nodo 6 SAT)
+    public var transformPrimary: ClipTransform // Trasformazione profilo R1 (default fit / identity)
+    public var transformSecondary: ClipTransform? // Trasformazione profilo R2 (nil = usa default ibrido timeline)
 
     /// True se la clip è bloccata (manualmente con `L` oppure approvata con `\`).
     public var isEffectivelyLocked: Bool { isLocked || isApproved }
@@ -101,6 +103,33 @@ public struct TimelineClip: Identifiable, Hashable {
 
     public var hasColorAdjustments: Bool {
         !colorGrade.isIdentity
+    }
+
+    public func resolvedTransform(
+        for slot: TimelineResolutionSlot,
+        secondaryDefaultScaling: ClipScalingMode = .fill
+    ) -> ClipTransform {
+        switch slot {
+        case .primary:
+            return transformPrimary
+        case .secondary:
+            return transformSecondary ?? ClipTransform.defaultForSecondary(scaling: secondaryDefaultScaling)
+        }
+    }
+
+    public mutating func setTransform(_ transform: ClipTransform, for slot: TimelineResolutionSlot) {
+        var clamped = transform
+        clamped.clampValues()
+        switch slot {
+        case .primary:
+            transformPrimary = clamped
+        case .secondary:
+            transformSecondary = clamped
+        }
+    }
+
+    public var hasVideoTransformAdjustments: Bool {
+        !transformPrimary.isIdentity || transformSecondary != nil
     }
 
     /// Guadagno lineare corrispondente a `volumeDb`.
@@ -141,7 +170,9 @@ public struct TimelineClip: Identifiable, Hashable {
         wbTint: Double = 0.0,
         contrastLum: Double = 1.0,
         contrastNorm: Double = 1.0,
-        hsvSaturation: Double = 1.0
+        hsvSaturation: Double = 1.0,
+        transformPrimary: ClipTransform = .identity,
+        transformSecondary: ClipTransform? = nil
     ) {
         self.id = id
         self.mediaItem = mediaItem
@@ -175,9 +206,18 @@ public struct TimelineClip: Identifiable, Hashable {
         self.contrastLum = max(0.40, min(2.00, contrastLum))
         self.contrastNorm = max(0.40, min(2.00, contrastNorm))
         self.hsvSaturation = max(0.0, min(5.0, hsvSaturation))
+        var tp = transformPrimary
+        tp.clampValues()
+        self.transformPrimary = tp
+        if var ts = transformSecondary {
+            ts.clampValues()
+            self.transformSecondary = ts
+        } else {
+            self.transformSecondary = nil
+        }
     }
 
-    /// Duplica la clip preservando integralmente montaggio, marker, tag, audio e color grading.
+    /// Duplica la clip preservando integralmente montaggio, marker, tag, audio, color grading e trasformazioni video.
     public func duplicated(withNewId newId: UUID = UUID(), linkGroupId mappedLinkGroupId: UUID?) -> TimelineClip {
         TimelineClip(
             id: newId,
@@ -211,7 +251,9 @@ public struct TimelineClip: Identifiable, Hashable {
             wbTint: wbTint,
             contrastLum: contrastLum,
             contrastNorm: contrastNorm,
-            hsvSaturation: hsvSaturation
+            hsvSaturation: hsvSaturation,
+            transformPrimary: transformPrimary,
+            transformSecondary: transformSecondary
         )
     }
 

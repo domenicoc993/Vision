@@ -87,6 +87,24 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         playerVC.onProxyToggled = { [weak self] in
             self?.rebuildComposition()
         }
+        playerVC.onHybridViewerModeSelected = { [weak self] newMode in
+            guard let self = self, self.timelineModel.isHybridMode else { return }
+            self.timelineModel.hybridViewerMode = newMode
+            if newMode == .primary {
+                self.timelineModel.activeEditingSlot = .primary
+            } else if newMode == .secondary {
+                self.timelineModel.activeEditingSlot = .secondary
+            }
+            self.syncHybridViewerAndInspector(for: self.timelineModel)
+            ProjectDatabase.shared.scheduleRealtimeAutosave(project: EditorProject.shared, mediaItems: self.mediaPoolVC.mediaItems)
+            self.rebuildComposition(preserveVisualSnapshot: true)
+        }
+        playerVC.onHybridEditingSlotSelected = { [weak self] newSlot in
+            guard let self = self, self.timelineModel.isHybridMode else { return }
+            self.timelineModel.activeEditingSlot = newSlot
+            self.audioInspectorVC.refreshFromModel()
+            ProjectDatabase.shared.scheduleRealtimeAutosave(project: EditorProject.shared, mediaItems: self.mediaPoolVC.mediaItems)
+        }
         playerVC.updateProxyUI()
 
         timelineVC = TimelineViewController(model: timelineModel, playbackController: playbackController)
@@ -109,7 +127,7 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         }
         timelineVC.onFormatChangedCallback = { [weak self] format in
             guard let self = self else { return }
-            self.playerVC.updateAspectRatio(formatSize: format.size)
+            self.syncHybridViewerAndInspector(for: self.timelineModel)
             self.timelineVC.reloadTimelineUI()
             let nonConf = self.timelineModel.nonConformantFrameRateClips()
             if !nonConf.isEmpty {
@@ -199,7 +217,8 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
                 let active = self.timelineVC.resolvedSelectedAlbumBlock() ?? blocks.first
                 self.playerVC.showAlbumFrame(block: active, totalCount: blocks.count)
             } else {
-                self.playerVC.hideAlbumFrame(timelineFormatSize: self.timelineModel.format.size)
+                self.playerVC.hideAlbumFrame(timelineFormatSize: self.timelineModel.activeViewerDisplaySize)
+                self.syncHybridViewerAndInspector(for: self.timelineModel)
             }
             self.audioInspectorVC.refreshFromModel()
         }
@@ -365,6 +384,34 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
             }
             self.commitTimelineEdit(title: title, rebuild: !hasLiveCompositor, preserveSelection: true)
         }
+        audioInspectorVC.onLiveTransformPreviewChanged = { [weak self] changedIds, slot in
+            guard let self = self else { return }
+            let allVideo = self.timelineModel.videoTracks.flatMap(\.clips)
+            for id in changedIds {
+                if let clip = allVideo.first(where: { $0.id == id }) {
+                    let resolved = self.timelineModel.resolvedTransform(for: clip, slot: slot)
+                    LiveTransformEngine.shared.update(resolved, for: id, slot: slot)
+                }
+            }
+            if self.playbackController.player.currentItem?.videoComposition?.customVideoCompositorClass === VisionLUTCompositor.self {
+                self.playbackController.refreshCurrentVideoFrame()
+            } else {
+                self.rebuildComposition(preserveVisualSnapshot: true)
+            }
+        }
+        audioInspectorVC.onCommittedTransformEdit = { [weak self] title in
+            guard let self = self else { return }
+            let hasLiveCompositor = self.playbackController.player.currentItem?.videoComposition?.customVideoCompositorClass === VisionLUTCompositor.self
+            if hasLiveCompositor {
+                self.playbackController.refreshCurrentVideoFrame(forceImmediate: true)
+            }
+            self.commitTimelineEdit(title: title, rebuild: !hasLiveCompositor, preserveSelection: true)
+        }
+        audioInspectorVC.onHybridEditingSlotChanged = { [weak self] _ in
+            guard let self = self else { return }
+            self.syncHybridViewerAndInspector(for: self.timelineModel)
+            ProjectDatabase.shared.scheduleRealtimeAutosave(project: EditorProject.shared, mediaItems: self.mediaPoolVC.mediaItems)
+        }
         audioInspectorVC.onCommittedEdit = { [weak self] title in
             self?.commitTimelineEdit(title: title, rebuild: true, preserveSelection: true)
         }
@@ -409,7 +456,7 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
 
         rebuildComposition()
         timelineVC.reloadTimelineUI()
-        playerVC.updateAspectRatio(formatSize: timelineModel.format.size)
+        syncHybridViewerAndInspector(for: timelineModel)
         setupInitialProject()
         setupKeyboardMonitor()
         setupSpeedEditor()
@@ -1548,7 +1595,7 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         self.playbackController.setPlayheadForPendingReload(.zero)
         self.timelineVC.switchModel(compareTL)
         self.mediaPoolVC.timelineModel = compareTL
-        self.playerVC.updateAspectRatio(formatSize: compareTL.format.size)
+        self.syncHybridViewerAndInspector(for: compareTL)
         self.mediaPoolVC.refreshTimelineGrid()
         self.updateActiveTimelinePill()
         self.rebuildComposition(preserveVisualSnapshot: false)
@@ -1584,13 +1631,13 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         self.timelineVC.switchModel(timeline)
         self.mediaPoolVC.timelineModel = timeline
         self.audioInspectorVC.timelineModel = timeline
-        self.playerVC.updateAspectRatio(formatSize: timeline.format.size)
+        self.syncHybridViewerAndInspector(for: timeline)
         if timeline.isAlbumMode {
             let blocks = timeline.albumFrameBlocks()
             let active = self.timelineVC.resolvedSelectedAlbumBlock() ?? blocks.first
             self.playerVC.showAlbumFrame(block: active, totalCount: blocks.count)
         } else {
-            self.playerVC.hideAlbumFrame(timelineFormatSize: timeline.format.size)
+            self.playerVC.hideAlbumFrame(timelineFormatSize: timeline.activeViewerDisplaySize)
         }
         self.mediaPoolVC.refreshTimelineGrid()
         self.updateActiveTimelinePill()
@@ -1952,10 +1999,22 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         ProjectDatabase.shared.scheduleRealtimeAutosave(project: EditorProject.shared, mediaItems: mediaPoolVC.mediaItems)
     }
 
+    private func syncHybridViewerAndInspector(for targetTimeline: TimelineModel? = nil) {
+        let tl = targetTimeline ?? timelineModel
+        playerVC.configureHybridMode(
+            isHybrid: tl.isHybridMode,
+            primaryFormat: tl.format,
+            secondaryFormat: tl.effectiveSecondaryFormat,
+            viewerMode: tl.hybridViewerMode,
+            activeEditingSlot: tl.activeEditingSlot
+        )
+        audioInspectorVC.refreshFromModel()
+    }
+
     public func didUpdateTimelineFormat(_ timeline: TimelineModel) {
         if timeline.id == timelineModel.id {
             playbackController.fps = Double(timeline.format.fps > 1 ? timeline.format.fps : 25.0)
-            playerVC.updateAspectRatio(formatSize: timeline.format.size)
+            syncHybridViewerAndInspector(for: timeline)
             timelineVC.reloadTimelineUI()
             rebuildComposition()
             let nonConf = timeline.nonConformantFrameRateClips()
@@ -1990,8 +2049,9 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
             .replacingOccurrences(of: ":", with: "-")
         savePanel.nameFieldStringValue = "\(safeBaseName).fcpxmld"
 
-        // Custom minimal format picker accessory using VisionDropdownButton
-        let accView = NSView(frame: NSRect(x: 0, y: 0, width: 340, height: 38))
+        let isHybrid = timeline.isHybridMode
+        let accHeight: CGFloat = isHybrid ? 74 : 38
+        let accView = NSView(frame: NSRect(x: 0, y: 0, width: 360, height: accHeight))
         let fmtLabel = NSTextField(labelWithString: "Formato:")
         fmtLabel.font = NSFont.systemFont(ofSize: 12, weight: .medium)
         fmtLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -2008,39 +2068,93 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         }
         accView.addSubview(fmtLabel)
         accView.addSubview(fmtDropdown)
-        NSLayoutConstraint.activate([
-            fmtLabel.leadingAnchor.constraint(equalTo: accView.leadingAnchor, constant: 12),
-            fmtLabel.centerYAnchor.constraint(equalTo: accView.centerYAnchor),
-            fmtDropdown.leadingAnchor.constraint(equalTo: fmtLabel.trailingAnchor, constant: 10),
-            fmtDropdown.trailingAnchor.constraint(equalTo: accView.trailingAnchor, constant: -12),
-            fmtDropdown.centerYAnchor.constraint(equalTo: accView.centerYAnchor)
-        ])
+
+        var hybridDropdown: VisionDropdownButton? = nil
+        if isHybrid {
+            let pSize = timeline.format(for: .primary).size
+            let sSize = timeline.format(for: .secondary).size
+            let resLabel = NSTextField(labelWithString: "Risoluzione:")
+            resLabel.font = NSFont.systemFont(ofSize: 12, weight: .medium)
+            resLabel.translatesAutoresizingMaskIntoConstraints = false
+            let rDrop = VisionDropdownButton()
+            rDrop.translatesAutoresizingMaskIntoConstraints = false
+            rDrop.addItem(withTitle: "Entrambe (R1 + R2)")
+            rDrop.addItem(withTitle: "Solo R1 (\(Int(pSize.width))×\(Int(pSize.height)))")
+            rDrop.addItem(withTitle: "Solo R2 (\(Int(sSize.width))×\(Int(sSize.height)))")
+            rDrop.selectItem(at: 0)
+            accView.addSubview(resLabel)
+            accView.addSubview(rDrop)
+            hybridDropdown = rDrop
+
+            NSLayoutConstraint.activate([
+                fmtLabel.leadingAnchor.constraint(equalTo: accView.leadingAnchor, constant: 12),
+                fmtLabel.topAnchor.constraint(equalTo: accView.topAnchor, constant: 12),
+                fmtLabel.widthAnchor.constraint(equalToConstant: 78),
+                fmtDropdown.leadingAnchor.constraint(equalTo: fmtLabel.trailingAnchor, constant: 8),
+                fmtDropdown.trailingAnchor.constraint(equalTo: accView.trailingAnchor, constant: -12),
+                fmtDropdown.centerYAnchor.constraint(equalTo: fmtLabel.centerYAnchor),
+
+                resLabel.leadingAnchor.constraint(equalTo: accView.leadingAnchor, constant: 12),
+                resLabel.topAnchor.constraint(equalTo: fmtLabel.bottomAnchor, constant: 14),
+                resLabel.widthAnchor.constraint(equalToConstant: 78),
+                rDrop.leadingAnchor.constraint(equalTo: resLabel.trailingAnchor, constant: 8),
+                rDrop.trailingAnchor.constraint(equalTo: accView.trailingAnchor, constant: -12),
+                rDrop.centerYAnchor.constraint(equalTo: resLabel.centerYAnchor)
+            ])
+        } else {
+            NSLayoutConstraint.activate([
+                fmtLabel.leadingAnchor.constraint(equalTo: accView.leadingAnchor, constant: 12),
+                fmtLabel.centerYAnchor.constraint(equalTo: accView.centerYAnchor),
+                fmtDropdown.leadingAnchor.constraint(equalTo: fmtLabel.trailingAnchor, constant: 10),
+                fmtDropdown.trailingAnchor.constraint(equalTo: accView.trailingAnchor, constant: -12),
+                fmtDropdown.centerYAnchor.constraint(equalTo: accView.centerYAnchor)
+            ])
+        }
         savePanel.accessoryView = accView
 
         let runSave: (NSApplication.ModalResponse) -> Void = { [weak self] resp in
             guard resp == .OK, var targetURL = savePanel.url else { return }
             let isSingleXML = (fmtDropdown.selectedIndex == 1)
-            let ext = targetURL.pathExtension.lowercased()
-            if isSingleXML && ext != "fcpxml" && ext != "xml" {
-                targetURL = targetURL.deletingPathExtension().appendingPathExtension("fcpxml")
-            } else if !isSingleXML && ext != "fcpxmld" {
-                targetURL = targetURL.deletingPathExtension().appendingPathExtension("fcpxmld")
+            let targetExt = isSingleXML ? "fcpxml" : "fcpxmld"
+            let curExt = targetURL.pathExtension.lowercased()
+            if isSingleXML && curExt != "fcpxml" && curExt != "xml" {
+                targetURL = targetURL.deletingPathExtension().appendingPathExtension(targetExt)
+            } else if !isSingleXML && curExt != "fcpxmld" {
+                targetURL = targetURL.deletingPathExtension().appendingPathExtension(targetExt)
             }
 
             do {
-                let exportedURL = try FCPXMLExporter.exportTimeline(
-                    timeline,
-                    to: targetURL,
-                    eventName: EditorProject.shared.projectName
-                )
+                var exportedURLs: [URL] = []
+                if isHybrid {
+                    let choice = hybridDropdown?.selectedIndex ?? 0
+                    let parentDir = targetURL.deletingLastPathComponent()
+                    let stem = targetURL.deletingPathExtension().lastPathComponent
+                    let ext = targetURL.pathExtension.isEmpty ? targetExt : targetURL.pathExtension
+                    let pSize = timeline.format(for: .primary).size
+                    let sSize = timeline.format(for: .secondary).size
+                    if choice == 0 {
+                        let urlR1 = parentDir.appendingPathComponent("\(stem)_R1_\(Int(pSize.width))x\(Int(pSize.height))").appendingPathExtension(ext)
+                        let urlR2 = parentDir.appendingPathComponent("\(stem)_R2_\(Int(sSize.width))x\(Int(sSize.height))").appendingPathExtension(ext)
+                        exportedURLs.append(try FCPXMLExporter.exportTimeline(timeline, to: urlR1, eventName: EditorProject.shared.projectName, slot: .primary))
+                        exportedURLs.append(try FCPXMLExporter.exportTimeline(timeline, to: urlR2, eventName: EditorProject.shared.projectName, slot: .secondary))
+                    } else if choice == 1 {
+                        exportedURLs.append(try FCPXMLExporter.exportTimeline(timeline, to: targetURL, eventName: EditorProject.shared.projectName, slot: .primary))
+                    } else {
+                        exportedURLs.append(try FCPXMLExporter.exportTimeline(timeline, to: targetURL, eventName: EditorProject.shared.projectName, slot: .secondary))
+                    }
+                } else {
+                    exportedURLs.append(try FCPXMLExporter.exportTimeline(timeline, to: targetURL, eventName: EditorProject.shared.projectName, slot: .primary))
+                }
+
                 let alert = NSAlert()
                 alert.messageText = "Esportazione completata"
-                alert.informativeText = "Timeline '\(timeline.name)' esportata nel formato Final Cut Pro XML in:\n\(exportedURL.path)"
+                let pathsList = exportedURLs.map(\.path).joined(separator: "\n")
+                alert.informativeText = "Timeline '\(timeline.name)' esportata nel formato Final Cut Pro XML in:\n\(pathsList)"
                 alert.addButton(withTitle: "Mostra nel Finder")
                 alert.addButton(withTitle: "OK")
                 let alertResp = alert.runModal()
                 if alertResp == .alertFirstButtonReturn {
-                    NSWorkspace.shared.activateFileViewerSelecting([exportedURL])
+                    NSWorkspace.shared.activateFileViewerSelecting(exportedURLs)
                 }
             } catch {
                 let errAlert = NSAlert()
@@ -2061,6 +2175,27 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
 
     public func sendActiveTimelineToDaVinciResolve() {
         let targetTimeline = self.timelineModel
+
+        var hybridTarget: HybridExportTarget = .primary
+        if targetTimeline.isHybridMode && !targetTimeline.isAlbumMode {
+            let pSize = targetTimeline.format(for: .primary).size
+            let sSize = targetTimeline.format(for: .secondary).size
+            let picker = NSAlert()
+            picker.messageText = "Invia Timeline Ibrida a DaVinci Resolve"
+            picker.informativeText = "Scegli quali risoluzioni creare nel progetto DaVinci Resolve aperto per '\(targetTimeline.name)':"
+            picker.addButton(withTitle: "Entrambe (R1 + R2)")
+            picker.addButton(withTitle: "Solo R1 (\(Int(pSize.width))×\(Int(pSize.height)))")
+            picker.addButton(withTitle: "Solo R2 (\(Int(sSize.width))×\(Int(sSize.height)))")
+            picker.addButton(withTitle: "Annulla")
+            let resp = picker.runModal()
+            switch resp {
+            case .alertFirstButtonReturn: hybridTarget = .both
+            case .alertSecondButtonReturn: hybridTarget = .primary
+            case .alertThirdButtonReturn: hybridTarget = .secondary
+            default: return
+            }
+        }
+
         let modeDesc = targetTimeline.isAlbumMode
             ? "Modalità Album (1 frame per scatto)"
             : (targetTimeline.isSmartFilterActive ? "Selezione filtrata" : (targetTimeline.isSelection ? "Selezione" : "Timeline"))
@@ -2068,20 +2203,32 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
 
         Task {
             do {
-                let result = try await DaVinciResolveBridge.sendTimelineToResolve(targetTimeline)
+                let results: [DaVinciResolveBridge.SendResult]
+                if targetTimeline.isHybridMode && !targetTimeline.isAlbumMode {
+                    results = try await DaVinciResolveBridge.sendHybridTimelineToResolve(targetTimeline, target: hybridTarget)
+                } else {
+                    results = [try await DaVinciResolveBridge.sendTimelineToResolve(targetTimeline)]
+                }
+
                 await MainActor.run {
-                    let kindNote = result.isAlbumMode
-                        ? "\(result.clipCount) scatti (1 frame ciascuno)"
-                        : "\(result.clipCount) clip"
-                    let colorLog = result.colorNote.map { " | \($0)" } ?? ""
-                    DebugLogger.shared.log(
-                        "Timeline '\(result.timelineName)' creata nel progetto DaVinci Resolve '\(result.projectName)' (\(kindNote))\(colorLog).",
-                        level: .info
-                    )
-                    let colorDetail = result.colorNote.map { "\n• Colore: \($0)" } ?? ""
+                    guard let first = results.first else { return }
+                    var detailsLines: [String] = []
+                    for result in results {
+                        let kindNote = result.isAlbumMode
+                            ? "\(result.clipCount) scatti (1 frame ciascuno)"
+                            : "\(result.clipCount) clip"
+                        let colorLog = result.colorNote.map { " | \($0)" } ?? ""
+                        DebugLogger.shared.log(
+                            "Timeline '\(result.timelineName)' creata nel progetto DaVinci Resolve '\(result.projectName)' (\(kindNote))\(colorLog).",
+                            level: .info
+                        )
+                        let colorDetail = result.colorNote.map { "\n  • Dettagli: \($0)" } ?? ""
+                        detailsLines.append("• Timeline: \(result.timelineName) (\(kindNote))\(colorDetail)")
+                    }
                     let alert = NSAlert()
                     alert.messageText = "Inviato a DaVinci Resolve"
-                    alert.informativeText = "Nuova timeline creata nel progetto aperto:\n\n• Progetto Resolve: \(result.projectName)\n• Timeline: \(result.timelineName)\n• Elementi: \(kindNote)\n• Metodo: \(result.methodUsed)\(colorDetail)"
+                    let header = results.count > 1 ? "Nuove timeline create nel progetto aperto:" : "Nuova timeline creata nel progetto aperto:"
+                    alert.informativeText = "\(header)\n\n• Progetto Resolve: \(first.projectName)\n• Metodo: \(first.methodUsed)\n\(detailsLines.joined(separator: "\n"))"
                     alert.addButton(withTitle: "Apri DaVinci Resolve")
                     alert.addButton(withTitle: "OK")
                     let resp = alert.runModal()
@@ -2383,7 +2530,7 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         self.mediaPoolVC.updateTimelinePopUp()
         self.mediaPoolVC.updateFolderPopUp()
         self.mediaPoolVC.refreshTimelineGrid()
-        self.playerVC.updateAspectRatio(formatSize: self.timelineModel.format.size)
+        self.syncHybridViewerAndInspector(for: self.timelineModel)
         self.playerVC.updateProxyUI()
         self.updateActiveTimelinePill()
         self.rebuildComposition(preserveVisualSnapshot: false, explicitSeekTime: savedPlayhead)

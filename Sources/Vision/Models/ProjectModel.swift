@@ -76,6 +76,11 @@ public final class EditorProject {
         let orig = timelines[index]
         let copy = TimelineModel(name: "\(orig.name) (Copia)", isSelection: orig.isSelection)
         copy.format = orig.format
+        copy.isHybridMode = orig.isHybridMode
+        copy.secondaryFormat = orig.secondaryFormat
+        copy.secondaryDefaultScaling = orig.secondaryDefaultScaling
+        copy.hybridViewerMode = orig.hybridViewerMode
+        copy.activeEditingSlot = orig.activeEditingSlot
         copy.isLinkActive = orig.isLinkActive
         copy.isSnappingActive = orig.isSnappingActive
         copy.isSelectionFollowsPlayhead = orig.isSelectionFollowsPlayhead

@@ -10,7 +10,11 @@ public final class VisionLUTInstruction: NSObject, AVVideoCompositionInstruction
         public let clipID: UUID
         public let start: CMTime
         public let end: CMTime
-        public let transform: CGAffineTransform
+        public let naturalSize: CGSize
+        public let preferredTransform: CGAffineTransform
+        public let orientationRadians: Double
+        public let transformPrimary: ClipTransform
+        public let transformSecondary: ClipTransform
         public let colorGrade: ClipColorGrade
     }
 
@@ -32,11 +36,26 @@ public final class VisionLUTInstruction: NSObject, AVVideoCompositionInstruction
     public let requiredSourceTrackIDs: [NSValue]?
     public let passthroughTrackID: CMPersistentTrackID = kCMPersistentTrackID_Invalid
     public let trackLayers: [TrackLayer] // Ordered bottom-most track to top-most track
+    public let viewerMode: HybridViewerMode
+    public let primaryRenderSize: CGSize
+    public let secondaryRenderSize: CGSize
+    public let dualLayout: DualViewportLayout?
 
-    public init(timeRange: CMTimeRange, trackLayers: [TrackLayer]) {
+    public init(
+        timeRange: CMTimeRange,
+        trackLayers: [TrackLayer],
+        viewerMode: HybridViewerMode = .primary,
+        primaryRenderSize: CGSize = CGSize(width: 1920, height: 1080),
+        secondaryRenderSize: CGSize = CGSize(width: 1080, height: 1920),
+        dualLayout: DualViewportLayout? = nil
+    ) {
         self.timeRange = timeRange
         self.trackLayers = trackLayers
         self.requiredSourceTrackIDs = trackLayers.map { NSNumber(value: $0.trackID) }
+        self.viewerMode = viewerMode
+        self.primaryRenderSize = primaryRenderSize
+        self.secondaryRenderSize = secondaryRenderSize
+        self.dualLayout = dualLayout
         super.init()
     }
 }
@@ -122,6 +141,142 @@ public final class VisionLUTCompositor: NSObject, AVVideoCompositing, @unchecked
         return finalImg
     }
 
+    /// Orienta `srcImg` (coordinate CoreImage bottom-left) applicando `preferredTransform` e `orientationRadians`
+    /// (definiti in coordinate video top-left), restituendo un'immagine upright con origine `(0, 0)`.
+    private static func orientSourceImage(
+        _ srcImg: CIImage,
+        preferredTransform: CGAffineTransform,
+        orientationRadians: Double
+    ) -> (image: CIImage, size: CGSize) {
+        let srcExtent = srcImg.extent
+        let srcSize = srcExtent.size
+        var tlTransform = preferredTransform
+        if orientationRadians != 0 {
+            tlTransform = tlTransform.concatenating(CGAffineTransform(rotationAngle: CGFloat(orientationRadians)))
+        }
+        let orientedTLRect = CGRect(origin: .zero, size: srcSize).applying(tlTransform)
+        let normTL = CGAffineTransform(translationX: -orientedTLRect.origin.x, y: -orientedTLRect.origin.y)
+        tlTransform = tlTransform.concatenating(normTL)
+
+        let orientedSize = orientedTLRect.size
+        let toTopLeft = CGAffineTransform(translationX: 0, y: srcSize.height).scaledBy(x: 1, y: -1)
+        let backToBottomLeft = CGAffineTransform(translationX: 0, y: orientedSize.height).scaledBy(x: 1, y: -1)
+        let ciOrient = toTopLeft.concatenating(tlTransform).concatenating(backToBottomLeft)
+        let upright = srcImg.transformed(by: ciOrient)
+        return (upright, orientedSize)
+    }
+
+    /// Renderizza un singolo viewport (`R1` o `R2`) applicando crop, scaling stile Resolve, transform utente e LUT.
+    private static func renderPane(
+        instruction: VisionLUTInstruction,
+        compTime: CMTime,
+        slot: TimelineResolutionSlot,
+        logicalSize: CGSize,
+        viewportRect: CGRect,
+        gradedSources: [CMPersistentTrackID: (image: CIImage, size: CGSize, seg: VisionLUTInstruction.ClipTransformSegment)],
+        lutParams: LUTParameters?
+    ) -> CIImage {
+        var pane = CIImage(color: CIColor.black).cropped(to: viewportRect)
+        let lw = max(1.0, logicalSize.width)
+        let lh = max(1.0, logicalSize.height)
+        let vpScaleX = viewportRect.width / lw
+        let vpScaleY = viewportRect.height / lh
+
+        for layer in instruction.trackLayers {
+            if layer.offlineRanges.contains(where: { CMTimeRangeContainsTime($0, time: compTime) }) {
+                let offImg = Self.offlineImage(for: logicalSize)
+                    .transformed(by: CGAffineTransform(scaleX: vpScaleX, y: vpScaleY)
+                        .concatenating(CGAffineTransform(translationX: viewportRect.minX, y: viewportRect.minY)))
+                    .cropped(to: viewportRect)
+                pane = offImg.composited(over: pane)
+                continue
+            }
+
+            guard let entry = gradedSources[layer.trackID] else { continue }
+            let seg = entry.seg
+            let fallbackT = (slot == .primary) ? seg.transformPrimary : seg.transformSecondary
+            let t = LiveTransformEngine.shared.resolvedTransform(for: seg.clipID, slot: slot, fallback: fallbackT)
+
+            var img = entry.image
+            let orientedW = max(1.0, entry.size.width)
+            let orientedH = max(1.0, entry.size.height)
+
+            // 1. Crop percentuale in spazio upright (senza spostare il centro geometrico, stile Resolve)
+            if t.hasCrop {
+                let cropL = orientedW * CGFloat(t.cropLeft / 100.0)
+                let cropR = orientedW * CGFloat(t.cropRight / 100.0)
+                let cropT = orientedH * CGFloat(t.cropTop / 100.0)
+                let cropB = orientedH * CGFloat(t.cropBottom / 100.0)
+                let cropRect = CGRect(
+                    x: cropL,
+                    y: cropB,
+                    width: max(1.0, orientedW - cropL - cropR),
+                    height: max(1.0, orientedH - cropT - cropB)
+                )
+                img = img.cropped(to: cropRect)
+            }
+
+            // 2. Scaling base verso logicalSize
+            let fitX = lw / orientedW
+            let fitY = lh / orientedH
+            let baseScaleX: CGFloat
+            let baseScaleY: CGFloat
+            switch t.scalingMode {
+            case .fit:
+                let s = min(fitX, fitY)
+                baseScaleX = s
+                baseScaleY = s
+            case .fill:
+                let s = max(fitX, fitY)
+                baseScaleX = s
+                baseScaleY = s
+            case .crop:
+                baseScaleX = 1.0
+                baseScaleY = 1.0
+            case .stretch:
+                baseScaleX = fitX
+                baseScaleY = fitY
+            }
+
+            // 3. Transform utente in spazio bottom-left (coerente con Resolve: +X destra, +Y su, +angle antiorario)
+            let ax = CGFloat(t.anchorX)
+            let ay = CGFloat(t.anchorY)
+            let px = CGFloat(t.positionX)
+            let py = CGFloat(t.positionY)
+            let zx = CGFloat(t.zoomX) * (t.flipHorizontal ? -1.0 : 1.0)
+            let zy = CGFloat(t.zoomY) * (t.flipVertical ? -1.0 : 1.0)
+            let rotRad = CGFloat(t.rotationDegrees * .pi / 180.0)
+
+            var logicalT = CGAffineTransform(translationX: -orientedW * 0.5, y: -orientedH * 0.5)
+            logicalT = logicalT.concatenating(CGAffineTransform(scaleX: baseScaleX, y: baseScaleY))
+            if ax != 0 || ay != 0 {
+                logicalT = logicalT.concatenating(CGAffineTransform(translationX: -ax, y: -ay))
+            }
+            if zx != 1.0 || zy != 1.0 {
+                logicalT = logicalT.concatenating(CGAffineTransform(scaleX: zx, y: zy))
+            }
+            if rotRad != 0 {
+                logicalT = logicalT.concatenating(CGAffineTransform(rotationAngle: rotRad))
+            }
+            logicalT = logicalT.concatenating(CGAffineTransform(translationX: ax + px + lw * 0.5, y: ay + py + lh * 0.5))
+
+            // 4. Mappa dallo spazio logico al viewport sul canvas finale
+            if vpScaleX != 1.0 || vpScaleY != 1.0 || viewportRect.minX != 0 || viewportRect.minY != 0 {
+                logicalT = logicalT
+                    .concatenating(CGAffineTransform(scaleX: vpScaleX, y: vpScaleY))
+                    .concatenating(CGAffineTransform(translationX: viewportRect.minX, y: viewportRect.minY))
+            }
+
+            let transformed = img.transformed(by: logicalT).cropped(to: viewportRect)
+            pane = transformed.composited(over: pane)
+        }
+
+        if let lutParams = lutParams {
+            return LUTEngine.apply(lutParams, to: pane.clampedToExtent()).cropped(to: viewportRect)
+        }
+        return pane.cropped(to: viewportRect)
+    }
+
     public var sourcePixelBufferAttributes: [String: any Sendable]? {
         [kCVPixelBufferPixelFormatTypeKey as String: [kCVPixelFormatType_64RGBAHalf]]
     }
@@ -150,14 +305,12 @@ public final class VisionLUTCompositor: NSObject, AVVideoCompositing, @unchecked
             let renderRect = CGRect(origin: .zero, size: renderSize)
             let compTime = asyncVideoCompositionRequest.compositionTime
 
-            var composited = CIImage(color: CIColor.black).cropped(to: renderRect)
-
+            // Decode + ACEScct grade + orientamento UNA sola volta per track (condiviso tra R1 e R2 in Dual View).
+            var gradedSources: [CMPersistentTrackID: (image: CIImage, size: CGSize, seg: VisionLUTInstruction.ClipTransformSegment)] = [:]
             for layer in instruction.trackLayers {
                 if layer.offlineRanges.contains(where: { CMTimeRangeContainsTime($0, time: compTime) }) {
-                    composited = Self.offlineImage(for: renderSize).composited(over: composited)
                     continue
                 }
-
                 guard let seg = layer.segments.first(where: {
                     CMTimeCompare(compTime, $0.start) >= 0 && CMTimeCompare(compTime, $0.end) < 0
                 }) ?? layer.segments.first(where: {
@@ -165,34 +318,85 @@ public final class VisionLUTCompositor: NSObject, AVVideoCompositing, @unchecked
                 }) else {
                     continue
                 }
-
                 guard let srcBuffer = asyncVideoCompositionRequest.sourceFrame(byTrackID: layer.trackID) else {
                     continue
                 }
-
                 var srcImg = LUTEngine.makeUnColorManagedImage(cvPixelBuffer: srcBuffer)
                 let liveGrade = LUTEngine.shared.resolvedColorGrade(for: seg.clipID, fallback: seg.colorGrade)
                 if !liveGrade.isIdentity {
                     srcImg = LUTEngine.applyGrade(liveGrade, to: srcImg).cropped(to: srcImg.extent)
                 }
-                let srcExtent = srcImg.extent
-                let toTopLeft = CGAffineTransform(translationX: 0, y: srcExtent.height).scaledBy(x: 1, y: -1)
-                let backToBottomLeft = CGAffineTransform(translationX: 0, y: renderSize.height).scaledBy(x: 1, y: -1)
-                let ciTransform = toTopLeft.concatenating(seg.transform).concatenating(backToBottomLeft)
-                let transformed = srcImg.transformed(by: ciTransform)
-                composited = transformed.composited(over: composited)
+                let oriented = Self.orientSourceImage(
+                    srcImg,
+                    preferredTransform: seg.preferredTransform,
+                    orientationRadians: seg.orientationRadians
+                )
+                gradedSources[layer.trackID] = (image: oriented.image, size: oriented.size, seg: seg)
             }
 
-            if let lutParams = LUTEngine.shared.currentLUTParameters() {
-                composited = LUTEngine.apply(lutParams, to: composited.clampedToExtent()).cropped(to: renderRect)
-            } else {
-                composited = composited.cropped(to: renderRect)
+            let lutParams = LUTEngine.shared.currentLUTParameters()
+            let composited: CIImage
+            let scopeSource: (image: CIImage, extent: CGRect)
+
+            switch instruction.viewerMode {
+            case .primary:
+                let pane = Self.renderPane(
+                    instruction: instruction,
+                    compTime: compTime,
+                    slot: .primary,
+                    logicalSize: instruction.primaryRenderSize,
+                    viewportRect: renderRect,
+                    gradedSources: gradedSources,
+                    lutParams: lutParams
+                )
+                composited = pane
+                scopeSource = (pane, renderRect)
+
+            case .secondary:
+                let pane = Self.renderPane(
+                    instruction: instruction,
+                    compTime: compTime,
+                    slot: .secondary,
+                    logicalSize: instruction.secondaryRenderSize,
+                    viewportRect: renderRect,
+                    gradedSources: gradedSources,
+                    lutParams: lutParams
+                )
+                composited = pane
+                scopeSource = (pane, renderRect)
+
+            case .both:
+                let layout = instruction.dualLayout ?? DualViewportLayout.compute(
+                    primarySize: instruction.primaryRenderSize,
+                    secondarySize: instruction.secondaryRenderSize
+                )
+                let bg = CIImage(color: CIColor(red: 0.055, green: 0.055, blue: 0.06, alpha: 1.0)).cropped(to: renderRect)
+                let paneR1 = Self.renderPane(
+                    instruction: instruction,
+                    compTime: compTime,
+                    slot: .primary,
+                    logicalSize: instruction.primaryRenderSize,
+                    viewportRect: layout.primaryRect,
+                    gradedSources: gradedSources,
+                    lutParams: lutParams
+                )
+                let paneR2 = Self.renderPane(
+                    instruction: instruction,
+                    compTime: compTime,
+                    slot: .secondary,
+                    logicalSize: instruction.secondaryRenderSize,
+                    viewportRect: layout.secondaryRect,
+                    gradedSources: gradedSources,
+                    lutParams: lutParams
+                )
+                composited = paneR2.composited(over: paneR1.composited(over: bg)).cropped(to: renderRect)
+                scopeSource = (paneR1, layout.primaryRect)
             }
 
             LUTEngine.unColorManagedCIContext.render(composited, to: dstBuffer, bounds: renderRect, colorSpace: nil)
             LUTEngine.applyOutputColorAttachments(to: dstBuffer)
             if VectorscopeEngine.shared.isVisible {
-                VectorscopeEngine.shared.submitFrame(ciImage: composited, extent: renderRect)
+                VectorscopeEngine.shared.submitFrame(ciImage: scopeSource.image, extent: scopeSource.extent)
             }
             asyncVideoCompositionRequest.finish(withComposedVideoFrame: dstBuffer)
         }
@@ -337,21 +541,49 @@ public final class CompositionEngine {
         return metadata
     }
 
-    public func buildComposition(from model: TimelineModel) async throws -> (AVComposition, AVVideoComposition?, AVAudioMix?) {
+    public func buildComposition(
+        from model: TimelineModel,
+        forcedSlot: TimelineResolutionSlot? = nil
+    ) async throws -> (AVComposition, AVVideoComposition?, AVAudioMix?) {
         let startTime = CFAbsoluteTimeGetCurrent()
         let composition = AVMutableComposition()
-        
-        let renderSize = model.format.size
+
+        let primarySize = model.format.size
+        let secondarySize = model.effectiveSecondaryFormat.size
+        let effectiveMode: HybridViewerMode
+        if let forced = forcedSlot {
+            effectiveMode = (forced == .primary) ? .primary : .secondary
+        } else if model.isHybridMode {
+            effectiveMode = model.hybridViewerMode
+        } else {
+            effectiveMode = .primary
+        }
+
+        let dualLayout: DualViewportLayout?
+        let renderSize: CGSize
+        switch effectiveMode {
+        case .primary:
+            dualLayout = nil
+            renderSize = primarySize
+        case .secondary:
+            dualLayout = nil
+            renderSize = secondarySize
+        case .both:
+            let layout = DualViewportLayout.compute(primarySize: primarySize, secondarySize: secondarySize)
+            dualLayout = layout
+            renderSize = layout.canvasSize
+        }
         let frameRate: Float = model.format.fps
 
         var compVideoTracks: [Int: AVMutableCompositionTrack] = [:]
-        var clipTransforms: [Int: [(clipID: UUID, start: CMTime, end: CMTime, transform: CGAffineTransform, colorGrade: ClipColorGrade)]] = [:]
+        var clipTransforms: [Int: [VisionLUTInstruction.ClipTransformSegment]] = [:]
         var offlineVideoRanges: [Int: [CMTimeRange]] = [:]
         var audioMixParameters: [AVMutableAudioMixInputParameters] = []
         var totalClipsCount = 0
         var urlExistsCache: [URL: Bool] = [:]
 
         LUTEngine.shared.syncLiveColorGrades(from: model.videoTracks)
+        LiveTransformEngine.shared.sync(from: model)
 
         func fileExistsCached(_ url: URL) -> Bool {
             if let cached = urlExistsCache[url] { return cached }
@@ -407,19 +639,18 @@ public final class CompositionEngine {
                             compTrack.scaleTimeRange(insertedRange, toDuration: clip.duration)
                         }
 
-                        // Calculate frame transform for orientation and aspect-fit into project resolution
-                        let transform = makeTransform(
-                            naturalSize: metadata.naturalSize,
-                            preferredTransform: metadata.preferredTransform,
-                            orientationAngle: clip.orientation.radians,
-                            renderSize: renderSize
-                        )
+                        let tPrimary = model.resolvedTransform(for: clip, slot: .primary)
+                        let tSecondary = model.resolvedTransform(for: clip, slot: .secondary)
                         let grade = clip.colorGrade
-                        clipTransforms[track.id]?.append((
+                        clipTransforms[track.id]?.append(VisionLUTInstruction.ClipTransformSegment(
                             clipID: clip.id,
                             start: clip.timelineStart,
                             end: clip.timelineEnd,
-                            transform: transform,
+                            naturalSize: metadata.naturalSize,
+                            preferredTransform: metadata.preferredTransform,
+                            orientationRadians: clip.orientation.radians,
+                            transformPrimary: tPrimary,
+                            transformSecondary: tSecondary,
                             colorGrade: grade
                         ))
                     }
@@ -611,15 +842,7 @@ public final class CompositionEngine {
             var layers: [VisionLUTInstruction.TrackLayer] = []
             for track in model.videoTracks where track.isEnabled {
                 if let compTrack = compVideoTracks[track.id] {
-                    let segs = (clipTransforms[track.id] ?? []).map {
-                        VisionLUTInstruction.ClipTransformSegment(
-                            clipID: $0.clipID,
-                            start: $0.start,
-                            end: $0.end,
-                            transform: $0.transform,
-                            colorGrade: $0.colorGrade
-                        )
-                    }
+                    let segs = clipTransforms[track.id] ?? []
                     let offRanges = offlineVideoRanges[track.id] ?? []
                     layers.append(VisionLUTInstruction.TrackLayer(trackID: compTrack.trackID, segments: segs, offlineRanges: offRanges))
                 }
@@ -629,7 +852,14 @@ public final class CompositionEngine {
                 layers.append(VisionLUTInstruction.TrackLayer(trackID: firstTrack.value.trackID, segments: [], offlineRanges: offRanges))
             }
             vComp.customVideoCompositorClass = VisionLUTCompositor.self
-            vComp.instructions = [VisionLUTInstruction(timeRange: CMTimeRange(start: .zero, duration: totalDuration), trackLayers: layers)]
+            vComp.instructions = [VisionLUTInstruction(
+                timeRange: CMTimeRange(start: .zero, duration: totalDuration),
+                trackLayers: layers,
+                viewerMode: effectiveMode,
+                primaryRenderSize: primarySize,
+                secondaryRenderSize: secondarySize,
+                dualLayout: dualLayout
+            )]
             videoComposition = vComp
         }
 
@@ -638,46 +868,12 @@ public final class CompositionEngine {
         return (composition, videoComposition, audioMix)
     }
 
-    private func makeTransform(
-        naturalSize: CGSize,
-        preferredTransform: CGAffineTransform,
-        orientationAngle: Double,
-        renderSize: CGSize
-    ) -> CGAffineTransform {
-        var t = preferredTransform
-        if orientationAngle != 0 {
-            let rot = CGAffineTransform(rotationAngle: CGFloat(orientationAngle))
-            t = t.concatenating(rot)
-        }
-
-        let rect = CGRect(origin: .zero, size: naturalSize).applying(t)
-        let normalize = CGAffineTransform(translationX: -rect.origin.x, y: -rect.origin.y)
-        t = t.concatenating(normalize)
-
-        let orientedSize = rect.size
-        let scaleX = renderSize.width / max(1, orientedSize.width)
-        let scaleY = renderSize.height / max(1, orientedSize.height)
-        let scale = min(scaleX, scaleY)
-
-        let scaledTransform = CGAffineTransform(scaleX: scale, y: scale)
-        t = t.concatenating(scaledTransform)
-
-        let finalW = orientedSize.width * scale
-        let finalH = orientedSize.height * scale
-        let tx = (renderSize.width - finalW) / 2.0
-        let ty = (renderSize.height - finalH) / 2.0
-        let center = CGAffineTransform(translationX: tx, y: ty)
-        t = t.concatenating(center)
-
-        return t
-    }
-
     @MainActor
-    public func createPlayerItem(from model: TimelineModel) async throws -> AVPlayerItem? {
+    public func createPlayerItem(from model: TimelineModel, forcedSlot: TimelineResolutionSlot? = nil) async throws -> AVPlayerItem? {
         guard CMTimeCompare(model.totalDuration, .zero) > 0 else {
             return nil
         }
-        let (composition, videoComp, audioMix) = try await buildComposition(from: model)
+        let (composition, videoComp, audioMix) = try await buildComposition(from: model, forcedSlot: forcedSlot)
         guard CMTimeCompare(composition.duration, .zero) > 0 else {
             return nil
         }

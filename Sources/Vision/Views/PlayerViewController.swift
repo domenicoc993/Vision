@@ -44,6 +44,24 @@ public final class PlayerViewController: NSViewController {
     private var zoomMenu: VisionMenu?
     private var currentAspectRatio: CGFloat = 1920.0 / 1080.0
 
+    // Hybrid Dual-Resolution Viewer state & controls
+    private var isHybridMode: Bool = false
+    private var hybridPrimaryFormat: TimelineFormat = .fhdLandscape
+    private var hybridSecondaryFormat: TimelineFormat = .fhdVertical
+    private var hybridViewerMode: HybridViewerMode = .primary
+    private var hybridActiveEditingSlot: TimelineResolutionSlot = .primary
+    private var dualLayout: DualViewportLayout? = nil
+    private let hybridModeContainer = NSView()
+    private let hybridR1Btn = FlatButton(title: "R1 16:9")
+    private let hybridR2Btn = FlatButton(title: "R2 9:16")
+    private let hybridBothBtn = FlatButton(title: "Entrambi")
+    private let dualR1Overlay = NSView()
+    private let dualR2Overlay = NSView()
+    private let dualR1Badge = NSTextField(labelWithString: "R1")
+    private let dualR2Badge = NSTextField(labelWithString: "R2")
+    public var onHybridViewerModeSelected: ((HybridViewerMode) -> Void)?
+    public var onHybridEditingSlotSelected: ((TimelineResolutionSlot) -> Void)?
+
     // Dual-Frame Slip Preview Overlay (Tab + Drag) — nello spazio di un singolo frame normale, zero resize/flicker
     private let slipPreviewContainer = NSView()
     private let slipHeaderLabel = NSTextField(labelWithString: "")
@@ -198,7 +216,34 @@ public final class PlayerViewController: NSViewController {
         interactionOverlay.onDoubleClickReset = { [weak self] in
             self?.setViewerZoomFit()
         }
+        interactionOverlay.onSingleClick = { [weak self] pt in
+            self?.handleDualViewerSingleClick(at: pt)
+        }
         workspaceView.addSubview(interactionOverlay)
+
+        // Dual View non-interactive borders & badges (positioned over videoFrameBox in applyZoomHostLayout)
+        for (overlay, badge) in [(dualR1Overlay, dualR1Badge), (dualR2Overlay, dualR2Badge)] {
+            overlay.translatesAutoresizingMaskIntoConstraints = true
+            overlay.autoresizingMask = []
+            overlay.wantsLayer = true
+            overlay.layer?.backgroundColor = NSColor.clear.cgColor
+            overlay.layer?.borderColor = NSColor(calibratedWhite: 0.45, alpha: 0.55).cgColor
+            overlay.layer?.borderWidth = 1.0
+            overlay.isHidden = true
+
+            badge.translatesAutoresizingMaskIntoConstraints = false
+            badge.wantsLayer = true
+            badge.layer?.backgroundColor = NSColor(calibratedWhite: 0.08, alpha: 0.88).cgColor
+            badge.layer?.cornerRadius = 4
+            badge.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .bold)
+            badge.alignment = .left
+            overlay.addSubview(badge)
+            NSLayoutConstraint.activate([
+                badge.topAnchor.constraint(equalTo: overlay.topAnchor, constant: 6),
+                badge.leadingAnchor.constraint(equalTo: overlay.leadingAnchor, constant: 6)
+            ])
+            videoFrameBox.addSubview(overlay)
+        }
 
         setupSlipPreviewOverlay()
         videoFrameBox.addSubview(slipPreviewContainer)
@@ -238,6 +283,42 @@ public final class PlayerViewController: NSViewController {
         zoomButton.target = self
         zoomButton.action = #selector(onZoomDropdownClicked)
         workspaceView.addSubview(zoomButton)
+
+        // Hybrid Dual-Resolution Mode Pill Bar (next to zoomButton, visible only when isHybridMode == true)
+        hybridModeContainer.translatesAutoresizingMaskIntoConstraints = false
+        hybridModeContainer.wantsLayer = true
+        hybridModeContainer.layer?.backgroundColor = NSColor(calibratedWhite: 0.11, alpha: 0.92).cgColor
+        hybridModeContainer.layer?.borderColor = NSColor(calibratedWhite: 0.25, alpha: 0.85).cgColor
+        hybridModeContainer.layer?.borderWidth = 1.0
+        hybridModeContainer.layer?.cornerRadius = 5
+        hybridModeContainer.isHidden = true
+
+        hybridR1Btn.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
+        hybridR2Btn.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
+        hybridBothBtn.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+        hybridR1Btn.toolTip = "Mostra risoluzione primaria (R1)"
+        hybridR2Btn.toolTip = "Mostra risoluzione secondaria (R2)"
+        hybridBothBtn.toolTip = "Mostra entrambe le risoluzioni affiancate"
+        hybridR1Btn.target = self
+        hybridR1Btn.action = #selector(onHybridR1Clicked)
+        hybridR2Btn.target = self
+        hybridR2Btn.action = #selector(onHybridR2Clicked)
+        hybridBothBtn.target = self
+        hybridBothBtn.action = #selector(onHybridBothClicked)
+
+        let hybridStack = NSStackView(views: [hybridR1Btn, hybridR2Btn, hybridBothBtn])
+        hybridStack.translatesAutoresizingMaskIntoConstraints = false
+        hybridStack.orientation = .horizontal
+        hybridStack.spacing = 3
+        hybridStack.alignment = .centerY
+        hybridModeContainer.addSubview(hybridStack)
+        NSLayoutConstraint.activate([
+            hybridStack.topAnchor.constraint(equalTo: hybridModeContainer.topAnchor, constant: 2),
+            hybridStack.bottomAnchor.constraint(equalTo: hybridModeContainer.bottomAnchor, constant: -2),
+            hybridStack.leadingAnchor.constraint(equalTo: hybridModeContainer.leadingAnchor, constant: 3),
+            hybridStack.trailingAnchor.constraint(equalTo: hybridModeContainer.trailingAnchor, constant: -3)
+        ])
+        workspaceView.addSubview(hybridModeContainer)
 
         // Transport Bar
         let transportBar = NSView()
@@ -326,6 +407,13 @@ public final class PlayerViewController: NSViewController {
             zoomButton.leadingAnchor.constraint(equalTo: workspaceView.leadingAnchor, constant: 10),
             zoomButton.heightAnchor.constraint(equalToConstant: 24),
             zoomButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 74),
+
+            hybridModeContainer.centerYAnchor.constraint(equalTo: zoomButton.centerYAnchor),
+            hybridModeContainer.leadingAnchor.constraint(equalTo: zoomButton.trailingAnchor, constant: 8),
+            hybridModeContainer.heightAnchor.constraint(equalToConstant: 24),
+            hybridR1Btn.heightAnchor.constraint(equalToConstant: 20),
+            hybridR2Btn.heightAnchor.constraint(equalToConstant: 20),
+            hybridBothBtn.heightAnchor.constraint(equalToConstant: 20),
 
             transportBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             transportBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
@@ -447,6 +535,7 @@ public final class PlayerViewController: NSViewController {
         let y = (wsSize.height - h) * 0.5 + zoomPanOffset.y
         videoFrameBox.frame = CGRect(x: x, y: y, width: w, height: h)
         videoFrameBox.layoutSubtreeIfNeeded()
+        updateDualOverlaysLayout()
     }
 
     @objc private func onZoomDropdownClicked() {
@@ -779,6 +868,142 @@ public final class PlayerViewController: NSViewController {
         setAspectRatio(width: formatSize.width, height: formatSize.height)
     }
 
+    // MARK: - Hybrid Dual-Resolution Viewer
+
+    public func configureHybridMode(
+        isHybrid: Bool,
+        primaryFormat: TimelineFormat,
+        secondaryFormat: TimelineFormat,
+        viewerMode: HybridViewerMode,
+        activeEditingSlot: TimelineResolutionSlot
+    ) {
+        self.isHybridMode = isHybrid
+        self.hybridPrimaryFormat = primaryFormat
+        self.hybridSecondaryFormat = secondaryFormat
+        self.hybridViewerMode = isHybrid ? viewerMode : .primary
+        self.hybridActiveEditingSlot = isHybrid ? activeEditingSlot : .primary
+
+        if isHybrid && self.hybridViewerMode == .both {
+            self.dualLayout = DualViewportLayout.compute(
+                primarySize: primaryFormat.size,
+                secondarySize: secondaryFormat.size
+            )
+            setAspectRatio(width: dualLayout!.canvasSize.width, height: dualLayout!.canvasSize.height)
+        } else if isHybrid && self.hybridViewerMode == .secondary {
+            self.dualLayout = nil
+            setAspectRatio(width: secondaryFormat.size.width, height: secondaryFormat.size.height)
+        } else {
+            self.dualLayout = nil
+            setAspectRatio(width: primaryFormat.size.width, height: primaryFormat.size.height)
+        }
+
+        updateHybridButtonTitles()
+        updateHybridControlsVisibility()
+        applyZoomHostLayout()
+    }
+
+    private func updateHybridButtonTitles() {
+        let pSize = hybridPrimaryFormat.size
+        let sSize = hybridSecondaryFormat.size
+        hybridR1Btn.title = "R1 \(shortAspectLabel(for: pSize))"
+        hybridR2Btn.title = "R2 \(shortAspectLabel(for: sSize))"
+        hybridBothBtn.title = "Entrambi"
+
+        hybridR1Btn.isAccentActive = (hybridViewerMode == .primary)
+        hybridR2Btn.isAccentActive = (hybridViewerMode == .secondary)
+        hybridBothBtn.isAccentActive = (hybridViewerMode == .both)
+
+        let pTag = "R1 \(Int(pSize.width))×\(Int(pSize.height))"
+        let sTag = "R2 \(Int(sSize.width))×\(Int(sSize.height))"
+        let r1Active = (hybridActiveEditingSlot == .primary)
+        dualR1Badge.stringValue = r1Active ? "● \(pTag)" : "  \(pTag)"
+        dualR2Badge.stringValue = r1Active ? "  \(sTag)" : "● \(sTag)"
+        dualR1Badge.textColor = r1Active ? .systemCyan : NSColor(calibratedWhite: 0.78, alpha: 0.92)
+        dualR2Badge.textColor = r1Active ? NSColor(calibratedWhite: 0.78, alpha: 0.92) : .systemCyan
+
+        dualR1Overlay.layer?.borderColor = (r1Active ? NSColor.systemCyan : NSColor(calibratedWhite: 0.45, alpha: 0.55)).cgColor
+        dualR1Overlay.layer?.borderWidth = r1Active ? 2.0 : 1.0
+        dualR2Overlay.layer?.borderColor = (r1Active ? NSColor(calibratedWhite: 0.45, alpha: 0.55) : NSColor.systemCyan).cgColor
+        dualR2Overlay.layer?.borderWidth = r1Active ? 1.0 : 2.0
+    }
+
+    private func shortAspectLabel(for size: CGSize) -> String {
+        guard size.width > 0, size.height > 0 else { return "" }
+        let ratio = size.width / size.height
+        if abs(ratio - 16.0 / 9.0) < 0.05 { return "16:9" }
+        if abs(ratio - 9.0 / 16.0) < 0.05 { return "9:16" }
+        if abs(ratio - 1.0) < 0.05 { return "1:1" }
+        if abs(ratio - 3.0 / 2.0) < 0.05 { return "3:2" }
+        if abs(ratio - 4.0 / 5.0) < 0.05 { return "4:5" }
+        return "\(Int(size.width))×\(Int(size.height))"
+    }
+
+    private func updateHybridControlsVisibility() {
+        let showBar = isHybridMode && !isSourcePreviewActive && !isAlbumPreviewActive
+        hybridModeContainer.isHidden = !showBar
+        let showDual = showBar && (hybridViewerMode == .both)
+        dualR1Overlay.isHidden = !showDual
+        dualR2Overlay.isHidden = !showDual
+        if showDual {
+            updateDualOverlaysLayout()
+        }
+    }
+
+    private func updateDualOverlaysLayout() {
+        guard isHybridMode, hybridViewerMode == .both, !isSourcePreviewActive, !isAlbumPreviewActive else {
+            dualR1Overlay.isHidden = true
+            dualR2Overlay.isHidden = true
+            return
+        }
+        let layout = dualLayout ?? DualViewportLayout.compute(
+            primarySize: hybridPrimaryFormat.size,
+            secondarySize: hybridSecondaryFormat.size
+        )
+        let bw = videoFrameBox.bounds.width
+        let bh = videoFrameBox.bounds.height
+        guard bw > 1, bh > 1 else { return }
+
+        let pn = layout.primaryNormalizedRect
+        let sn = layout.secondaryNormalizedRect
+        dualR1Overlay.frame = CGRect(x: pn.minX * bw, y: pn.minY * bh, width: pn.width * bw, height: pn.height * bh)
+        dualR2Overlay.frame = CGRect(x: sn.minX * bw, y: sn.minY * bh, width: sn.width * bw, height: sn.height * bh)
+        dualR1Overlay.isHidden = false
+        dualR2Overlay.isHidden = false
+    }
+
+    private func handleDualViewerSingleClick(at pointInWorkspace: CGPoint) {
+        guard isHybridMode, hybridViewerMode == .both, !isSourcePreviewActive, !isAlbumPreviewActive else { return }
+        let ptInBox = videoFrameBox.convert(pointInWorkspace, from: workspaceView)
+        let selectedSlot: TimelineResolutionSlot?
+        if dualR1Overlay.frame.contains(ptInBox) {
+            selectedSlot = .primary
+        } else if dualR2Overlay.frame.contains(ptInBox) {
+            selectedSlot = .secondary
+        } else {
+            selectedSlot = nil
+        }
+        if let slot = selectedSlot, slot != hybridActiveEditingSlot {
+            hybridActiveEditingSlot = slot
+            updateHybridButtonTitles()
+            onHybridEditingSlotSelected?(slot)
+        }
+    }
+
+    @objc private func onHybridR1Clicked() {
+        guard hybridViewerMode != .primary else { return }
+        onHybridViewerModeSelected?(.primary)
+    }
+
+    @objc private func onHybridR2Clicked() {
+        guard hybridViewerMode != .secondary else { return }
+        onHybridViewerModeSelected?(.secondary)
+    }
+
+    @objc private func onHybridBothClicked() {
+        guard hybridViewerMode != .both else { return }
+        onHybridViewerModeSelected?(.both)
+    }
+
     public func updateTimeDisplay() {
         guard !isAlbumPreviewActive else { return }
         timecodeLabel.stringValue = playbackController.formattedCurrentTime
@@ -847,6 +1072,7 @@ public final class PlayerViewController: NSViewController {
 
         albumFrameOverlay.isHidden = false
         updateProxyUI()
+        updateHybridControlsVisibility()
 
         guard let block = block else {
             albumFrameOverlay.image = nil
@@ -950,6 +1176,7 @@ public final class PlayerViewController: NSViewController {
         stepForwardButton.alphaValue = 1.0
 
         updateProxyUI()
+        updateHybridControlsVisibility()
         if let size = timelineFormatSize {
             updateAspectRatio(formatSize: size)
             setViewerZoomFit()
@@ -1405,6 +1632,7 @@ public final class PlayerViewController: NSViewController {
         sourceScrubBar.isHidden = false
         zoomButton.isHidden = true
         proxyBadgeLabel.isHidden = true
+        updateHybridControlsVisibility()
 
         if !isAvailable {
             sourcePlayer = nil
@@ -1557,6 +1785,7 @@ public final class PlayerViewController: NSViewController {
         sourceScrubBar.isHidden = false
         zoomButton.isHidden = true
         proxyBadgeLabel.isHidden = true
+        updateHybridControlsVisibility()
         sourceOfflineOverlay.isHidden = true
         sourceAudioPlaceholder.isHidden = true
         sourcePlayerView.isHidden = false
@@ -1712,6 +1941,7 @@ public final class PlayerViewController: NSViewController {
         zoomButton.isHidden = false
         updateProxyUI()
         updatePlaybackSpeedBadge()
+        updateHybridControlsVisibility()
     }
 
     private func cleanupSourcePlayerObservers() {
@@ -2023,6 +2253,7 @@ private final class ViewerZoomInteractionView: NSView {
     var onScrollZoom: ((CGFloat, CGPoint, Bool) -> Void)?
     var onPanDelta: ((CGFloat, CGFloat) -> Void)?
     var onDoubleClickReset: (() -> Void)?
+    var onSingleClick: ((CGPoint) -> Void)?
     var isPanEnabled: Bool = false {
         didSet {
             if isPanEnabled != oldValue {
@@ -2033,6 +2264,8 @@ private final class ViewerZoomInteractionView: NSView {
 
     private var isDraggingPan = false
     private var lastDragScreenPoint: CGPoint = .zero
+    private var mouseDownLocalPoint: CGPoint = .zero
+    private var didDragSinceMouseDown = false
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
@@ -2052,6 +2285,8 @@ private final class ViewerZoomInteractionView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        mouseDownLocalPoint = convert(event.locationInWindow, from: nil)
+        didDragSinceMouseDown = false
         if event.clickCount == 2 {
             onDoubleClickReset?()
             return
@@ -2066,6 +2301,10 @@ private final class ViewerZoomInteractionView: NSView {
     }
 
     override func mouseDragged(with event: NSEvent) {
+        let local = convert(event.locationInWindow, from: nil)
+        if hypot(local.x - mouseDownLocalPoint.x, local.y - mouseDownLocalPoint.y) > 3.0 {
+            didDragSinceMouseDown = true
+        }
         guard isDraggingPan else {
             super.mouseDragged(with: event)
             return
@@ -2078,6 +2317,8 @@ private final class ViewerZoomInteractionView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        let wasSimpleClick = (!didDragSinceMouseDown && event.clickCount == 1)
+        let clickPt = mouseDownLocalPoint
         if isDraggingPan {
             isDraggingPan = false
             if isPanEnabled {
@@ -2085,7 +2326,13 @@ private final class ViewerZoomInteractionView: NSView {
             } else {
                 NSCursor.arrow.set()
             }
+            if wasSimpleClick {
+                onSingleClick?(clickPt)
+            }
             return
+        }
+        if wasSimpleClick {
+            onSingleClick?(clickPt)
         }
         super.mouseUp(with: event)
     }

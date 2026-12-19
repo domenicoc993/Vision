@@ -3282,17 +3282,25 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
     private func showTimelineSettingsDialog(for timeline: TimelineModel) {
         delegate?.didActivateSection(.mediaPool)
         let oldFps = timeline.format.fps
-        if let updatedFormat = TimelineSettingsDialog.runModal(for: timeline, on: view.window) {
-            let conv = timeline.applyFormatConversion(to: updatedFormat)
+        if let settings = TimelineSettingsDialog.runModalWithHybrid(for: timeline, on: view.window) {
+            let conv = timeline.applyHybridSettings(
+                primaryFormat: settings.primaryFormat,
+                isHybridMode: settings.isHybridMode,
+                secondaryFormat: settings.secondaryFormat,
+                secondaryDefaultScaling: settings.secondaryDefaultScaling
+            )
             delegate?.didUpdateTimelineFormat(timeline)
             refreshMediaPoolDisplay()
+            let hybridInfo = settings.isHybridMode
+                ? " | IBRIDA R2 \(Int(timeline.effectiveSecondaryFormat.size.width))×\(Int(timeline.effectiveSecondaryFormat.size.height)) (\(settings.secondaryDefaultScaling.shortLabel))"
+                : ""
             if conv.fpsChanged {
                 DebugLogger.shared.log(
-                    "Conversione timeline '\(timeline.name)': \(TimelineModel.formatFPSLabel(oldFps)) -> \(TimelineModel.formatFPSLabel(updatedFormat.fps))fps (\(conv.adjustedClips) clip riallineate) | \(updatedFormat.name).",
+                    "Conversione timeline '\(timeline.name)': \(TimelineModel.formatFPSLabel(oldFps)) -> \(TimelineModel.formatFPSLabel(settings.primaryFormat.fps))fps (\(conv.adjustedClips) clip riallineate) | \(settings.primaryFormat.name)\(hybridInfo).",
                     level: .info
                 )
             } else {
-                DebugLogger.shared.log("Impostazioni timeline '\(timeline.name)' aggiornate: \(updatedFormat.name) (\(updatedFormat.fps) fps)", level: .info)
+                DebugLogger.shared.log("Impostazioni timeline '\(timeline.name)' aggiornate: \(settings.primaryFormat.name) (\(settings.primaryFormat.fps) fps)\(hybridInfo)", level: .info)
             }
         }
     }
@@ -4685,8 +4693,17 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
             case "Resolution":
                 switch listItem {
                 case .timeline(let tl, _):
-                    textField?.stringValue = tl.isSelection ? "1V+1A" : "\(Int(tl.format.size.width))×\(Int(tl.format.size.height))"
-                    textField?.textColor = .secondaryLabelColor
+                    if tl.isSelection {
+                        textField?.stringValue = "1V+1A"
+                        textField?.textColor = .secondaryLabelColor
+                    } else if tl.isHybridMode {
+                        let s = tl.effectiveSecondaryFormat.size
+                        textField?.stringValue = "IBRIDA \(Int(tl.format.size.width))×\(Int(tl.format.size.height)) + \(Int(s.width))×\(Int(s.height))"
+                        textField?.textColor = .systemCyan
+                    } else {
+                        textField?.stringValue = "\(Int(tl.format.size.width))×\(Int(tl.format.size.height))"
+                        textField?.textColor = .secondaryLabelColor
+                    }
                 case .media(let m):
                     textField?.stringValue = (m.hasVideo && m.resolution.width > 0)
                         ? "\(Int(m.resolution.width))×\(Int(m.resolution.height))"

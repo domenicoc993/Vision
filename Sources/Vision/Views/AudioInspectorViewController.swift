@@ -8,6 +8,7 @@ private final class FlippedDocumentView: NSView {
 /// Pannello laterale stile DaVinci Resolve Inspector per Colore (ACEScct Exposure / WB Linear + Resolve .drx) e Audio (Volume / Fade).
 public final class AudioInspectorViewController: NSViewController, NSTextFieldDelegate {
     private enum InspectorTab {
+        case video
         case color
         case audio
     }
@@ -18,13 +19,17 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
     public var currentPlayheadProvider: (() -> CMTime)?
     public var onLivePreviewChanged: (() -> Void)?
     public var onLiveColorPreviewChanged: (([UUID]) -> Void)?
+    public var onLiveTransformPreviewChanged: (([UUID], TimelineResolutionSlot) -> Void)?
     public var onCommittedEdit: ((String) -> Void)?
     public var onCommittedColorEdit: ((String) -> Void)?
+    public var onCommittedTransformEdit: ((String) -> Void)?
+    public var onHybridEditingSlotChanged: ((TimelineResolutionSlot) -> Void)?
     public var onCloseRequested: (() -> Void)?
 
     private var activeTab: InspectorTab = .color
     private let headerTitleLabel = NSTextField(labelWithString: "Inspector")
     private let closeButton = FlatButton(title: "✕")
+    private let videoTabBtn = FlatButton(title: "Video")
     private let colorTabBtn = FlatButton(title: "Colore")
     private let audioTabBtn = FlatButton(title: "Audio")
     private let clipNameLabel = NSTextField(labelWithString: "Nessuna clip selezionata")
@@ -102,6 +107,65 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
     private let resolveChooseDRXBtn = FlatButton(title: "Scegli .drx...")
     private let resolveClearDRXBtn = FlatButton(title: "✕")
 
+    // Video Transform & Scaling controls (Resolve style + Hybrid R1/R2)
+    private let videoControlsStack = NSStackView()
+    private let hybridSlotCard = NSView()
+    private let videoSlotR1Btn = FlatButton(title: "R1")
+    private let videoSlotR2Btn = FlatButton(title: "R2")
+    private let videoCopyCrossSlotBtn = FlatButton(title: "Copia R1 → R2")
+
+    private let scalingDropdown = VisionDropdownButton()
+    private let resetScalingBtn = FlatButton(title: "↺")
+
+    private let zoomXValueLabel = NSTextField(labelWithString: "1.00×")
+    private let zoomXSlider = VisionSlider(value: 1.0, minValue: 0.10, maxValue: 5.0, defaultValue: 1.0)
+    private let resetZoomXBtn = FlatButton(title: "↺")
+    private let zoomLinkBtn = FlatButton(title: "🔗")
+    private let zoomYValueLabel = NSTextField(labelWithString: "1.00×")
+    private let zoomYSlider = VisionSlider(value: 1.0, minValue: 0.10, maxValue: 5.0, defaultValue: 1.0)
+    private let resetZoomYBtn = FlatButton(title: "↺")
+
+    private let posXValueLabel = NSTextField(labelWithString: "0 px")
+    private let posXSlider = VisionSlider(value: 0.0, minValue: -2000.0, maxValue: 2000.0, defaultValue: 0.0)
+    private let resetPosXBtn = FlatButton(title: "↺")
+    private let posYValueLabel = NSTextField(labelWithString: "0 px")
+    private let posYSlider = VisionSlider(value: 0.0, minValue: -2000.0, maxValue: 2000.0, defaultValue: 0.0)
+    private let resetPosYBtn = FlatButton(title: "↺")
+
+    private let rotValueLabel = NSTextField(labelWithString: "0.0°")
+    private let rotSlider = VisionSlider(value: 0.0, minValue: -180.0, maxValue: 180.0, defaultValue: 0.0)
+    private let resetRotBtn = FlatButton(title: "↺")
+    private let rotMinus90Btn = FlatButton(title: "−90°")
+    private let rotPlus90Btn = FlatButton(title: "+90°")
+
+    private let anchorXValueLabel = NSTextField(labelWithString: "0 px")
+    private let anchorXSlider = VisionSlider(value: 0.0, minValue: -1000.0, maxValue: 1000.0, defaultValue: 0.0)
+    private let resetAnchorXBtn = FlatButton(title: "↺")
+    private let anchorYValueLabel = NSTextField(labelWithString: "0 px")
+    private let anchorYSlider = VisionSlider(value: 0.0, minValue: -1000.0, maxValue: 1000.0, defaultValue: 0.0)
+    private let resetAnchorYBtn = FlatButton(title: "↺")
+
+    private let flipHBtn = FlatButton(title: "Flip H")
+    private let flipVBtn = FlatButton(title: "Flip V")
+
+    private let cropLeftValueLabel = NSTextField(labelWithString: "0.0%")
+    private let cropLeftSlider = VisionSlider(value: 0.0, minValue: 0.0, maxValue: 49.5, defaultValue: 0.0)
+    private let resetCropLeftBtn = FlatButton(title: "↺")
+    private let cropRightValueLabel = NSTextField(labelWithString: "0.0%")
+    private let cropRightSlider = VisionSlider(value: 0.0, minValue: 0.0, maxValue: 49.5, defaultValue: 0.0)
+    private let resetCropRightBtn = FlatButton(title: "↺")
+    private let cropTopValueLabel = NSTextField(labelWithString: "0.0%")
+    private let cropTopSlider = VisionSlider(value: 0.0, minValue: 0.0, maxValue: 49.5, defaultValue: 0.0)
+    private let resetCropTopBtn = FlatButton(title: "↺")
+    private let cropBottomValueLabel = NSTextField(labelWithString: "0.0%")
+    private let cropBottomSlider = VisionSlider(value: 0.0, minValue: 0.0, maxValue: 49.5, defaultValue: 0.0)
+    private let resetCropBottomBtn = FlatButton(title: "↺")
+    private let resetCropAllBtn = FlatButton(title: "Reset Crop")
+
+    private let copyTransformBtn = FlatButton(title: "Copia")
+    private let pasteTransformBtn = FlatButton(title: "Incolla")
+    private let resetVideoTransformBtn = FlatButton(title: "Reset Video")
+
     private let contentScroll = NSScrollView()
     private let controlsStack = NSStackView()
     private let colorControlsStack = NSStackView()
@@ -114,14 +178,17 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
     private var colorClipboardObserver: Any?
     private var colorMemoryObserver: Any?
     private var scopeVisibilityObserver: Any?
+    private var transformClipboardObserver: Any?
     private var docViewBottomColorConstraint: NSLayoutConstraint?
     private var colorStackTopToScopeConstraint: NSLayoutConstraint?
     private var emptyHintTopToScopeConstraint: NSLayoutConstraint?
+    private var emptyHintTopToDocConstraint: NSLayoutConstraint?
 
     deinit {
         if let obs = colorClipboardObserver { NotificationCenter.default.removeObserver(obs) }
         if let obs = colorMemoryObserver { NotificationCenter.default.removeObserver(obs) }
         if let obs = scopeVisibilityObserver { NotificationCenter.default.removeObserver(obs) }
+        if let obs = transformClipboardObserver { NotificationCenter.default.removeObserver(obs) }
         LUTEngine.shared.endTemporaryWBSatBoost()
     }
 
@@ -186,6 +253,11 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         colorControlsStack.alignment = .leading
         colorControlsStack.spacing = 10
 
+        videoControlsStack.translatesAutoresizingMaskIntoConstraints = false
+        videoControlsStack.orientation = .vertical
+        videoControlsStack.alignment = .leading
+        videoControlsStack.spacing = 10
+
         resolveConfigCard.translatesAutoresizingMaskIntoConstraints = false
         resolveConfigCard.wantsLayer = true
         resolveConfigCard.layer?.backgroundColor = NSColor(calibratedWhite: 0.12, alpha: 1.0).cgColor
@@ -193,14 +265,17 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         resolveConfigCard.layer?.borderWidth = 1.0
         resolveConfigCard.layer?.cornerRadius = 6
 
-        // Tab switcher pill (Colore | Audio)
-        let tabBar = NSStackView(views: [colorTabBtn, audioTabBtn])
+        // Tab switcher pill (Video | Colore | Audio)
+        let tabBar = NSStackView(views: [videoTabBtn, colorTabBtn, audioTabBtn])
         tabBar.translatesAutoresizingMaskIntoConstraints = false
         tabBar.orientation = .horizontal
         tabBar.distribution = .fillEqually
         tabBar.spacing = 6
+        videoTabBtn.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
         colorTabBtn.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
         audioTabBtn.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        videoTabBtn.target = self
+        videoTabBtn.action = #selector(onVideoTabClicked)
         colorTabBtn.target = self
         colorTabBtn.action = #selector(onColorTabClicked)
         audioTabBtn.target = self
@@ -228,12 +303,14 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         docView.addSubview(vectorscopeCard)
         docView.addSubview(controlsStack)
         docView.addSubview(colorControlsStack)
+        docView.addSubview(videoControlsStack)
         docView.addSubview(emptyHintLabel)
         docView.addSubview(resolveConfigCard)
 
         setupVectorscopeCard()
         setupControls()
         setupColorControls()
+        setupVideoControls()
         setupResolveConfigCard()
 
         colorClipboardObserver = NotificationCenter.default.addObserver(
@@ -257,11 +334,25 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         ) { [weak self] _ in
             self?.refreshVectorscopeCardLayout()
         }
+        transformClipboardObserver = NotificationCenter.default.addObserver(
+            forName: VideoTransformClipboard.changedNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.updateTransformClipboardButtons()
+        }
 
         emptyHintLabel.translatesAutoresizingMaskIntoConstraints = false
         emptyHintLabel.font = NSFont.systemFont(ofSize: 11, weight: .regular)
         emptyHintLabel.textColor = NSColor(calibratedWhite: 0.56, alpha: 1.0)
         emptyHintLabel.isHidden = true
+
+        let emptyToScope = emptyHintLabel.topAnchor.constraint(equalTo: vectorscopeCard.bottomAnchor, constant: 10)
+        let emptyToDoc = emptyHintLabel.topAnchor.constraint(equalTo: docView.topAnchor, constant: 10)
+        self.emptyHintTopToScopeConstraint = emptyToScope
+        self.emptyHintTopToDocConstraint = emptyToDoc
+        emptyToScope.isActive = true
+        emptyToDoc.isActive = false
 
         NSLayoutConstraint.activate([
             leftDivider.topAnchor.constraint(equalTo: root.topAnchor),
@@ -321,14 +412,18 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
             controlsStack.leadingAnchor.constraint(equalTo: docView.leadingAnchor, constant: 12),
             controlsStack.trailingAnchor.constraint(equalTo: docView.trailingAnchor, constant: -12),
 
+            videoControlsStack.topAnchor.constraint(equalTo: docView.topAnchor, constant: 2),
+            videoControlsStack.leadingAnchor.constraint(equalTo: docView.leadingAnchor, constant: 12),
+            videoControlsStack.trailingAnchor.constraint(equalTo: docView.trailingAnchor, constant: -12),
+
             colorControlsStack.topAnchor.constraint(equalTo: vectorscopeCard.bottomAnchor, constant: 10),
             colorControlsStack.leadingAnchor.constraint(equalTo: docView.leadingAnchor, constant: 12),
             colorControlsStack.trailingAnchor.constraint(equalTo: docView.trailingAnchor, constant: -12),
 
-            emptyHintLabel.topAnchor.constraint(equalTo: vectorscopeCard.bottomAnchor, constant: 10),
             emptyHintLabel.leadingAnchor.constraint(equalTo: docView.leadingAnchor, constant: 12),
             emptyHintLabel.trailingAnchor.constraint(equalTo: docView.trailingAnchor, constant: -12),
             docView.bottomAnchor.constraint(greaterThanOrEqualTo: controlsStack.bottomAnchor, constant: 14),
+            docView.bottomAnchor.constraint(greaterThanOrEqualTo: videoControlsStack.bottomAnchor, constant: 14),
 
             resolveConfigCard.topAnchor.constraint(greaterThanOrEqualTo: colorControlsStack.bottomAnchor, constant: 12),
             resolveConfigCard.topAnchor.constraint(greaterThanOrEqualTo: emptyHintLabel.bottomAnchor, constant: 12),
@@ -339,6 +434,7 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
 
         refreshVectorscopeCardLayout()
         updatePropagationButtons()
+        updateTransformClipboardButtons()
         self.view = root
         refreshFromModel()
     }
@@ -966,7 +1062,12 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         // Non sovrascrivere i controlli mentre l'utente sta trascinando uno slider dell'Inspector
         if volumeSlider.isTrackingDrag || fadeInSlider.isTrackingDrag || fadeOutSlider.isTrackingDrag ||
            exposureSlider.isTrackingDrag || wbTempSlider.isTrackingDrag || wbTintSlider.isTrackingDrag ||
-           hsvSatSlider.isTrackingDrag || conLumSlider.isTrackingDrag || conNormSlider.isTrackingDrag {
+           hsvSatSlider.isTrackingDrag || conLumSlider.isTrackingDrag || conNormSlider.isTrackingDrag ||
+           zoomXSlider.isTrackingDrag || zoomYSlider.isTrackingDrag ||
+           posXSlider.isTrackingDrag || posYSlider.isTrackingDrag ||
+           rotSlider.isTrackingDrag || anchorXSlider.isTrackingDrag || anchorYSlider.isTrackingDrag ||
+           cropLeftSlider.isTrackingDrag || cropRightSlider.isTrackingDrag ||
+           cropTopSlider.isTrackingDrag || cropBottomSlider.isTrackingDrag {
             return
         }
 
@@ -975,7 +1076,11 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
             activeTargetVideoClipIds = []
             controlsStack.isHidden = true
             colorControlsStack.isHidden = true
+            videoControlsStack.isHidden = true
+            vectorscopeCard.isHidden = (activeTab != .color)
             resolveConfigCard.isHidden = (activeTab != .color)
+            emptyHintTopToScopeConstraint?.isActive = (activeTab == .color)
+            emptyHintTopToDocConstraint?.isActive = (activeTab != .color)
             emptyHintLabel.isHidden = false
             clipNameLabel.stringValue = "Nessuna clip selezionata"
             clipInfoLabel.stringValue = ""
@@ -991,13 +1096,87 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
 
         // Auto-select appropriate tab when only one media type is resolved
         if activeTab == .audio && audioClips.isEmpty && !videoClips.isEmpty {
-            activeTab = .color
-        } else if activeTab == .color && videoClips.isEmpty && !audioClips.isEmpty {
+            activeTab = .video
+        } else if (activeTab == .color || activeTab == .video) && videoClips.isEmpty && !audioClips.isEmpty {
             activeTab = .audio
         }
         updateTabButtonsUI()
 
+        emptyHintTopToScopeConstraint?.isActive = (activeTab == .color)
+        emptyHintTopToDocConstraint?.isActive = (activeTab != .color)
+
+        if activeTab == .video {
+            vectorscopeCard.isHidden = true
+            colorControlsStack.isHidden = true
+            controlsStack.isHidden = true
+            resolveConfigCard.isHidden = true
+
+            guard let first = videoClips.first else {
+                videoControlsStack.isHidden = true
+                emptyHintLabel.stringValue = "Seleziona una clip video (o posiziona la testina su V1) per regolare Scaling, Zoom, Posizione, Rotazione, Flip e Ritaglio."
+                emptyHintLabel.isHidden = false
+                clipNameLabel.stringValue = "Nessuna clip video selezionata"
+                clipInfoLabel.stringValue = "Seleziona una clip in timeline"
+                updateTransformClipboardButtons()
+                return
+            }
+
+            videoControlsStack.isHidden = false
+            emptyHintLabel.isHidden = true
+
+            let slot: TimelineResolutionSlot = model.isHybridMode ? model.activeEditingSlot : .primary
+            let slotFmt = model.format(for: slot)
+            let slotLabel = model.isHybridMode
+                ? " • \(slot.shortTag) \(Int(slotFmt.size.width))×\(Int(slotFmt.size.height))"
+                : ""
+
+            if videoClips.count == 1 {
+                clipNameLabel.stringValue = first.mediaItem.name
+                let dur = CMTimeGetSeconds(first.duration)
+                clipInfoLabel.stringValue = String(format: "Traccia V%d • Durata %.2fs%@", first.trackIndex + 1, dur, slotLabel)
+            } else {
+                clipNameLabel.stringValue = "\(videoClips.count) clip video selezionate"
+                clipInfoLabel.stringValue = "Trasformazione simultanea\(slotLabel)"
+            }
+
+            hybridSlotCard.isHidden = !model.isHybridMode
+            if model.isHybridMode {
+                let pFmt = model.format(for: .primary)
+                let sFmt = model.format(for: .secondary)
+                videoSlotR1Btn.title = "R1 \(Int(pFmt.size.width))×\(Int(pFmt.size.height))"
+                videoSlotR2Btn.title = "R2 \(Int(sFmt.size.width))×\(Int(sFmt.size.height))"
+                videoSlotR1Btn.isAccentActive = (slot == .primary)
+                videoSlotR2Btn.isAccentActive = (slot == .secondary)
+                videoCopyCrossSlotBtn.title = (slot == .primary) ? "Copia R1 → R2" : "Copia R2 → R1"
+            }
+
+            let t = model.resolvedTransform(for: first, slot: slot)
+            isRefreshingUI = true
+            if let sIdx = ClipScalingMode.allCases.firstIndex(of: t.scalingMode) {
+                scalingDropdown.selectItem(at: sIdx)
+            }
+            zoomXSlider.doubleValue = max(0.10, min(5.0, t.zoomX))
+            zoomYSlider.doubleValue = max(0.10, min(5.0, t.zoomY))
+            zoomLinkBtn.isAccentActive = t.linkZoom
+            posXSlider.doubleValue = max(-2000.0, min(2000.0, t.positionX))
+            posYSlider.doubleValue = max(-2000.0, min(2000.0, t.positionY))
+            rotSlider.doubleValue = max(-180.0, min(180.0, t.rotationDegrees))
+            anchorXSlider.doubleValue = max(-1000.0, min(1000.0, t.anchorX))
+            anchorYSlider.doubleValue = max(-1000.0, min(1000.0, t.anchorY))
+            flipHBtn.isAccentActive = t.flipHorizontal
+            flipVBtn.isAccentActive = t.flipVertical
+            cropLeftSlider.doubleValue = max(0.0, min(49.5, t.cropLeft))
+            cropRightSlider.doubleValue = max(0.0, min(49.5, t.cropRight))
+            cropTopSlider.doubleValue = max(0.0, min(49.5, t.cropTop))
+            cropBottomSlider.doubleValue = max(0.0, min(49.5, t.cropBottom))
+            updateVideoReadouts(from: t)
+            updateTransformClipboardButtons()
+            isRefreshingUI = false
+            return
+        }
+
         if activeTab == .color {
+            videoControlsStack.isHidden = true
             vectorscopeCard.isHidden = false
             controlsStack.isHidden = true
             resolveConfigCard.isHidden = false
@@ -1044,6 +1223,7 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         }
 
         // Audio tab
+        videoControlsStack.isHidden = true
         vectorscopeCard.isHidden = true
         colorControlsStack.isHidden = true
         resolveConfigCard.isHidden = true
@@ -1083,8 +1263,14 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
     }
 
     private func updateTabButtonsUI() {
+        videoTabBtn.isAccentActive = (activeTab == .video)
         colorTabBtn.isAccentActive = (activeTab == .color)
         audioTabBtn.isAccentActive = (activeTab == .audio)
+    }
+
+    @objc private func onVideoTabClicked() {
+        activeTab = .video
+        refreshFromModel()
     }
 
     @objc private func onColorTabClicked() {
@@ -1638,5 +1824,686 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         cfg.drxPath = nil
         DaVinciResolveBridge.colorConfig = cfg
         refreshResolveConfigCard()
+    }
+
+    // MARK: - Video Inspector (Transform, Scaling, Crop & Hybrid Slot)
+
+    private var currentVideoSlot: TimelineResolutionSlot {
+        guard let model = timelineModel, model.isHybridMode else { return .primary }
+        return model.activeEditingSlot
+    }
+
+    private func makeVideoCard(title: String) -> (card: NSView, body: NSStackView) {
+        let card = NSView()
+        card.translatesAutoresizingMaskIntoConstraints = false
+        card.wantsLayer = true
+        card.layer?.backgroundColor = NSColor(calibratedWhite: 0.12, alpha: 1.0).cgColor
+        card.layer?.borderColor = NSColor(calibratedWhite: 0.20, alpha: 1.0).cgColor
+        card.layer?.borderWidth = 1.0
+        card.layer?.cornerRadius = 6
+
+        let titleLbl = NSTextField(labelWithString: title)
+        titleLbl.translatesAutoresizingMaskIntoConstraints = false
+        titleLbl.font = NSFont.systemFont(ofSize: 9.5, weight: .bold)
+        titleLbl.textColor = NSColor(calibratedWhite: 0.62, alpha: 1.0)
+        card.addSubview(titleLbl)
+
+        let body = NSStackView()
+        body.translatesAutoresizingMaskIntoConstraints = false
+        body.orientation = .vertical
+        body.alignment = .leading
+        body.spacing = 8
+        card.addSubview(body)
+
+        NSLayoutConstraint.activate([
+            titleLbl.topAnchor.constraint(equalTo: card.topAnchor, constant: 8),
+            titleLbl.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
+            titleLbl.trailingAnchor.constraint(lessThanOrEqualTo: card.trailingAnchor, constant: -10),
+
+            body.topAnchor.constraint(equalTo: titleLbl.bottomAnchor, constant: 8),
+            body.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
+            body.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
+            body.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -10)
+        ])
+        return (card, body)
+    }
+
+    private func makeCompactSliderRow(
+        label: String,
+        valueLabel: NSTextField,
+        slider: VisionSlider,
+        resetButton: FlatButton,
+        extraButton: FlatButton? = nil,
+        action: Selector,
+        commitTitle: String,
+        resetAction: Selector
+    ) -> NSView {
+        let row = NSView()
+        row.translatesAutoresizingMaskIntoConstraints = false
+
+        let lbl = NSTextField(labelWithString: label)
+        lbl.translatesAutoresizingMaskIntoConstraints = false
+        lbl.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
+        lbl.textColor = NSColor(calibratedWhite: 0.78, alpha: 1.0)
+        row.addSubview(lbl)
+
+        valueLabel.translatesAutoresizingMaskIntoConstraints = false
+        valueLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
+        valueLabel.textColor = .white
+        valueLabel.alignment = .right
+        row.addSubview(valueLabel)
+
+        resetButton.translatesAutoresizingMaskIntoConstraints = false
+        resetButton.font = NSFont.systemFont(ofSize: 10, weight: .bold)
+        resetButton.target = self
+        resetButton.action = resetAction
+        row.addSubview(resetButton)
+
+        slider.translatesAutoresizingMaskIntoConstraints = false
+        slider.controlSize = .small
+        slider.isContinuous = true
+        slider.target = self
+        slider.action = action
+        slider.onDragEnded = { [weak self] in
+            self?.commitVideoTransformEnd(commitTitle)
+        }
+        slider.onDoubleClickReset = { [weak self] _ in
+            guard let self = self else { return }
+            self.perform(resetAction)
+        }
+        row.addSubview(slider)
+
+        var constraints: [NSLayoutConstraint] = [
+            lbl.topAnchor.constraint(equalTo: row.topAnchor),
+            lbl.leadingAnchor.constraint(equalTo: row.leadingAnchor),
+
+            resetButton.centerYAnchor.constraint(equalTo: lbl.centerYAnchor),
+            resetButton.trailingAnchor.constraint(equalTo: row.trailingAnchor),
+            resetButton.widthAnchor.constraint(equalToConstant: 20),
+            resetButton.heightAnchor.constraint(equalToConstant: 18),
+
+            slider.topAnchor.constraint(equalTo: lbl.bottomAnchor, constant: 4),
+            slider.leadingAnchor.constraint(equalTo: row.leadingAnchor),
+            slider.trailingAnchor.constraint(equalTo: row.trailingAnchor),
+            slider.bottomAnchor.constraint(equalTo: row.bottomAnchor)
+        ]
+
+        if let extra = extraButton {
+            extra.translatesAutoresizingMaskIntoConstraints = false
+            extra.font = NSFont.systemFont(ofSize: 10, weight: .semibold)
+            row.addSubview(extra)
+            constraints.append(contentsOf: [
+                extra.centerYAnchor.constraint(equalTo: lbl.centerYAnchor),
+                extra.trailingAnchor.constraint(equalTo: resetButton.leadingAnchor, constant: -4),
+                extra.heightAnchor.constraint(equalToConstant: 18),
+                valueLabel.centerYAnchor.constraint(equalTo: lbl.centerYAnchor),
+                valueLabel.trailingAnchor.constraint(equalTo: extra.leadingAnchor, constant: -6)
+            ])
+        } else {
+            constraints.append(contentsOf: [
+                valueLabel.centerYAnchor.constraint(equalTo: lbl.centerYAnchor),
+                valueLabel.trailingAnchor.constraint(equalTo: resetButton.leadingAnchor, constant: -6)
+            ])
+        }
+
+        NSLayoutConstraint.activate(constraints)
+        return row
+    }
+
+    private func setupVideoControls() {
+        // 1) Hybrid Resolution Slot Switcher (shown only when model.isHybridMode)
+        hybridSlotCard.translatesAutoresizingMaskIntoConstraints = false
+        hybridSlotCard.wantsLayer = true
+        hybridSlotCard.layer?.backgroundColor = NSColor(calibratedWhite: 0.12, alpha: 1.0).cgColor
+        hybridSlotCard.layer?.borderColor = NSColor.systemCyan.withAlphaComponent(0.35).cgColor
+        hybridSlotCard.layer?.borderWidth = 1.0
+        hybridSlotCard.layer?.cornerRadius = 6
+
+        let slotTitle = NSTextField(labelWithString: "PROFILO TIMELINE IBRIDA")
+        slotTitle.translatesAutoresizingMaskIntoConstraints = false
+        slotTitle.font = NSFont.systemFont(ofSize: 9.5, weight: .bold)
+        slotTitle.textColor = .systemCyan
+        hybridSlotCard.addSubview(slotTitle)
+
+        videoSlotR1Btn.font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
+        videoSlotR2Btn.font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
+        videoSlotR1Btn.target = self
+        videoSlotR1Btn.action = #selector(onVideoSlotR1Clicked)
+        videoSlotR2Btn.target = self
+        videoSlotR2Btn.action = #selector(onVideoSlotR2Clicked)
+
+        let slotRow = NSStackView(views: [videoSlotR1Btn, videoSlotR2Btn])
+        slotRow.translatesAutoresizingMaskIntoConstraints = false
+        slotRow.orientation = .horizontal
+        slotRow.distribution = .fillEqually
+        slotRow.spacing = 6
+        hybridSlotCard.addSubview(slotRow)
+
+        videoCopyCrossSlotBtn.translatesAutoresizingMaskIntoConstraints = false
+        videoCopyCrossSlotBtn.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+        videoCopyCrossSlotBtn.target = self
+        videoCopyCrossSlotBtn.action = #selector(onCopyCrossSlotClicked)
+        hybridSlotCard.addSubview(videoCopyCrossSlotBtn)
+
+        NSLayoutConstraint.activate([
+            slotTitle.topAnchor.constraint(equalTo: hybridSlotCard.topAnchor, constant: 8),
+            slotTitle.leadingAnchor.constraint(equalTo: hybridSlotCard.leadingAnchor, constant: 10),
+
+            slotRow.topAnchor.constraint(equalTo: slotTitle.bottomAnchor, constant: 6),
+            slotRow.leadingAnchor.constraint(equalTo: hybridSlotCard.leadingAnchor, constant: 10),
+            slotRow.trailingAnchor.constraint(equalTo: hybridSlotCard.trailingAnchor, constant: -10),
+            slotRow.heightAnchor.constraint(equalToConstant: 24),
+
+            videoCopyCrossSlotBtn.topAnchor.constraint(equalTo: slotRow.bottomAnchor, constant: 6),
+            videoCopyCrossSlotBtn.leadingAnchor.constraint(equalTo: hybridSlotCard.leadingAnchor, constant: 10),
+            videoCopyCrossSlotBtn.trailingAnchor.constraint(equalTo: hybridSlotCard.trailingAnchor, constant: -10),
+            videoCopyCrossSlotBtn.heightAnchor.constraint(equalToConstant: 22),
+            videoCopyCrossSlotBtn.bottomAnchor.constraint(equalTo: hybridSlotCard.bottomAnchor, constant: -9)
+        ])
+
+        // 2) Scaling Card (Resolve Retime & Scaling)
+        let (scalingCard, scalingBody) = makeVideoCard(title: "SCALING (STILE RESOLVE)")
+        scalingDropdown.translatesAutoresizingMaskIntoConstraints = false
+        for mode in ClipScalingMode.allCases {
+            scalingDropdown.addItem(withTitle: mode.displayName)
+        }
+        scalingDropdown.onSelectionChanged = { [weak self] idx, _ in
+            self?.onScalingModeSelected(index: idx)
+        }
+        resetScalingBtn.translatesAutoresizingMaskIntoConstraints = false
+        resetScalingBtn.font = NSFont.systemFont(ofSize: 10, weight: .bold)
+        resetScalingBtn.toolTip = "Ripristina scaling predefinito"
+        resetScalingBtn.target = self
+        resetScalingBtn.action = #selector(onResetScalingClicked)
+
+        let scalingRow = NSStackView(views: [scalingDropdown, resetScalingBtn])
+        scalingRow.translatesAutoresizingMaskIntoConstraints = false
+        scalingRow.orientation = .horizontal
+        scalingRow.spacing = 6
+        scalingRow.alignment = .centerY
+        scalingBody.addArrangedSubview(scalingRow)
+        NSLayoutConstraint.activate([
+            scalingRow.widthAnchor.constraint(equalTo: scalingBody.widthAnchor),
+            resetScalingBtn.widthAnchor.constraint(equalToConstant: 22),
+            resetScalingBtn.heightAnchor.constraint(equalToConstant: 22)
+        ])
+
+        // 3) Transform Card
+        let (transformCard, transformBody) = makeVideoCard(title: "TRASFORMAZIONE")
+        zoomLinkBtn.toolTip = "Collega/Scollega Zoom X e Y"
+        zoomLinkBtn.target = self
+        zoomLinkBtn.action = #selector(onToggleZoomLinkClicked)
+
+        let zXRow = makeCompactSliderRow(
+            label: "Zoom X",
+            valueLabel: zoomXValueLabel,
+            slider: zoomXSlider,
+            resetButton: resetZoomXBtn,
+            extraButton: zoomLinkBtn,
+            action: #selector(onZoomXSliderChanged(_:)),
+            commitTitle: "Modifica Zoom",
+            resetAction: #selector(onResetZoomXClicked)
+        )
+        let zYRow = makeCompactSliderRow(
+            label: "Zoom Y",
+            valueLabel: zoomYValueLabel,
+            slider: zoomYSlider,
+            resetButton: resetZoomYBtn,
+            action: #selector(onZoomYSliderChanged(_:)),
+            commitTitle: "Modifica Zoom",
+            resetAction: #selector(onResetZoomYClicked)
+        )
+        let pXRow = makeCompactSliderRow(
+            label: "Posizione X",
+            valueLabel: posXValueLabel,
+            slider: posXSlider,
+            resetButton: resetPosXBtn,
+            action: #selector(onPosXSliderChanged(_:)),
+            commitTitle: "Modifica Posizione",
+            resetAction: #selector(onResetPosXClicked)
+        )
+        let pYRow = makeCompactSliderRow(
+            label: "Posizione Y",
+            valueLabel: posYValueLabel,
+            slider: posYSlider,
+            resetButton: resetPosYBtn,
+            action: #selector(onPosYSliderChanged(_:)),
+            commitTitle: "Modifica Posizione",
+            resetAction: #selector(onResetPosYClicked)
+        )
+        let rRow = makeCompactSliderRow(
+            label: "Rotazione",
+            valueLabel: rotValueLabel,
+            slider: rotSlider,
+            resetButton: resetRotBtn,
+            action: #selector(onRotSliderChanged(_:)),
+            commitTitle: "Modifica Rotazione",
+            resetAction: #selector(onResetRotClicked)
+        )
+
+        rotMinus90Btn.font = NSFont.systemFont(ofSize: 10, weight: .semibold)
+        rotPlus90Btn.font = NSFont.systemFont(ofSize: 10, weight: .semibold)
+        rotMinus90Btn.target = self
+        rotMinus90Btn.action = #selector(onRotMinus90Clicked)
+        rotPlus90Btn.target = self
+        rotPlus90Btn.action = #selector(onRotPlus90Clicked)
+        let rotPresets = NSStackView(views: [rotMinus90Btn, rotPlus90Btn])
+        rotPresets.translatesAutoresizingMaskIntoConstraints = false
+        rotPresets.orientation = .horizontal
+        rotPresets.distribution = .fillEqually
+        rotPresets.spacing = 6
+
+        let aXRow = makeCompactSliderRow(
+            label: "Anchor X",
+            valueLabel: anchorXValueLabel,
+            slider: anchorXSlider,
+            resetButton: resetAnchorXBtn,
+            action: #selector(onAnchorXSliderChanged(_:)),
+            commitTitle: "Modifica Anchor",
+            resetAction: #selector(onResetAnchorXClicked)
+        )
+        let aYRow = makeCompactSliderRow(
+            label: "Anchor Y",
+            valueLabel: anchorYValueLabel,
+            slider: anchorYSlider,
+            resetButton: resetAnchorYBtn,
+            action: #selector(onAnchorYSliderChanged(_:)),
+            commitTitle: "Modifica Anchor",
+            resetAction: #selector(onResetAnchorYClicked)
+        )
+
+        flipHBtn.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+        flipVBtn.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+        flipHBtn.target = self
+        flipHBtn.action = #selector(onFlipHClicked)
+        flipVBtn.target = self
+        flipVBtn.action = #selector(onFlipVClicked)
+        let flipRow = NSStackView(views: [flipHBtn, flipVBtn])
+        flipRow.translatesAutoresizingMaskIntoConstraints = false
+        flipRow.orientation = .horizontal
+        flipRow.distribution = .fillEqually
+        flipRow.spacing = 6
+
+        for view in [zXRow, zYRow, pXRow, pYRow, rRow, rotPresets, aXRow, aYRow, flipRow] {
+            transformBody.addArrangedSubview(view)
+            view.widthAnchor.constraint(equalTo: transformBody.widthAnchor).isActive = true
+        }
+        rotPresets.heightAnchor.constraint(equalToConstant: 22).isActive = true
+        flipRow.heightAnchor.constraint(equalToConstant: 24).isActive = true
+
+        // 4) Crop Card
+        let (cropCard, cropBody) = makeVideoCard(title: "RITAGLIO (CROP %)")
+        let cLRow = makeCompactSliderRow(
+            label: "Sinistra",
+            valueLabel: cropLeftValueLabel,
+            slider: cropLeftSlider,
+            resetButton: resetCropLeftBtn,
+            action: #selector(onCropLeftSliderChanged(_:)),
+            commitTitle: "Modifica Ritaglio",
+            resetAction: #selector(onResetCropLeftClicked)
+        )
+        let cRRow = makeCompactSliderRow(
+            label: "Destra",
+            valueLabel: cropRightValueLabel,
+            slider: cropRightSlider,
+            resetButton: resetCropRightBtn,
+            action: #selector(onCropRightSliderChanged(_:)),
+            commitTitle: "Modifica Ritaglio",
+            resetAction: #selector(onResetCropRightClicked)
+        )
+        let cTRow = makeCompactSliderRow(
+            label: "Alto",
+            valueLabel: cropTopValueLabel,
+            slider: cropTopSlider,
+            resetButton: resetCropTopBtn,
+            action: #selector(onCropTopSliderChanged(_:)),
+            commitTitle: "Modifica Ritaglio",
+            resetAction: #selector(onResetCropTopClicked)
+        )
+        let cBRow = makeCompactSliderRow(
+            label: "Basso",
+            valueLabel: cropBottomValueLabel,
+            slider: cropBottomSlider,
+            resetButton: resetCropBottomBtn,
+            action: #selector(onCropBottomSliderChanged(_:)),
+            commitTitle: "Modifica Ritaglio",
+            resetAction: #selector(onResetCropBottomClicked)
+        )
+
+        resetCropAllBtn.translatesAutoresizingMaskIntoConstraints = false
+        resetCropAllBtn.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+        resetCropAllBtn.target = self
+        resetCropAllBtn.action = #selector(onResetCropAllClicked)
+
+        for view in [cLRow, cRRow, cTRow, cBRow, resetCropAllBtn] {
+            cropBody.addArrangedSubview(view)
+            view.widthAnchor.constraint(equalTo: cropBody.widthAnchor).isActive = true
+        }
+        resetCropAllBtn.heightAnchor.constraint(equalToConstant: 24).isActive = true
+
+        // 5) Propagation Card
+        let (propCard, propBody) = makeVideoCard(title: "PROPAGAZIONE TRASFORMAZIONE")
+        copyTransformBtn.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+        pasteTransformBtn.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+        copyTransformBtn.target = self
+        copyTransformBtn.action = #selector(onCopyTransformClicked)
+        pasteTransformBtn.target = self
+        pasteTransformBtn.action = #selector(onPasteTransformClicked)
+
+        let cpRow = NSStackView(views: [copyTransformBtn, pasteTransformBtn])
+        cpRow.translatesAutoresizingMaskIntoConstraints = false
+        cpRow.orientation = .horizontal
+        cpRow.distribution = .fillEqually
+        cpRow.spacing = 6
+
+        resetVideoTransformBtn.translatesAutoresizingMaskIntoConstraints = false
+        resetVideoTransformBtn.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+        resetVideoTransformBtn.target = self
+        resetVideoTransformBtn.action = #selector(onResetVideoTransformClicked)
+
+        propBody.addArrangedSubview(cpRow)
+        propBody.addArrangedSubview(resetVideoTransformBtn)
+        cpRow.widthAnchor.constraint(equalTo: propBody.widthAnchor).isActive = true
+        cpRow.heightAnchor.constraint(equalToConstant: 24).isActive = true
+        resetVideoTransformBtn.widthAnchor.constraint(equalTo: propBody.widthAnchor).isActive = true
+        resetVideoTransformBtn.heightAnchor.constraint(equalToConstant: 24).isActive = true
+
+        for card in [hybridSlotCard, scalingCard, transformCard, cropCard, propCard] {
+            videoControlsStack.addArrangedSubview(card)
+            card.widthAnchor.constraint(equalTo: videoControlsStack.widthAnchor).isActive = true
+        }
+    }
+
+    private func updateVideoReadouts(from t: ClipTransform) {
+        zoomXValueLabel.stringValue = String(format: "%.2f×", t.zoomX)
+        zoomXValueLabel.textColor = abs(t.zoomX - 1.0) > 0.005 ? .systemCyan : .white
+        zoomYValueLabel.stringValue = String(format: "%.2f×", t.zoomY)
+        zoomYValueLabel.textColor = abs(t.zoomY - 1.0) > 0.005 ? .systemCyan : .white
+
+        posXValueLabel.stringValue = String(format: "%.0f px", t.positionX)
+        posXValueLabel.textColor = abs(t.positionX) > 0.5 ? .systemCyan : .white
+        posYValueLabel.stringValue = String(format: "%.0f px", t.positionY)
+        posYValueLabel.textColor = abs(t.positionY) > 0.5 ? .systemCyan : .white
+
+        rotValueLabel.stringValue = String(format: "%.1f°", t.rotationDegrees)
+        rotValueLabel.textColor = abs(t.rotationDegrees) > 0.05 ? .systemCyan : .white
+
+        anchorXValueLabel.stringValue = String(format: "%.0f px", t.anchorX)
+        anchorXValueLabel.textColor = abs(t.anchorX) > 0.5 ? .systemCyan : .white
+        anchorYValueLabel.stringValue = String(format: "%.0f px", t.anchorY)
+        anchorYValueLabel.textColor = abs(t.anchorY) > 0.5 ? .systemCyan : .white
+
+        cropLeftValueLabel.stringValue = String(format: "%.1f%%", t.cropLeft)
+        cropLeftValueLabel.textColor = t.cropLeft > 0.05 ? .systemCyan : .white
+        cropRightValueLabel.stringValue = String(format: "%.1f%%", t.cropRight)
+        cropRightValueLabel.textColor = t.cropRight > 0.05 ? .systemCyan : .white
+        cropTopValueLabel.stringValue = String(format: "%.1f%%", t.cropTop)
+        cropTopValueLabel.textColor = t.cropTop > 0.05 ? .systemCyan : .white
+        cropBottomValueLabel.stringValue = String(format: "%.1f%%", t.cropBottom)
+        cropBottomValueLabel.textColor = t.cropBottom > 0.05 ? .systemCyan : .white
+    }
+
+    private func updateTransformClipboardButtons() {
+        let hasTarget = !activeTargetVideoClipIds.isEmpty
+        let hasClip = VideoTransformClipboard.shared.storedTransform != nil
+        copyTransformBtn.isEnabled = hasTarget
+        pasteTransformBtn.isEnabled = hasTarget && hasClip
+        pasteTransformBtn.isAccentActive = hasTarget && hasClip
+    }
+
+    private func mutateVideoTransformLive(_ mutate: (inout ClipTransform) -> Void) {
+        guard !isRefreshingUI, let model = timelineModel, !activeTargetVideoClipIds.isEmpty else { return }
+        let slot = currentVideoSlot
+        model.setVideoTransform(clipIds: activeTargetVideoClipIds, slot: slot, notify: false, mutate)
+        if let firstId = activeTargetVideoClipIds.first,
+           let first = model.videoTracks.flatMap(\.clips).first(where: { $0.id == firstId }) {
+            updateVideoReadouts(from: model.resolvedTransform(for: first, slot: slot))
+        }
+        onLiveTransformPreviewChanged?(activeTargetVideoClipIds, slot)
+    }
+
+    private func mutateAndCommitVideoTransform(title: String, _ mutate: (inout ClipTransform) -> Void) {
+        guard let model = timelineModel, !activeTargetVideoClipIds.isEmpty else { return }
+        let slot = currentVideoSlot
+        if model.setVideoTransform(clipIds: activeTargetVideoClipIds, slot: slot, mutate) {
+            onLiveTransformPreviewChanged?(activeTargetVideoClipIds, slot)
+            refreshFromModel()
+            (onCommittedTransformEdit ?? onCommittedEdit)?(title)
+        }
+    }
+
+    private func commitVideoTransformEnd(_ title: String) {
+        guard !isRefreshingUI, !activeTargetVideoClipIds.isEmpty else { return }
+        onLiveTransformPreviewChanged?(activeTargetVideoClipIds, currentVideoSlot)
+        (onCommittedTransformEdit ?? onCommittedEdit)?(title)
+    }
+
+    @objc private func onVideoSlotR1Clicked() {
+        guard let model = timelineModel, model.isHybridMode, model.activeEditingSlot != .primary else { return }
+        model.activeEditingSlot = .primary
+        refreshFromModel()
+        onHybridEditingSlotChanged?(.primary)
+    }
+
+    @objc private func onVideoSlotR2Clicked() {
+        guard let model = timelineModel, model.isHybridMode, model.activeEditingSlot != .secondary else { return }
+        model.activeEditingSlot = .secondary
+        refreshFromModel()
+        onHybridEditingSlotChanged?(.secondary)
+    }
+
+    @objc private func onCopyCrossSlotClicked() {
+        guard let model = timelineModel, model.isHybridMode, !activeTargetVideoClipIds.isEmpty else { return }
+        let src = model.activeEditingSlot
+        let dst: TimelineResolutionSlot = (src == .primary) ? .secondary : .primary
+        if model.copyVideoTransformBetweenSlots(clipIds: activeTargetVideoClipIds, from: src, to: dst) {
+            onLiveTransformPreviewChanged?(activeTargetVideoClipIds, dst)
+            refreshFromModel()
+            (onCommittedTransformEdit ?? onCommittedEdit)?("Copia Trasformazione \(src.shortTag) → \(dst.shortTag)")
+        }
+    }
+
+    private func onScalingModeSelected(index: Int) {
+        guard !isRefreshingUI, index >= 0 && index < ClipScalingMode.allCases.count else { return }
+        let chosen = ClipScalingMode.allCases[index]
+        mutateAndCommitVideoTransform(title: "Scaling \(chosen.shortLabel)") { $0.scalingMode = chosen }
+    }
+
+    @objc private func onResetScalingClicked() {
+        guard let model = timelineModel else { return }
+        let defScaling: ClipScalingMode = (currentVideoSlot == .primary) ? .fit : model.secondaryDefaultScaling
+        mutateAndCommitVideoTransform(title: "Ripristina Scaling") { $0.scalingMode = defScaling }
+    }
+
+    @objc private func onToggleZoomLinkClicked() {
+        mutateAndCommitVideoTransform(title: "Collega/Scollega Zoom") { t in
+            t.linkZoom.toggle()
+            if t.linkZoom {
+                t.zoomY = t.zoomX
+            }
+        }
+    }
+
+    @objc private func onZoomXSliderChanged(_ sender: VisionSlider) {
+        let v = sender.doubleValue
+        mutateVideoTransformLive { t in
+            t.zoomX = v
+            if t.linkZoom { t.zoomY = v }
+        }
+        if !isRefreshingUI, let model = timelineModel, let firstId = activeTargetVideoClipIds.first,
+           let clip = model.videoTracks.flatMap(\.clips).first(where: { $0.id == firstId }) {
+            let t = model.resolvedTransform(for: clip, slot: currentVideoSlot)
+            if t.linkZoom { zoomYSlider.doubleValue = v }
+        }
+    }
+
+    @objc private func onZoomYSliderChanged(_ sender: VisionSlider) {
+        let v = sender.doubleValue
+        mutateVideoTransformLive { t in
+            t.zoomY = v
+            if t.linkZoom { t.zoomX = v }
+        }
+        if !isRefreshingUI, let model = timelineModel, let firstId = activeTargetVideoClipIds.first,
+           let clip = model.videoTracks.flatMap(\.clips).first(where: { $0.id == firstId }) {
+            let t = model.resolvedTransform(for: clip, slot: currentVideoSlot)
+            if t.linkZoom { zoomXSlider.doubleValue = v }
+        }
+    }
+
+    @objc private func onResetZoomXClicked() {
+        mutateAndCommitVideoTransform(title: "Ripristina Zoom") { t in
+            t.zoomX = 1.0
+            if t.linkZoom { t.zoomY = 1.0 }
+        }
+    }
+
+    @objc private func onResetZoomYClicked() {
+        mutateAndCommitVideoTransform(title: "Ripristina Zoom") { t in
+            t.zoomY = 1.0
+            if t.linkZoom { t.zoomX = 1.0 }
+        }
+    }
+
+    @objc private func onPosXSliderChanged(_ sender: VisionSlider) {
+        let v = sender.doubleValue
+        mutateVideoTransformLive { $0.positionX = v }
+    }
+
+    @objc private func onPosYSliderChanged(_ sender: VisionSlider) {
+        let v = sender.doubleValue
+        mutateVideoTransformLive { $0.positionY = v }
+    }
+
+    @objc private func onResetPosXClicked() {
+        mutateAndCommitVideoTransform(title: "Ripristina Posizione X") { $0.positionX = 0.0 }
+    }
+
+    @objc private func onResetPosYClicked() {
+        mutateAndCommitVideoTransform(title: "Ripristina Posizione Y") { $0.positionY = 0.0 }
+    }
+
+    @objc private func onRotSliderChanged(_ sender: VisionSlider) {
+        let v = sender.doubleValue
+        mutateVideoTransformLive { $0.rotationDegrees = v }
+    }
+
+    @objc private func onResetRotClicked() {
+        mutateAndCommitVideoTransform(title: "Ripristina Rotazione") { $0.rotationDegrees = 0.0 }
+    }
+
+    @objc private func onRotMinus90Clicked() {
+        mutateAndCommitVideoTransform(title: "Ruota −90°") { t in
+            var next = t.rotationDegrees - 90.0
+            if next < -180.0 { next += 360.0 }
+            t.rotationDegrees = next
+        }
+    }
+
+    @objc private func onRotPlus90Clicked() {
+        mutateAndCommitVideoTransform(title: "Ruota +90°") { t in
+            var next = t.rotationDegrees + 90.0
+            if next > 180.0 { next -= 360.0 }
+            t.rotationDegrees = next
+        }
+    }
+
+    @objc private func onAnchorXSliderChanged(_ sender: VisionSlider) {
+        let v = sender.doubleValue
+        mutateVideoTransformLive { $0.anchorX = v }
+    }
+
+    @objc private func onAnchorYSliderChanged(_ sender: VisionSlider) {
+        let v = sender.doubleValue
+        mutateVideoTransformLive { $0.anchorY = v }
+    }
+
+    @objc private func onResetAnchorXClicked() {
+        mutateAndCommitVideoTransform(title: "Ripristina Anchor X") { $0.anchorX = 0.0 }
+    }
+
+    @objc private func onResetAnchorYClicked() {
+        mutateAndCommitVideoTransform(title: "Ripristina Anchor Y") { $0.anchorY = 0.0 }
+    }
+
+    @objc private func onFlipHClicked() {
+        mutateAndCommitVideoTransform(title: "Flip Orizzontale") { $0.flipHorizontal.toggle() }
+    }
+
+    @objc private func onFlipVClicked() {
+        mutateAndCommitVideoTransform(title: "Flip Verticale") { $0.flipVertical.toggle() }
+    }
+
+    @objc private func onCropLeftSliderChanged(_ sender: VisionSlider) {
+        let v = sender.doubleValue
+        mutateVideoTransformLive { $0.cropLeft = v }
+    }
+
+    @objc private func onCropRightSliderChanged(_ sender: VisionSlider) {
+        let v = sender.doubleValue
+        mutateVideoTransformLive { $0.cropRight = v }
+    }
+
+    @objc private func onCropTopSliderChanged(_ sender: VisionSlider) {
+        let v = sender.doubleValue
+        mutateVideoTransformLive { $0.cropTop = v }
+    }
+
+    @objc private func onCropBottomSliderChanged(_ sender: VisionSlider) {
+        let v = sender.doubleValue
+        mutateVideoTransformLive { $0.cropBottom = v }
+    }
+
+    @objc private func onResetCropLeftClicked() {
+        mutateAndCommitVideoTransform(title: "Ripristina Crop Sinistra") { $0.cropLeft = 0.0 }
+    }
+
+    @objc private func onResetCropRightClicked() {
+        mutateAndCommitVideoTransform(title: "Ripristina Crop Destra") { $0.cropRight = 0.0 }
+    }
+
+    @objc private func onResetCropTopClicked() {
+        mutateAndCommitVideoTransform(title: "Ripristina Crop Alto") { $0.cropTop = 0.0 }
+    }
+
+    @objc private func onResetCropBottomClicked() {
+        mutateAndCommitVideoTransform(title: "Ripristina Crop Basso") { $0.cropBottom = 0.0 }
+    }
+
+    @objc private func onResetCropAllClicked() {
+        mutateAndCommitVideoTransform(title: "Azzera Ritaglio") { t in
+            t.cropLeft = 0.0
+            t.cropRight = 0.0
+            t.cropTop = 0.0
+            t.cropBottom = 0.0
+        }
+    }
+
+    @objc private func onCopyTransformClicked() {
+        guard let model = timelineModel, let firstId = activeTargetVideoClipIds.first,
+              let clip = model.videoTracks.flatMap(\.clips).first(where: { $0.id == firstId }) else { return }
+        VideoTransformClipboard.shared.copy(model.resolvedTransform(for: clip, slot: currentVideoSlot))
+        updateTransformClipboardButtons()
+        DebugLogger.shared.log("Trasformazione video copiata negli appunti (\(currentVideoSlot.shortTag)).", level: .info)
+    }
+
+    @objc private func onPasteTransformClicked() {
+        guard let model = timelineModel, !activeTargetVideoClipIds.isEmpty,
+              let copied = VideoTransformClipboard.shared.storedTransform else { return }
+        let slot = currentVideoSlot
+        if model.applyVideoTransform(copied, to: activeTargetVideoClipIds, slot: slot) {
+            onLiveTransformPreviewChanged?(activeTargetVideoClipIds, slot)
+            refreshFromModel()
+            (onCommittedTransformEdit ?? onCommittedEdit)?("Incolla Trasformazione Video")
+        }
+    }
+
+    @objc private func onResetVideoTransformClicked() {
+        guard let model = timelineModel, !activeTargetVideoClipIds.isEmpty else { return }
+        let slot = currentVideoSlot
+        if model.resetVideoTransform(clipIds: activeTargetVideoClipIds, slot: slot) {
+            onLiveTransformPreviewChanged?(activeTargetVideoClipIds, slot)
+            refreshFromModel()
+            (onCommittedTransformEdit ?? onCommittedEdit)?("Reset Trasformazione Video")
+        }
     }
 }
