@@ -2216,7 +2216,9 @@ public final class TimelineModel {
                 linkedAudioSourceOutSeconds: item.hasAudio ? max(0.05, CMTimeGetSeconds(item.duration)) : nil,
                 linkedAudioVolumeDb: item.hasAudio ? 0.0 : nil,
                 linkedAudioFadeIn: 0.0,
-                linkedAudioFadeOut: 0.0
+                linkedAudioFadeOut: 0.0,
+                transformPrimary: nil,
+                transformSecondary: nil
             )
             return (p, item)
         }
