@@ -78,6 +78,7 @@ public struct TimelineClip: Identifiable, Hashable {
     public var volumeDb: Double // Guadagno audio in dB (0.0 = neutro, -100.0...+12.0)
     public var fadeInSeconds: Double // Durata fade-in audio (secondi)
     public var fadeOutSeconds: Double // Durata fade-out audio (secondi)
+    public var voiceIsolation: ClipVoiceIsolation // Isolamento vocale AI (Apple Neural / DeepFilterNet3)
     public var exposureOffset: Double // Exposure in ACEScct Offset (-0.25...+0.25, mappato su Nodo 1 EXP in Resolve)
     public var wbTemp: Double // Temperatura WB (-100...+100, mappato su Slope Linear AP1 Nodo 2 in Resolve)
     public var wbTint: Double // Tinta WB (-100...+100, mappato su Slope Linear AP1 Nodo 2 in Resolve)
@@ -165,6 +166,7 @@ public struct TimelineClip: Identifiable, Hashable {
         volumeDb: Double = 0.0,
         fadeInSeconds: Double = 0.0,
         fadeOutSeconds: Double = 0.0,
+        voiceIsolation: ClipVoiceIsolation = .disabled,
         exposureOffset: Double = 0.0,
         wbTemp: Double = 0.0,
         wbTint: Double = 0.0,
@@ -200,6 +202,7 @@ public struct TimelineClip: Identifiable, Hashable {
         self.volumeDb = max(-100.0, min(12.0, volumeDb))
         self.fadeInSeconds = max(0.0, fadeInSeconds)
         self.fadeOutSeconds = max(0.0, fadeOutSeconds)
+        self.voiceIsolation = voiceIsolation.clamped()
         self.exposureOffset = max(-0.25, min(0.25, exposureOffset))
         self.wbTemp = max(-100.0, min(100.0, wbTemp))
         self.wbTint = max(-100.0, min(100.0, wbTint))
@@ -246,6 +249,7 @@ public struct TimelineClip: Identifiable, Hashable {
             volumeDb: volumeDb,
             fadeInSeconds: fadeInSeconds,
             fadeOutSeconds: fadeOutSeconds,
+            voiceIsolation: voiceIsolation,
             exposureOffset: exposureOffset,
             wbTemp: wbTemp,
             wbTint: wbTint,

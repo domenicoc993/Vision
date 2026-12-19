@@ -84,6 +84,25 @@ public final class VideoExportEngine: @unchecked Sendable {
             level: .info
         )
 
+        if settings.container.isAudioOnly || settings.audioFormat != .none {
+            try await VoiceIsolationEngine.shared.prepareCacheForExport(timeline: timeline) { viProgress, statusText in
+                progressHandler(VideoExportProgress(
+                    jobIndex: 0,
+                    jobCount: jobs.count,
+                    jobLabel: jobs.first?.label ?? "Audio",
+                    jobProgress: viProgress * 0.15,
+                    overallProgress: 0.0,
+                    currentFPS: 0.0,
+                    elapsedSeconds: CFAbsoluteTimeGetCurrent() - batchStart,
+                    etaSeconds: nil,
+                    statusText: statusText
+                ))
+            }
+            if isCancelled() || Task.isCancelled {
+                throw VideoExportError.cancelled
+            }
+        }
+
         for (jobIdx, job) in jobs.enumerated() {
             if isCancelled() || Task.isCancelled {
                 throw VideoExportError.cancelled

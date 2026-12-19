@@ -42,6 +42,15 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
     private var jogFrameAccumulator: Double = 0
     private var lastJogEventTime: CFAbsoluteTime = 0
     private var lastWheelMode: SpeedEditorWheelMode = .jog
+    private var voiceIsolationObserver: Any?
+    private var viRebuildWorkItem: DispatchWorkItem?
+
+    deinit {
+        viRebuildWorkItem?.cancel()
+        if let obs = voiceIsolationObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+    }
 
     private static let autosaveTimeFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -302,6 +311,26 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
             self?.refreshDiskAvailabilityStatus()
         }
 
+        voiceIsolationObserver = NotificationCenter.default.addObserver(
+            forName: .visionVoiceIsolationStateDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let self = self else { return }
+            let stemReady = (note.userInfo?["stemReady"] as? Bool) ?? false
+            self.timelineVC.reloadTimelineUI()
+            if stemReady {
+                self.viRebuildWorkItem?.cancel()
+                let work = DispatchWorkItem { [weak self] in
+                    guard let self = self else { return }
+                    self.rebuildComposition(preserveVisualSnapshot: true)
+                    self.timelineVC.reloadTimelineUI()
+                }
+                self.viRebuildWorkItem = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
+            }
+        }
+
         playbackController.addTimeObserver(self) { [weak self] time in
             guard let self = self else { return }
             guard !self.playbackController.isLoadingItem else { return }
@@ -414,6 +443,19 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
             guard let self = self else { return }
             self.syncHybridViewerAndInspector(for: self.timelineModel)
             ProjectDatabase.shared.scheduleRealtimeAutosave(project: EditorProject.shared, mediaItems: self.mediaPoolVC.mediaItems)
+        }
+        audioInspectorVC.onVoiceIsolationChanged = { [weak self] clipIds, shouldRebuildNow in
+            guard let self = self else { return }
+            let idSet = Set(clipIds)
+            for track in self.timelineModel.audioTracks {
+                for clip in track.clips where idSet.contains(clip.id) && clip.voiceIsolation.isActive {
+                    VoiceIsolationEngine.shared.ensureProcessed(for: clip)
+                }
+            }
+            self.timelineVC.reloadTimelineUI()
+            if shouldRebuildNow {
+                self.rebuildComposition(preserveVisualSnapshot: true)
+            }
         }
         audioInspectorVC.onCommittedEdit = { [weak self] title in
             self?.commitTimelineEdit(title: title, rebuild: true, preserveSelection: true)

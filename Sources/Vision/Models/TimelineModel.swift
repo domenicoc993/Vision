@@ -27,6 +27,7 @@ public struct ClipboardClipEntry {
     public let volumeDb: Double
     public let fadeInSeconds: Double
     public let fadeOutSeconds: Double
+    public let voiceIsolation: ClipVoiceIsolation
     public let exposureOffset: Double
     public let wbTemp: Double
     public let wbTint: Double
@@ -136,6 +137,7 @@ public struct DraggedTimelineSegmentPayload: Codable, Sendable {
     public let volumeDb: Double
     public let fadeInSeconds: Double
     public let fadeOutSeconds: Double
+    public let voiceIsolation: ClipVoiceIsolation?
     public let exposureOffset: Double
     public let wbTemp: Double
     public let wbTint: Double
@@ -147,6 +149,7 @@ public struct DraggedTimelineSegmentPayload: Codable, Sendable {
     public let linkedAudioVolumeDb: Double?
     public let linkedAudioFadeIn: Double?
     public let linkedAudioFadeOut: Double?
+    public let linkedAudioVoiceIsolation: ClipVoiceIsolation?
     public let transformPrimary: ClipTransform?
     public let transformSecondary: ClipTransform?
 
@@ -1597,6 +1600,7 @@ public final class TimelineModel {
             volumeDb: vClip.volumeDb,
             fadeInSeconds: vClip.fadeInSeconds,
             fadeOutSeconds: vClip.fadeOutSeconds,
+            voiceIsolation: vClip.voiceIsolation.isEnabled ? vClip.voiceIsolation : nil,
             exposureOffset: vClip.exposureOffset,
             wbTemp: vClip.wbTemp,
             wbTint: vClip.wbTint,
@@ -1608,6 +1612,7 @@ public final class TimelineModel {
             linkedAudioVolumeDb: linkedAudio?.volumeDb,
             linkedAudioFadeIn: linkedAudio?.fadeInSeconds,
             linkedAudioFadeOut: linkedAudio?.fadeOutSeconds,
+            linkedAudioVoiceIsolation: linkedAudio.flatMap { $0.voiceIsolation.isEnabled ? $0.voiceIsolation : nil },
             transformPrimary: vClip.transformPrimary.isIdentity ? nil : vClip.transformPrimary,
             transformSecondary: vClip.transformSecondary
         )
@@ -1654,6 +1659,7 @@ public final class TimelineModel {
                 volumeDb: aClip.volumeDb,
                 fadeInSeconds: aClip.fadeInSeconds,
                 fadeOutSeconds: aClip.fadeOutSeconds,
+                voiceIsolation: aClip.voiceIsolation.isEnabled ? aClip.voiceIsolation : nil,
                 exposureOffset: 0.0,
                 wbTemp: 0.0,
                 wbTint: 0.0,
@@ -1665,6 +1671,7 @@ public final class TimelineModel {
                 linkedAudioVolumeDb: nil,
                 linkedAudioFadeIn: nil,
                 linkedAudioFadeOut: nil,
+                linkedAudioVoiceIsolation: nil,
                 transformPrimary: nil,
                 transformSecondary: nil
             ))
@@ -1744,6 +1751,7 @@ public final class TimelineModel {
             volumeDb: payload.volumeDb,
             fadeInSeconds: payload.fadeInSeconds,
             fadeOutSeconds: payload.fadeOutSeconds,
+            voiceIsolation: payload.voiceIsolation ?? .disabled,
             exposureOffset: payload.exposureOffset,
             wbTemp: payload.wbTemp,
             wbTint: payload.wbTint,
@@ -1777,7 +1785,8 @@ public final class TimelineModel {
                 colorTag: payload.colorTagRaw.flatMap { ClipColorTag(rawValue: $0) },
                 volumeDb: payload.linkedAudioVolumeDb ?? payload.volumeDb,
                 fadeInSeconds: payload.linkedAudioFadeIn ?? payload.fadeInSeconds,
-                fadeOutSeconds: payload.linkedAudioFadeOut ?? payload.fadeOutSeconds
+                fadeOutSeconds: payload.linkedAudioFadeOut ?? payload.fadeOutSeconds,
+                voiceIsolation: payload.linkedAudioVoiceIsolation ?? payload.voiceIsolation ?? .disabled
             )
         }
         return (vClip, aClip)
@@ -1841,7 +1850,8 @@ public final class TimelineModel {
                     colorTag: payload.colorTagRaw.flatMap { ClipColorTag(rawValue: $0) },
                     volumeDb: payload.volumeDb,
                     fadeInSeconds: payload.fadeInSeconds,
-                    fadeOutSeconds: payload.fadeOutSeconds
+                    fadeOutSeconds: payload.fadeOutSeconds,
+                    voiceIsolation: payload.voiceIsolation ?? .disabled
                 )
                 overwriteAndInsert(incoming: aClip, trackIndex: safeA, isVideo: false)
                 addedIds.insert(aClip.id)
@@ -2206,6 +2216,7 @@ public final class TimelineModel {
                 volumeDb: 0.0,
                 fadeInSeconds: 0.0,
                 fadeOutSeconds: 0.0,
+                voiceIsolation: nil,
                 exposureOffset: 0.0,
                 wbTemp: 0.0,
                 wbTint: 0.0,
@@ -2217,6 +2228,7 @@ public final class TimelineModel {
                 linkedAudioVolumeDb: item.hasAudio ? 0.0 : nil,
                 linkedAudioFadeIn: 0.0,
                 linkedAudioFadeOut: 0.0,
+                linkedAudioVoiceIsolation: nil,
                 transformPrimary: nil,
                 transformSecondary: nil
             )
@@ -2374,6 +2386,7 @@ public final class TimelineModel {
                 volumeDb: clip.volumeDb,
                 fadeInSeconds: clip.fadeInSeconds,
                 fadeOutSeconds: clip.fadeOutSeconds,
+                voiceIsolation: clip.voiceIsolation,
                 exposureOffset: clip.exposureOffset,
                 wbTemp: clip.wbTemp,
                 wbTint: clip.wbTint,
@@ -2451,6 +2464,7 @@ public final class TimelineModel {
                 volumeDb: entry.volumeDb,
                 fadeInSeconds: entry.fadeInSeconds,
                 fadeOutSeconds: entry.fadeOutSeconds,
+                voiceIsolation: entry.voiceIsolation,
                 exposureOffset: entry.exposureOffset,
                 wbTemp: entry.wbTemp,
                 wbTint: entry.wbTint,
@@ -2657,6 +2671,7 @@ public final class TimelineModel {
                         volumeDb: clip.volumeDb,
                         fadeInSeconds: 0.0,
                         fadeOutSeconds: min(clip.fadeOutSeconds, CMTimeGetSeconds(CMTimeSubtract(origEnd, newStart))),
+                        voiceIsolation: clip.voiceIsolation,
                         exposureOffset: clip.exposureOffset,
                         wbTemp: clip.wbTemp,
                         wbTint: clip.wbTint,
@@ -3633,6 +3648,47 @@ public final class TimelineModel {
         return changed
     }
 
+    @discardableResult
+    public func setVoiceIsolation(
+        clipIds: [UUID],
+        isEnabled: Bool? = nil,
+        engine: VoiceIsolationEngineMode? = nil,
+        intensity: Double? = nil,
+        resetToDisabled: Bool = false,
+        notify: Bool = true
+    ) -> Bool {
+        let idSet = Set(clipIds)
+        guard !idSet.isEmpty else { return false }
+        var changed = false
+
+        for tIdx in 0..<audioTracks.count where !audioTracks[tIdx].isLocked {
+            for cIdx in 0..<audioTracks[tIdx].clips.count where idSet.contains(audioTracks[tIdx].clips[cIdx].id) {
+                let current = audioTracks[tIdx].clips[cIdx].voiceIsolation
+                var next = resetToDisabled ? ClipVoiceIsolation.disabled : current
+                if !resetToDisabled {
+                    if let en = isEnabled {
+                        next.isEnabled = en
+                    }
+                    if let eng = engine {
+                        next.engine = eng
+                    }
+                    if let val = intensity {
+                        next.intensity = val
+                    }
+                    next = next.clamped()
+                }
+                if next != current {
+                    audioTracks[tIdx].clips[cIdx].voiceIsolation = next
+                    changed = true
+                }
+            }
+        }
+        if changed && notify {
+            onModelChanged?()
+        }
+        return changed
+    }
+
     public func resolvedInspectorVideoClips(playhead: CMTime?) -> [TimelineClip] {
         var result: [TimelineClip] = []
         var seen: Set<UUID> = []
@@ -4509,6 +4565,7 @@ public final class TimelineModel {
                             volumeDb: clip.volumeDb,
                             fadeInSeconds: min(clip.fadeInSeconds, leftDurSec),
                             fadeOutSeconds: 0.0,
+                            voiceIsolation: clip.voiceIsolation,
                             exposureOffset: clip.exposureOffset,
                             wbTemp: clip.wbTemp,
                             wbTint: clip.wbTint,
@@ -4544,6 +4601,7 @@ public final class TimelineModel {
                             volumeDb: clip.volumeDb,
                             fadeInSeconds: 0.0,
                             fadeOutSeconds: min(clip.fadeOutSeconds, rightDurSec),
+                            voiceIsolation: clip.voiceIsolation,
                             exposureOffset: clip.exposureOffset,
                             wbTemp: clip.wbTemp,
                             wbTint: clip.wbTint,
@@ -7342,6 +7400,7 @@ public final class TimelineModel {
                 volumeDb: sClip.volumeDb,
                 fadeInSeconds: sClip.fadeInSeconds,
                 fadeOutSeconds: sClip.fadeOutSeconds,
+                voiceIsolation: sClip.voiceIsolation,
                 exposureOffset: sClip.exposureOffset,
                 wbTemp: sClip.wbTemp,
                 wbTint: sClip.wbTint,
@@ -7375,7 +7434,8 @@ public final class TimelineModel {
                     colorTag: sClip.colorTag,
                     volumeDb: sClip.volumeDb,
                     fadeInSeconds: sClip.fadeInSeconds,
-                    fadeOutSeconds: sClip.fadeOutSeconds
+                    fadeOutSeconds: sClip.fadeOutSeconds,
+                    voiceIsolation: sClip.voiceIsolation
                 )
                 audioTracks[0].clips.append(aClip)
             }
@@ -7411,6 +7471,7 @@ public final class TimelineModel {
                 volumeDb: sClip.volumeDb,
                 fadeInSeconds: sClip.fadeInSeconds,
                 fadeOutSeconds: sClip.fadeOutSeconds,
+                voiceIsolation: sClip.voiceIsolation,
                 exposureOffset: sClip.exposureOffset,
                 wbTemp: sClip.wbTemp,
                 wbTint: sClip.wbTint,
@@ -7444,7 +7505,8 @@ public final class TimelineModel {
                     colorTag: sClip.colorTag,
                     volumeDb: sClip.volumeDb,
                     fadeInSeconds: sClip.fadeInSeconds,
-                    fadeOutSeconds: sClip.fadeOutSeconds
+                    fadeOutSeconds: sClip.fadeOutSeconds,
+                    voiceIsolation: sClip.voiceIsolation
                 )
                 audioTracks[0].clips.append(aClip)
             }
@@ -9101,6 +9163,7 @@ public final class TimelineModel {
                     volumeDb: vClip.volumeDb,
                     fadeInSeconds: vClip.fadeInSeconds,
                     fadeOutSeconds: vClip.fadeOutSeconds,
+                    voiceIsolation: vClip.voiceIsolation,
                     exposureOffset: vClip.exposureOffset,
                     wbTemp: vClip.wbTemp,
                     wbTint: vClip.wbTint,
@@ -9131,7 +9194,8 @@ public final class TimelineModel {
                         colorTag: vClip.colorTag,
                         volumeDb: vClip.volumeDb,
                         fadeInSeconds: vClip.fadeInSeconds,
-                        fadeOutSeconds: vClip.fadeOutSeconds
+                        fadeOutSeconds: vClip.fadeOutSeconds,
+                        voiceIsolation: vClip.voiceIsolation
                     )
                     compareTL.audioTracks[0].clips.append(newA)
                 }
@@ -9172,7 +9236,8 @@ public final class TimelineModel {
                     colorTag: aClip.colorTag,
                     volumeDb: aClip.volumeDb,
                     fadeInSeconds: aClip.fadeInSeconds,
-                    fadeOutSeconds: aClip.fadeOutSeconds
+                    fadeOutSeconds: aClip.fadeOutSeconds,
+                    voiceIsolation: aClip.voiceIsolation
                 )
                 compareTL.audioTracks[0].clips.append(newA)
                 cursorSec += dur

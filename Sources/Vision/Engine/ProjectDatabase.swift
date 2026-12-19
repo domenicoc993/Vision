@@ -111,6 +111,9 @@ public struct TimelineClipData: Codable {
     public var volumeDb: Double?
     public var fadeInSeconds: Double?
     public var fadeOutSeconds: Double?
+    public var voiceIsolationEnabled: Bool?
+    public var voiceIsolationEngine: String?
+    public var voiceIsolationIntensity: Double?
     public var exposureOffset: Double?
     public var wbTemp: Double?
     public var wbTint: Double?
@@ -147,6 +150,15 @@ public struct TimelineClipData: Codable {
         self.volumeDb = abs(clip.volumeDb) > 0.01 ? clip.volumeDb : nil
         self.fadeInSeconds = clip.fadeInSeconds > 0.001 ? clip.fadeInSeconds : nil
         self.fadeOutSeconds = clip.fadeOutSeconds > 0.001 ? clip.fadeOutSeconds : nil
+        if clip.voiceIsolation.isEnabled {
+            self.voiceIsolationEnabled = true
+            self.voiceIsolationEngine = clip.voiceIsolation.engine.rawValue
+            self.voiceIsolationIntensity = clip.voiceIsolation.clampedIntensity
+        } else {
+            self.voiceIsolationEnabled = nil
+            self.voiceIsolationEngine = nil
+            self.voiceIsolationIntensity = nil
+        }
         self.exposureOffset = abs(clip.exposureOffset) > 0.0002 ? clip.exposureOffset : nil
         self.wbTemp = abs(clip.wbTemp) > 0.1 ? clip.wbTemp : nil
         self.wbTint = abs(clip.wbTint) > 0.1 ? clip.wbTint : nil
@@ -161,6 +173,17 @@ public struct TimelineClipData: Codable {
         guard let item = mediaItems[mediaItemId] else { return nil }
         let orient = ClipOrientation(rawValue: orientation) ?? item.orientation
         let mType = AVMediaType(rawValue: mediaType)
+        let vi: ClipVoiceIsolation
+        if voiceIsolationEnabled == true {
+            let eng = voiceIsolationEngine.flatMap { VoiceIsolationEngineMode(rawValue: $0) } ?? .appleNeural
+            vi = ClipVoiceIsolation(
+                isEnabled: true,
+                engine: eng,
+                intensity: voiceIsolationIntensity ?? 0.85
+            )
+        } else {
+            vi = .disabled
+        }
         return TimelineClip(
             id: id,
             mediaItem: item,
@@ -188,6 +211,7 @@ public struct TimelineClipData: Codable {
             volumeDb: volumeDb ?? 0.0,
             fadeInSeconds: fadeInSeconds ?? 0.0,
             fadeOutSeconds: fadeOutSeconds ?? 0.0,
+            voiceIsolation: vi,
             exposureOffset: exposureOffset ?? 0.0,
             wbTemp: wbTemp ?? 0.0,
             wbTint: wbTint ?? 0.0,

@@ -560,6 +560,13 @@ public final class CompositionEngine {
         metadataCache[url] = metadata
     }
 
+    /// Invalida la cache metadati per uno specifico URL (es. stem audio isolato ricalcolato).
+    public func invalidateMetadata(for url: URL) {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        metadataCache.removeValue(forKey: url)
+    }
+
     /// Preloads and caches track metadata in memory to guarantee 0ms rebuild latency during trimming and editing
     public func preloadMetadata(for url: URL) async {
         _ = try? await getMetadata(for: url)
@@ -740,8 +747,61 @@ public final class CompositionEngine {
             guard !track.clips.isEmpty else { continue }
 
             var trackAudioChannels: [AVMutableCompositionTrack] = []
+            var isolatedAudioTracks: [AVMutableCompositionTrack] = []
             var spilloverAudioTracks: [AVMutableCompositionTrack] = []
             var audioSegmentsByTrackID: [CMPersistentTrackID: [(start: CMTime, duration: CMTime, gain: Float, fadeIn: Double, fadeOut: Double)]] = [:]
+
+            func insertDryAudio(for clip: TimelineClip, metadata: CachedAssetMetadata, gain: Float, fadeIn: Double, fadeOut: Double) {
+                for (chIdx, srcAudioTrack) in metadata.audioTracks.enumerated() {
+                    let compAudioTrack: AVMutableCompositionTrack
+                    if chIdx < trackAudioChannels.count {
+                        compAudioTrack = trackAudioChannels[chIdx]
+                    } else if let newTrack = composition.addMutableTrack(
+                        withMediaType: .audio,
+                        preferredTrackID: kCMPersistentTrackID_Invalid
+                    ) {
+                        trackAudioChannels.append(newTrack)
+                        compAudioTrack = newTrack
+                    } else {
+                        continue
+                    }
+
+                    do {
+                        try compAudioTrack.insertTimeRange(
+                            clip.sourceTimeRange,
+                            of: srcAudioTrack,
+                            at: clip.timelineStart
+                        )
+                        if clip.speed != 1.0 && clip.speed > 0 {
+                            let insertedRange = CMTimeRange(start: clip.timelineStart, duration: clip.sourceDuration)
+                            compAudioTrack.scaleTimeRange(insertedRange, toDuration: clip.duration)
+                        }
+                        audioSegmentsByTrackID[compAudioTrack.trackID, default: []].append(
+                            (start: clip.timelineStart, duration: clip.duration, gain: gain, fadeIn: fadeIn, fadeOut: fadeOut)
+                        )
+                    } catch {
+                        // Overlapping clip fallback on dedicated spillover track
+                        if let spill = composition.addMutableTrack(
+                            withMediaType: .audio,
+                            preferredTrackID: kCMPersistentTrackID_Invalid
+                        ) {
+                            try? spill.insertTimeRange(
+                                clip.sourceTimeRange,
+                                of: srcAudioTrack,
+                                at: clip.timelineStart
+                            )
+                            if clip.speed != 1.0 && clip.speed > 0 {
+                                let insertedRange = CMTimeRange(start: clip.timelineStart, duration: clip.sourceDuration)
+                                spill.scaleTimeRange(insertedRange, toDuration: clip.duration)
+                            }
+                            spilloverAudioTracks.append(spill)
+                            audioSegmentsByTrackID[spill.trackID, default: []].append(
+                                (start: clip.timelineStart, duration: clip.duration, gain: gain, fadeIn: fadeIn, fadeOut: fadeOut)
+                            )
+                        }
+                    }
+                }
+            }
 
             for clip in track.clips {
                 guard clip.isEnabled else { continue }
@@ -756,61 +816,112 @@ public final class CompositionEngine {
                 let clipFadeOut = clip.fadeOutSeconds
                 do {
                     let metadata = try await getMetadata(for: effURL)
-                    for (chIdx, srcAudioTrack) in metadata.audioTracks.enumerated() {
-                        let compAudioTrack: AVMutableCompositionTrack
-                        if chIdx < trackAudioChannels.count {
-                            compAudioTrack = trackAudioChannels[chIdx]
-                        } else if let newTrack = composition.addMutableTrack(
-                            withMediaType: .audio,
-                            preferredTrackID: kCMPersistentTrackID_Invalid
-                        ) {
-                            trackAudioChannels.append(newTrack)
-                            compAudioTrack = newTrack
-                        } else {
-                            continue
-                        }
+                    let vi = clip.voiceIsolation
+                    var handledWithVoiceIsolation = false
 
-                        do {
-                            try compAudioTrack.insertTimeRange(
-                                clip.sourceTimeRange,
-                                of: srcAudioTrack,
-                                at: clip.timelineStart
-                            )
-                            if clip.speed != 1.0 && clip.speed > 0 {
-                                let insertedRange = CMTimeRange(start: clip.timelineStart, duration: clip.sourceDuration)
-                                compAudioTrack.scaleTimeRange(insertedRange, toDuration: clip.duration)
-                            }
-                            audioSegmentsByTrackID[compAudioTrack.trackID, default: []].append(
-                                (start: clip.timelineStart, duration: clip.duration, gain: clipGain, fadeIn: clipFadeIn, fadeOut: clipFadeOut)
-                            )
-                        } catch {
-                            // Overlapping clip fallback on dedicated spillover track
-                            if let spill = composition.addMutableTrack(
-                                withMediaType: .audio,
-                                preferredTrackID: kCMPersistentTrackID_Invalid
-                            ) {
-                                try spill.insertTimeRange(
-                                    clip.sourceTimeRange,
-                                    of: srcAudioTrack,
-                                    at: clip.timelineStart
-                                )
-                                if clip.speed != 1.0 && clip.speed > 0 {
-                                    let insertedRange = CMTimeRange(start: clip.timelineStart, duration: clip.sourceDuration)
-                                    spill.scaleTimeRange(insertedRange, toDuration: clip.duration)
+                    if vi.isActive {
+                        if let stem = VoiceIsolationEngine.shared.cachedStem(for: clip),
+                           fileExistsCached(stem.fileURL) {
+                            let mix = Float(vi.clampedIntensity)
+                            do {
+                                let stemMeta = try await getMetadata(for: stem.fileURL)
+                                let stemDurCM = try await stemMeta.asset.load(.duration)
+                                let stemDurSec = max(0.0, CMTimeGetSeconds(stemDurCM))
+                                if let stemSrcTrack = stemMeta.audioTracks.first {
+                                    let stemOffsetSec = max(0.0, CMTimeGetSeconds(clip.sourceIn) - stem.rangeStartSeconds)
+                                    let stemMaxDur = max(0.0, stemDurSec - stemOffsetSec)
+                                    let reqSrcDur = max(0.01, CMTimeGetSeconds(clip.sourceDuration))
+                                    let safeSrcDur = min(reqSrcDur, stemMaxDur)
+                                    if safeSrcDur > 0.01 {
+                                        let stemRange = CMTimeRange(
+                                            start: CMTime(seconds: stemOffsetSec, preferredTimescale: 48000),
+                                            duration: CMTime(seconds: safeSrcDur, preferredTimescale: 48000)
+                                        )
+                                        let stemTargetDur = (clip.speed != 1.0 && clip.speed > 0)
+                                            ? CMTime(seconds: safeSrcDur / clip.speed, preferredTimescale: 48000)
+                                            : stemRange.duration
+
+                                        let stemCompTrack: AVMutableCompositionTrack?
+                                        if let existing = isolatedAudioTracks.first {
+                                            stemCompTrack = existing
+                                        } else if let created = composition.addMutableTrack(
+                                            withMediaType: .audio,
+                                            preferredTrackID: kCMPersistentTrackID_Invalid
+                                        ) {
+                                            isolatedAudioTracks.append(created)
+                                            stemCompTrack = created
+                                        } else {
+                                            stemCompTrack = nil
+                                        }
+
+                                        if let stemTrack = stemCompTrack {
+                                            let wetGain = (mix >= 0.995) ? clipGain : (clipGain * mix)
+                                            do {
+                                                try stemTrack.insertTimeRange(stemRange, of: stemSrcTrack, at: clip.timelineStart)
+                                                if clip.speed != 1.0 && clip.speed > 0 {
+                                                    stemTrack.scaleTimeRange(
+                                                        CMTimeRange(start: clip.timelineStart, duration: stemRange.duration),
+                                                        toDuration: stemTargetDur
+                                                    )
+                                                }
+                                                audioSegmentsByTrackID[stemTrack.trackID, default: []].append(
+                                                    (start: clip.timelineStart, duration: stemTargetDur, gain: wetGain, fadeIn: clipFadeIn, fadeOut: clipFadeOut)
+                                                )
+                                            } catch {
+                                                if let spill = composition.addMutableTrack(
+                                                    withMediaType: .audio,
+                                                    preferredTrackID: kCMPersistentTrackID_Invalid
+                                                ) {
+                                                    try spill.insertTimeRange(stemRange, of: stemSrcTrack, at: clip.timelineStart)
+                                                    if clip.speed != 1.0 && clip.speed > 0 {
+                                                        spill.scaleTimeRange(
+                                                            CMTimeRange(start: clip.timelineStart, duration: stemRange.duration),
+                                                            toDuration: stemTargetDur
+                                                        )
+                                                    }
+                                                    spilloverAudioTracks.append(spill)
+                                                    audioSegmentsByTrackID[spill.trackID, default: []].append(
+                                                        (start: clip.timelineStart, duration: stemTargetDur, gain: wetGain, fadeIn: clipFadeIn, fadeOut: clipFadeOut)
+                                                    )
+                                                }
+                                            }
+
+                                            if mix < 0.995 {
+                                                insertDryAudio(
+                                                    for: clip,
+                                                    metadata: metadata,
+                                                    gain: clipGain * (1.0 - mix),
+                                                    fadeIn: clipFadeIn,
+                                                    fadeOut: clipFadeOut
+                                                )
+                                            }
+                                            handledWithVoiceIsolation = true
+                                        }
+                                    }
                                 }
-                                spilloverAudioTracks.append(spill)
-                                audioSegmentsByTrackID[spill.trackID, default: []].append(
-                                    (start: clip.timelineStart, duration: clip.duration, gain: clipGain, fadeIn: clipFadeIn, fadeOut: clipFadeOut)
-                                )
+                            } catch {
+                                DebugLogger.shared.log("Fallback audio originale per stem VI '\(clip.mediaItem.name)': \(error)", level: .warning)
                             }
+                        } else if case .livePlayback = renderMode {
+                            VoiceIsolationEngine.shared.ensureProcessed(for: clip)
                         }
+                    }
+
+                    if !handledWithVoiceIsolation {
+                        insertDryAudio(
+                            for: clip,
+                            metadata: metadata,
+                            gain: clipGain,
+                            fadeIn: clipFadeIn,
+                            fadeOut: clipFadeOut
+                        )
                     }
                 } catch {
                     DebugLogger.shared.log("ERRORE inserimento audio '\(clip.mediaItem.name)': \(error)", level: .error)
                 }
             }
 
-            for chTrack in trackAudioChannels + spilloverAudioTracks {
+            for chTrack in trackAudioChannels + isolatedAudioTracks + spilloverAudioTracks {
                 let inputParam = AVMutableAudioMixInputParameters(track: chTrack)
                 let segs = (audioSegmentsByTrackID[chTrack.trackID] ?? []).sorted { CMTimeCompare($0.start, $1.start) < 0 }
                 if segs.isEmpty {

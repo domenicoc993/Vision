@@ -1622,6 +1622,34 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner, NSDraggingSou
                 ctx.addPath(CGPath(roundedRect: badgeRect, cornerWidth: 2, cornerHeight: 2, transform: nil))
                 ctx.fillPath()
                 (dbText as NSString).draw(at: CGPoint(x: badgeX + 3, y: y + 2), withAttributes: Self.badgeWhiteAttrs)
+                badgeX -= 3
+            }
+        }
+
+        if !isVideo && clip.voiceIsolation.isActive && w > 40 {
+            let viState = VoiceIsolationEngine.shared.clipState(for: clip)
+            let viText: String
+            let viBg: CGColor
+            switch viState {
+            case .processing, .downloadingModel:
+                viText = "VI…"
+                viBg = NSColor.systemOrange.withAlphaComponent(0.90).cgColor
+            case .failed, .modelMissing, .engineUnavailable:
+                viText = "VI!"
+                viBg = NSColor.systemRed.withAlphaComponent(0.88).cgColor
+            case .ready, .idle:
+                viText = clip.voiceIsolation.engine.badgeText
+                viBg = NSColor(calibratedRed: 0.08, green: 0.62, blue: 0.74, alpha: 0.92).cgColor
+            }
+            let vSize = (viText as NSString).size(withAttributes: Self.badgeWhiteAttrs)
+            if badgeX - (vSize.width + 6) > x + 4 {
+                badgeX -= (vSize.width + 6)
+                let badgeRect = CGRect(x: badgeX, y: y + 2, width: vSize.width + 6, height: 12)
+                ctx.setFillColor(viBg)
+                ctx.addPath(CGPath(roundedRect: badgeRect, cornerWidth: 2, cornerHeight: 2, transform: nil))
+                ctx.fillPath()
+                (viText as NSString).draw(at: CGPoint(x: badgeX + 3, y: y + 2), withAttributes: Self.badgeWhiteAttrs)
+                badgeX -= 3
             }
         }
 
@@ -5097,6 +5125,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner, NSDraggingSou
                 vClip.markers = sClip.markers
                 vClip.priority = sClip.priority
                 vClip.colorTag = sClip.colorTag
+                vClip.voiceIsolation = sClip.voiceIsolation
                 if !model.hasLockedClipOverlap(start: vClip.timelineStart, end: vClip.timelineEnd, trackIndex: 0, isVideo: true) {
                     model.overwriteAndInsert(incoming: vClip, trackIndex: 0, isVideo: true)
                 }
@@ -5114,6 +5143,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner, NSDraggingSou
                     aClip.markers = sClip.markers
                     aClip.priority = sClip.priority
                     aClip.colorTag = sClip.colorTag
+                    aClip.voiceIsolation = sClip.voiceIsolation
                     if !model.hasLockedClipOverlap(start: aClip.timelineStart, end: aClip.timelineEnd, trackIndex: 0, isVideo: false) {
                         model.overwriteAndInsert(incoming: aClip, trackIndex: 0, isVideo: false)
                     }

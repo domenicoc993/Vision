@@ -24,6 +24,7 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
     public var onCommittedColorEdit: ((String) -> Void)?
     public var onCommittedTransformEdit: ((String) -> Void)?
     public var onHybridEditingSlotChanged: ((TimelineResolutionSlot) -> Void)?
+    public var onVoiceIsolationChanged: (([UUID], Bool) -> Void)?
     public var onCloseRequested: (() -> Void)?
 
     private var activeTab: InspectorTab = .color
@@ -40,6 +41,16 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
     private let volumeSlider = VisionSlider(value: 0.0, minValue: -60.0, maxValue: 12.0, defaultValue: 0.0)
     private let muteButton = FlatButton(title: "Muta")
     private let resetVolumeButton = FlatButton(title: "↺")
+
+    // Voice Isolation (AI) controls
+    private let viToggleButton = FlatButton(title: "OFF")
+    private let viResetButton = FlatButton(title: "↺")
+    private let viEngineDropdown = VisionDropdownButton()
+    private let viIntensityValueLabel = NSTextField(labelWithString: "85%")
+    private let viIntensitySlider = VisionSlider(value: 85.0, minValue: 0.0, maxValue: 100.0, defaultValue: 85.0)
+    private let viStatusLabel = NSTextField(wrappingLabelWithString: "")
+    private let viProgressBar = NSProgressIndicator()
+    private let viActionButton = FlatButton(title: "Scarica AI Studio (2.3 MB)")
 
     private let fadeInValueLabel = NSTextField(labelWithString: "0.00 s")
     private let fadeInSlider = VisionSlider(value: 0.0, minValue: 0.0, maxValue: 5.0, defaultValue: 0.0)
@@ -179,6 +190,7 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
     private var colorMemoryObserver: Any?
     private var scopeVisibilityObserver: Any?
     private var transformClipboardObserver: Any?
+    private var voiceIsolationObserver: Any?
     private var docViewBottomColorConstraint: NSLayoutConstraint?
     private var colorStackTopToScopeConstraint: NSLayoutConstraint?
     private var emptyHintTopToScopeConstraint: NSLayoutConstraint?
@@ -189,6 +201,7 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         if let obs = colorMemoryObserver { NotificationCenter.default.removeObserver(obs) }
         if let obs = scopeVisibilityObserver { NotificationCenter.default.removeObserver(obs) }
         if let obs = transformClipboardObserver { NotificationCenter.default.removeObserver(obs) }
+        if let obs = voiceIsolationObserver { NotificationCenter.default.removeObserver(obs) }
         LUTEngine.shared.endTemporaryWBSatBoost()
     }
 
@@ -340,6 +353,21 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
             queue: .main
         ) { [weak self] _ in
             self?.updateTransformClipboardButtons()
+        }
+        voiceIsolationObserver = NotificationCenter.default.addObserver(
+            forName: .visionVoiceIsolationStateDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let self = self else { return }
+            let modelDownloaded = (note.userInfo?["modelDownloaded"] as? Bool) ?? false
+            if modelDownloaded, let model = self.timelineModel {
+                let audioClips = model.resolvedInspectorAudioClips(playhead: self.currentPlayheadProvider?())
+                for clip in audioClips where clip.voiceIsolation.isActive && clip.voiceIsolation.engine == .deepFilterNet3 {
+                    VoiceIsolationEngine.shared.ensureProcessed(for: clip)
+                }
+            }
+            self.refreshVoiceIsolationStatusUI()
         }
 
         emptyHintLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -506,19 +534,170 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         resetAllBtn.action = #selector(onResetAllClicked)
         resetAllBtn.translatesAutoresizingMaskIntoConstraints = false
 
+        let viCard = makeVoiceIsolationCard()
+
         controlsStack.addArrangedSubview(volCard)
+        controlsStack.addArrangedSubview(viCard)
         controlsStack.addArrangedSubview(fiCard)
         controlsStack.addArrangedSubview(foCard)
         controlsStack.addArrangedSubview(presetsRow)
         controlsStack.addArrangedSubview(resetAllBtn)
 
         volCard.widthAnchor.constraint(equalTo: controlsStack.widthAnchor).isActive = true
+        viCard.widthAnchor.constraint(equalTo: controlsStack.widthAnchor).isActive = true
         fiCard.widthAnchor.constraint(equalTo: controlsStack.widthAnchor).isActive = true
         foCard.widthAnchor.constraint(equalTo: controlsStack.widthAnchor).isActive = true
         presetsRow.widthAnchor.constraint(equalTo: controlsStack.widthAnchor).isActive = true
         resetAllBtn.widthAnchor.constraint(equalTo: controlsStack.widthAnchor).isActive = true
         resetAllBtn.heightAnchor.constraint(equalToConstant: 24).isActive = true
         presetsRow.heightAnchor.constraint(equalToConstant: 24).isActive = true
+    }
+
+    private func makeVoiceIsolationCard() -> NSView {
+        let card = NSView()
+        card.translatesAutoresizingMaskIntoConstraints = false
+        card.wantsLayer = true
+        card.layer?.backgroundColor = NSColor(calibratedWhite: 0.12, alpha: 1.0).cgColor
+        card.layer?.borderColor = NSColor(calibratedWhite: 0.20, alpha: 1.0).cgColor
+        card.layer?.borderWidth = 1.0
+        card.layer?.cornerRadius = 6
+
+        let titleLbl = NSTextField(labelWithString: "ISOLAMENTO VOCALE (AI)")
+        titleLbl.translatesAutoresizingMaskIntoConstraints = false
+        titleLbl.font = NSFont.systemFont(ofSize: 9.5, weight: .bold)
+        titleLbl.textColor = NSColor(calibratedWhite: 0.62, alpha: 1.0)
+        card.addSubview(titleLbl)
+
+        viToggleButton.translatesAutoresizingMaskIntoConstraints = false
+        viToggleButton.font = NSFont.systemFont(ofSize: 10, weight: .bold)
+        viToggleButton.toolTip = "Attiva/Disattiva isolamento vocale AI sulle clip selezionate"
+        viToggleButton.target = self
+        viToggleButton.action = #selector(onVoiceIsolationToggleClicked)
+        card.addSubview(viToggleButton)
+
+        viResetButton.translatesAutoresizingMaskIntoConstraints = false
+        viResetButton.font = NSFont.systemFont(ofSize: 10.5, weight: .bold)
+        viResetButton.toolTip = "Ripristina e disattiva isolamento vocale"
+        viResetButton.target = self
+        viResetButton.action = #selector(onVoiceIsolationResetClicked)
+        card.addSubview(viResetButton)
+
+        let engineLbl = NSTextField(labelWithString: "Motore")
+        engineLbl.translatesAutoresizingMaskIntoConstraints = false
+        engineLbl.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
+        engineLbl.textColor = NSColor(calibratedWhite: 0.72, alpha: 1.0)
+        card.addSubview(engineLbl)
+
+        viEngineDropdown.translatesAutoresizingMaskIntoConstraints = false
+        for mode in VoiceIsolationEngineMode.allCases {
+            viEngineDropdown.addItem(withTitle: mode.displayName)
+        }
+        viEngineDropdown.onSelectionChanged = { [weak self] idx, _ in
+            self?.onVoiceIsolationEngineSelected(index: idx)
+        }
+        card.addSubview(viEngineDropdown)
+
+        let intLbl = NSTextField(labelWithString: "Intensità")
+        intLbl.translatesAutoresizingMaskIntoConstraints = false
+        intLbl.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
+        intLbl.textColor = NSColor(calibratedWhite: 0.72, alpha: 1.0)
+        card.addSubview(intLbl)
+
+        viIntensityValueLabel.translatesAutoresizingMaskIntoConstraints = false
+        viIntensityValueLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+        viIntensityValueLabel.textColor = .white
+        viIntensityValueLabel.alignment = .right
+        card.addSubview(viIntensityValueLabel)
+
+        viIntensitySlider.translatesAutoresizingMaskIntoConstraints = false
+        viIntensitySlider.controlSize = .small
+        viIntensitySlider.isContinuous = true
+        viIntensitySlider.target = self
+        viIntensitySlider.action = #selector(onVoiceIsolationIntensityChanged(_:))
+        viIntensitySlider.onDoubleClickReset = { [weak self] defaultVal in
+            guard let self = self, let model = self.timelineModel, !self.activeTargetClipIds.isEmpty else { return }
+            let pct = max(0.0, min(100.0, defaultVal))
+            let intensity = pct / 100.0
+            if model.setVoiceIsolation(clipIds: self.activeTargetClipIds, intensity: intensity) {
+                self.refreshFromModel()
+                self.onVoiceIsolationChanged?(self.activeTargetClipIds, false)
+                self.onCommittedEdit?("Ripristina Intensità Isolamento Vocale")
+            }
+        }
+        card.addSubview(viIntensitySlider)
+
+        viStatusLabel.translatesAutoresizingMaskIntoConstraints = false
+        viStatusLabel.font = NSFont.systemFont(ofSize: 10, weight: .regular)
+        viStatusLabel.textColor = NSColor(calibratedWhite: 0.62, alpha: 1.0)
+        viStatusLabel.maximumNumberOfLines = 2
+
+        viProgressBar.translatesAutoresizingMaskIntoConstraints = false
+        viProgressBar.style = .bar
+        viProgressBar.isIndeterminate = false
+        viProgressBar.minValue = 0.0
+        viProgressBar.maxValue = 1.0
+        viProgressBar.controlSize = .small
+        viProgressBar.isHidden = true
+
+        viActionButton.translatesAutoresizingMaskIntoConstraints = false
+        viActionButton.font = NSFont.systemFont(ofSize: 10, weight: .semibold)
+        viActionButton.target = self
+        viActionButton.action = #selector(onVoiceIsolationActionClicked)
+        viActionButton.isHidden = true
+
+        let footerStack = NSStackView(views: [viStatusLabel, viProgressBar, viActionButton])
+        footerStack.translatesAutoresizingMaskIntoConstraints = false
+        footerStack.orientation = .vertical
+        footerStack.alignment = .leading
+        footerStack.spacing = 5
+        card.addSubview(footerStack)
+
+        NSLayoutConstraint.activate([
+            titleLbl.topAnchor.constraint(equalTo: card.topAnchor, constant: 8),
+            titleLbl.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
+
+            viResetButton.centerYAnchor.constraint(equalTo: titleLbl.centerYAnchor),
+            viResetButton.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -8),
+            viResetButton.widthAnchor.constraint(equalToConstant: 22),
+            viResetButton.heightAnchor.constraint(equalToConstant: 18),
+
+            viToggleButton.centerYAnchor.constraint(equalTo: titleLbl.centerYAnchor),
+            viToggleButton.trailingAnchor.constraint(equalTo: viResetButton.leadingAnchor, constant: -6),
+            viToggleButton.widthAnchor.constraint(equalToConstant: 44),
+            viToggleButton.heightAnchor.constraint(equalToConstant: 18),
+
+            engineLbl.topAnchor.constraint(equalTo: titleLbl.bottomAnchor, constant: 10),
+            engineLbl.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
+            engineLbl.widthAnchor.constraint(equalToConstant: 50),
+
+            viEngineDropdown.centerYAnchor.constraint(equalTo: engineLbl.centerYAnchor),
+            viEngineDropdown.leadingAnchor.constraint(equalTo: engineLbl.trailingAnchor, constant: 6),
+            viEngineDropdown.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
+            viEngineDropdown.heightAnchor.constraint(equalToConstant: 22),
+
+            intLbl.topAnchor.constraint(equalTo: engineLbl.bottomAnchor, constant: 10),
+            intLbl.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
+
+            viIntensityValueLabel.centerYAnchor.constraint(equalTo: intLbl.centerYAnchor),
+            viIntensityValueLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
+
+            viIntensitySlider.topAnchor.constraint(equalTo: intLbl.bottomAnchor, constant: 4),
+            viIntensitySlider.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
+            viIntensitySlider.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
+            viIntensitySlider.heightAnchor.constraint(equalToConstant: 18),
+
+            footerStack.topAnchor.constraint(equalTo: viIntensitySlider.bottomAnchor, constant: 7),
+            footerStack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
+            footerStack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
+            footerStack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -9),
+
+            viStatusLabel.widthAnchor.constraint(equalTo: footerStack.widthAnchor),
+            viProgressBar.widthAnchor.constraint(equalTo: footerStack.widthAnchor),
+            viActionButton.widthAnchor.constraint(equalTo: footerStack.widthAnchor),
+            viActionButton.heightAnchor.constraint(equalToConstant: 22)
+        ])
+
+        return card
     }
 
     private func makeSectionCard(
@@ -1230,7 +1409,7 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
 
         guard let first = audioClips.first else {
             controlsStack.isHidden = true
-            emptyHintLabel.stringValue = "Seleziona una o più clip audio in timeline (oppure una clip video con audio collegato) per regolare volume e dissolvenze.\n\nTutte le regolazioni vengono esportate in DaVinci Resolve (Volume dB + Fade In/Out)."
+            emptyHintLabel.stringValue = "Seleziona una o più clip audio in timeline (oppure una clip video con audio collegato) per regolare volume, isolamento vocale AI e dissolvenze.\n\nTutte le regolazioni vengono esportate in DaVinci Resolve Studio (Volume dB, Fade In/Out, Voice Isolation)."
             emptyHintLabel.isHidden = false
             clipNameLabel.stringValue = "Nessuna clip audio selezionata"
             clipInfoLabel.stringValue = "Seleziona una clip in timeline"
@@ -1259,6 +1438,18 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         fadeInSlider.doubleValue = min(sliderMaxFade, first.fadeInSeconds)
         fadeOutSlider.doubleValue = min(sliderMaxFade, first.fadeOutSeconds)
         updateReadouts(volumeDb: first.volumeDb, fadeIn: first.fadeInSeconds, fadeOut: first.fadeOutSeconds)
+
+        let vi = first.voiceIsolation
+        viToggleButton.title = vi.isEnabled ? "ON" : "OFF"
+        viToggleButton.isAccentActive = vi.isEnabled
+        if let engIdx = VoiceIsolationEngineMode.allCases.firstIndex(of: vi.engine) {
+            viEngineDropdown.selectItem(at: engIdx)
+        }
+        let pct = vi.clampedIntensity * 100.0
+        viIntensitySlider.doubleValue = pct
+        viIntensityValueLabel.stringValue = String(format: "%.0f%%", pct)
+        viIntensityValueLabel.textColor = vi.isActive ? .systemCyan : .white
+        refreshVoiceIsolationStatusUI()
         isRefreshingUI = false
     }
 
@@ -1453,9 +1644,222 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
 
     @objc private func onResetAllClicked() {
         guard let model = timelineModel, !activeTargetClipIds.isEmpty else { return }
-        if model.setAudioProperties(clipIds: activeTargetClipIds, volumeDb: 0.0, fadeInSeconds: 0.0, fadeOutSeconds: 0.0) {
+        let audioChanged = model.setAudioProperties(clipIds: activeTargetClipIds, volumeDb: 0.0, fadeInSeconds: 0.0, fadeOutSeconds: 0.0)
+        let viChanged = model.setVoiceIsolation(clipIds: activeTargetClipIds, resetToDisabled: true)
+        if audioChanged || viChanged {
             refreshFromModel()
             onCommittedEdit?("Reset Audio Clip")
+        }
+    }
+
+    // MARK: - Voice Isolation (AI) Actions
+
+    @objc private func onVoiceIsolationToggleClicked() {
+        guard let model = timelineModel, !activeTargetClipIds.isEmpty else { return }
+        let first = model.resolvedInspectorAudioClips(playhead: currentPlayheadProvider?()).first
+        let nextEnabled = !(first?.voiceIsolation.isEnabled ?? false)
+        if model.setVoiceIsolation(clipIds: activeTargetClipIds, isEnabled: nextEnabled) {
+            refreshFromModel()
+            onVoiceIsolationChanged?(activeTargetClipIds, false)
+            onCommittedEdit?(nextEnabled ? "Attiva Isolamento Vocale" : "Disattiva Isolamento Vocale")
+        }
+    }
+
+    @objc private func onVoiceIsolationResetClicked() {
+        guard let model = timelineModel, !activeTargetClipIds.isEmpty else { return }
+        if model.setVoiceIsolation(clipIds: activeTargetClipIds, resetToDisabled: true) {
+            refreshFromModel()
+            onVoiceIsolationChanged?(activeTargetClipIds, false)
+            onCommittedEdit?("Reset Isolamento Vocale")
+        }
+    }
+
+    private func onVoiceIsolationEngineSelected(index: Int) {
+        guard !isRefreshingUI, let model = timelineModel, !activeTargetClipIds.isEmpty else { return }
+        guard index >= 0, index < VoiceIsolationEngineMode.allCases.count else { return }
+        let selectedEngine = VoiceIsolationEngineMode.allCases[index]
+        if model.setVoiceIsolation(clipIds: activeTargetClipIds, engine: selectedEngine) {
+            refreshFromModel()
+            onVoiceIsolationChanged?(activeTargetClipIds, false)
+            onCommittedEdit?("Motore Isolamento Vocale: \(selectedEngine.shortLabel)")
+        }
+    }
+
+    @objc private func onVoiceIsolationIntensityChanged(_ sender: NSSlider) {
+        guard !isRefreshingUI, let model = timelineModel, !activeTargetClipIds.isEmpty else { return }
+        let pct = max(0.0, min(100.0, sender.doubleValue))
+        let intensity = pct / 100.0
+        model.setVoiceIsolation(clipIds: activeTargetClipIds, intensity: intensity, notify: false)
+        viIntensityValueLabel.stringValue = String(format: "%.0f%%", pct)
+        let isEnabled = model.resolvedInspectorAudioClips(playhead: currentPlayheadProvider?()).first?.voiceIsolation.isEnabled ?? false
+        viIntensityValueLabel.textColor = (isEnabled && pct > 0.5) ? .systemCyan : .white
+
+        if let ev = NSApp.currentEvent, ev.type == .leftMouseUp {
+            onVoiceIsolationChanged?(activeTargetClipIds, false)
+            onCommittedEdit?("Intensità Isolamento Vocale")
+        } else {
+            onLivePreviewChanged?()
+        }
+    }
+
+    @objc private func onVoiceIsolationActionClicked() {
+        guard let model = timelineModel else { return }
+        let audioClips = model.resolvedInspectorAudioClips(playhead: currentPlayheadProvider?())
+        guard let first = audioClips.first else { return }
+        let vi = first.voiceIsolation
+
+        if VoiceIsolationEngine.shared.isDownloadingModel {
+            VoiceIsolationEngine.shared.cancelModelDownload()
+            refreshVoiceIsolationStatusUI()
+            return
+        }
+
+        let state = VoiceIsolationEngine.shared.clipState(for: first)
+        switch state {
+        case .modelMissing:
+            VoiceIsolationEngine.shared.startModelDownload()
+        case .processing:
+            for clip in audioClips {
+                VoiceIsolationEngine.shared.cancelProcessing(for: clip)
+            }
+        case .failed:
+            if vi.engine == .deepFilterNet3 && !DeepFilterNet3ModelManager.shared.isModelInstalled {
+                VoiceIsolationEngine.shared.startModelDownload()
+            } else {
+                for clip in audioClips where clip.voiceIsolation.isActive {
+                    VoiceIsolationEngine.shared.ensureProcessed(for: clip, forceRecompute: true)
+                }
+            }
+        case .ready:
+            for clip in audioClips where clip.voiceIsolation.isActive {
+                VoiceIsolationEngine.shared.ensureProcessed(for: clip, forceRecompute: true)
+            }
+        case .idle:
+            for clip in audioClips where clip.voiceIsolation.isActive {
+                VoiceIsolationEngine.shared.ensureProcessed(for: clip)
+            }
+        case .engineUnavailable, .downloadingModel:
+            break
+        }
+        refreshVoiceIsolationStatusUI()
+    }
+
+    private func refreshVoiceIsolationStatusUI() {
+        guard let model = timelineModel else { return }
+        let audioClips = model.resolvedInspectorAudioClips(playhead: currentPlayheadProvider?())
+        guard let first = audioClips.first else {
+            viStatusLabel.stringValue = ""
+            viProgressBar.isHidden = true
+            viActionButton.isHidden = true
+            return
+        }
+
+        let vi = first.voiceIsolation
+        let engine = vi.engine
+
+        if let dlProg = VoiceIsolationEngine.shared.modelDownloadProgress {
+            viStatusLabel.stringValue = String(format: "Download AI Studio 48 kHz… %.0f%%", dlProg * 100.0)
+            viStatusLabel.textColor = .systemOrange
+            viProgressBar.doubleValue = dlProg
+            viProgressBar.isHidden = false
+            viActionButton.title = "Annulla download"
+            viActionButton.isAccentActive = false
+            viActionButton.isHidden = false
+            return
+        }
+
+        if engine == .deepFilterNet3 && !DeepFilterNet3ModelManager.shared.isModelInstalled {
+            if let err = VoiceIsolationEngine.shared.modelDownloadError {
+                viStatusLabel.stringValue = "Download fallito: \(err)"
+                viStatusLabel.textColor = .systemRed
+            } else {
+                viStatusLabel.stringValue = "Modello AI Studio non installato (2.3 MB, una sola volta)."
+                viStatusLabel.textColor = .systemOrange
+            }
+            viProgressBar.isHidden = true
+            viActionButton.title = "Scarica AI Studio (2.3 MB)"
+            viActionButton.isAccentActive = true
+            viActionButton.isHidden = false
+            return
+        }
+
+        if engine == .appleNeural && !AppleSoundIsolationProcessor.isAvailable {
+            viStatusLabel.stringValue = "Apple Neural non disponibile su questo Mac. Usa AI Studio 48 kHz."
+            viStatusLabel.textColor = .systemOrange
+            viProgressBar.isHidden = true
+            viActionButton.isHidden = true
+            return
+        }
+
+        if !vi.isEnabled {
+            viStatusLabel.stringValue = engine == .appleNeural
+                ? "Pronto • Nativo Apple Silicon (zero download)"
+                : "Pronto • DeepFilterNet3 48 kHz installato"
+            viStatusLabel.textColor = NSColor(calibratedWhite: 0.56, alpha: 1.0)
+            viProgressBar.isHidden = true
+            viActionButton.isHidden = true
+            return
+        }
+
+        if !vi.isActive {
+            viStatusLabel.stringValue = "Intensità a 0% (audio originale)."
+            viStatusLabel.textColor = NSColor(calibratedWhite: 0.58, alpha: 1.0)
+            viProgressBar.isHidden = true
+            viActionButton.isHidden = true
+            return
+        }
+
+        let state = VoiceIsolationEngine.shared.clipState(for: first)
+        switch state {
+        case .ready:
+            viStatusLabel.stringValue = "Pronto • 48 kHz (\(engine.shortLabel))"
+            viStatusLabel.textColor = .systemGreen
+            viProgressBar.isHidden = true
+            viActionButton.title = "Ricalcola"
+            viActionButton.isAccentActive = false
+            viActionButton.isHidden = false
+        case .processing(let p):
+            viStatusLabel.stringValue = String(format: "Isolamento vocale in corso… %.0f%%", p * 100.0)
+            viStatusLabel.textColor = .systemOrange
+            viProgressBar.doubleValue = p
+            viProgressBar.isHidden = false
+            viActionButton.title = "Annulla"
+            viActionButton.isAccentActive = false
+            viActionButton.isHidden = false
+        case .downloadingModel(let p):
+            viStatusLabel.stringValue = String(format: "Download AI Studio… %.0f%%", p * 100.0)
+            viStatusLabel.textColor = .systemOrange
+            viProgressBar.doubleValue = p
+            viProgressBar.isHidden = false
+            viActionButton.title = "Annulla download"
+            viActionButton.isAccentActive = false
+            viActionButton.isHidden = false
+        case .modelMissing:
+            viStatusLabel.stringValue = "Modello AI Studio non installato (2.3 MB)."
+            viStatusLabel.textColor = .systemOrange
+            viProgressBar.isHidden = true
+            viActionButton.title = "Scarica AI Studio (2.3 MB)"
+            viActionButton.isAccentActive = true
+            viActionButton.isHidden = false
+        case .engineUnavailable(let reason):
+            viStatusLabel.stringValue = reason
+            viStatusLabel.textColor = .systemOrange
+            viProgressBar.isHidden = true
+            viActionButton.isHidden = true
+        case .failed(let message):
+            viStatusLabel.stringValue = "Errore: \(message)"
+            viStatusLabel.textColor = .systemRed
+            viProgressBar.isHidden = true
+            viActionButton.title = "Riprova"
+            viActionButton.isAccentActive = true
+            viActionButton.isHidden = false
+        case .idle:
+            viStatusLabel.stringValue = "In coda di analisi… (riproduzione audio originale)"
+            viStatusLabel.textColor = NSColor(calibratedWhite: 0.62, alpha: 1.0)
+            viProgressBar.isHidden = true
+            viActionButton.title = "Analizza ora"
+            viActionButton.isAccentActive = false
+            viActionButton.isHidden = false
         }
     }
 

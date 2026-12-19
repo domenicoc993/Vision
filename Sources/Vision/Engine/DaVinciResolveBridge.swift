@@ -127,6 +127,8 @@ public final class DaVinciResolveBridge {
         let volumeDb: Double
         let fadeInSeconds: Double
         let fadeOutSeconds: Double
+        let voiceIsolationEnabled: Bool
+        let voiceIsolationAmount: Int
         let exposureOffset: Double
         let wbSlopeR: Double
         let wbSlopeG: Double
@@ -385,6 +387,8 @@ public final class DaVinciResolveBridge {
                         volumeDb: 0.0,
                         fadeInSeconds: 0.0,
                         fadeOutSeconds: 0.0,
+                        voiceIsolationEnabled: false,
+                        voiceIsolationAmount: 0,
                         exposureOffset: clip.exposureOffset,
                         wbSlopeR: slope.r,
                         wbSlopeG: slope.g,
@@ -449,6 +453,8 @@ public final class DaVinciResolveBridge {
                         volumeDb: clip.volumeDb,
                         fadeInSeconds: clip.fadeInSeconds,
                         fadeOutSeconds: clip.fadeOutSeconds,
+                        voiceIsolationEnabled: clip.voiceIsolation.isActive,
+                        voiceIsolationAmount: clip.voiceIsolation.resolveAmountPercent,
                         exposureOffset: 0.0,
                         wbSlopeR: 1.0,
                         wbSlopeG: 1.0,
@@ -889,6 +895,13 @@ def append_clips_direct(resolve, project, media_pool, tl_name, width, height, tl
         if fi_frames > 0 or fo_frames > 0:
             try:
                 tl_item.SetFades({"FadeIn": fi_frames, "FadeOut": fo_frames})
+            except Exception:
+                pass
+        vi_enabled = bool(c_meta.get("voiceIsolationEnabled", False))
+        vi_amount = int(c_meta.get("voiceIsolationAmount", 0) or 0)
+        if vi_enabled:
+            try:
+                tl_item.SetVoiceIsolationState({"isEnabled": True, "amount": max(0, min(100, vi_amount))})
             except Exception:
                 pass
 
