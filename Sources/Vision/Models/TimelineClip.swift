@@ -87,6 +87,7 @@ public struct TimelineClip: Identifiable, Hashable {
     public var hsvSaturation: Double // Saturazione HSV Canale 2 Gain (0.0...5.0, Nodo 6 SAT)
     public var transformPrimary: ClipTransform // Trasformazione profilo R1 (default fit / identity)
     public var transformSecondary: ClipTransform? // Trasformazione profilo R2 (nil = usa default ibrido timeline)
+    public var stabilization: ClipStabilization // Stabilizzazione video non distruttiva
 
     /// True se la clip è bloccata (manualmente con `L` oppure approvata con `\`).
     public var isEffectivelyLocked: Bool { isLocked || isApproved }
@@ -174,7 +175,8 @@ public struct TimelineClip: Identifiable, Hashable {
         contrastNorm: Double = 1.0,
         hsvSaturation: Double = 1.0,
         transformPrimary: ClipTransform = .identity,
-        transformSecondary: ClipTransform? = nil
+        transformSecondary: ClipTransform? = nil,
+        stabilization: ClipStabilization = .disabled
     ) {
         self.id = id
         self.mediaItem = mediaItem
@@ -218,9 +220,10 @@ public struct TimelineClip: Identifiable, Hashable {
         } else {
             self.transformSecondary = nil
         }
+        self.stabilization = stabilization.clamped()
     }
 
-    /// Duplica la clip preservando integralmente montaggio, marker, tag, audio, color grading e trasformazioni video.
+    /// Duplica la clip preservando integralmente montaggio, marker, tag, audio, color grading, trasformazioni e stabilizzazione.
     public func duplicated(withNewId newId: UUID = UUID(), linkGroupId mappedLinkGroupId: UUID?) -> TimelineClip {
         TimelineClip(
             id: newId,
@@ -257,7 +260,8 @@ public struct TimelineClip: Identifiable, Hashable {
             contrastNorm: contrastNorm,
             hsvSaturation: hsvSaturation,
             transformPrimary: transformPrimary,
-            transformSecondary: transformSecondary
+            transformSecondary: transformSecondary,
+            stabilization: stabilization
         )
     }
 

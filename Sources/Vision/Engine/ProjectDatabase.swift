@@ -122,6 +122,14 @@ public struct TimelineClipData: Codable {
     public var hsvSaturation: Double?
     public var transformPrimary: ClipTransform?
     public var transformSecondary: ClipTransform?
+    public var stabilizationEnabled: Bool?
+    public var stabilizationMode: String?
+    public var stabilizationCameraLock: Bool?
+    public var stabilizationZoom: Bool?
+    public var stabilizationCroppingRatio: Double?
+    public var stabilizationSmooth: Double?
+    public var stabilizationStrength: Double?
+    public var stabilizationRollingShutter: Double?
 
     public init(clip: TimelineClip) {
         self.id = clip.id
@@ -167,6 +175,25 @@ public struct TimelineClipData: Codable {
         self.hsvSaturation = abs(clip.hsvSaturation - 1.0) > 0.001 ? clip.hsvSaturation : nil
         self.transformPrimary = clip.transformPrimary.isIdentity ? nil : clip.transformPrimary
         self.transformSecondary = clip.transformSecondary
+        if clip.stabilization.isEnabled {
+            self.stabilizationEnabled = true
+            self.stabilizationMode = clip.stabilization.mode.rawValue
+            self.stabilizationCameraLock = clip.stabilization.cameraLock ? true : nil
+            self.stabilizationZoom = clip.stabilization.zoomEnabled ? nil : false
+            self.stabilizationCroppingRatio = clip.stabilization.clampedCroppingRatio
+            self.stabilizationSmooth = clip.stabilization.clampedSmooth
+            self.stabilizationStrength = clip.stabilization.clampedStrength
+            self.stabilizationRollingShutter = clip.stabilization.clampedRollingShutter
+        } else {
+            self.stabilizationEnabled = nil
+            self.stabilizationMode = nil
+            self.stabilizationCameraLock = nil
+            self.stabilizationZoom = nil
+            self.stabilizationCroppingRatio = nil
+            self.stabilizationSmooth = nil
+            self.stabilizationStrength = nil
+            self.stabilizationRollingShutter = nil
+        }
     }
 
     public func toClip(mediaItems: [UUID: MediaItem]) -> TimelineClip? {
@@ -183,6 +210,22 @@ public struct TimelineClipData: Codable {
             )
         } else {
             vi = .disabled
+        }
+        let stab: ClipStabilization
+        if stabilizationEnabled == true {
+            let mode = stabilizationMode.flatMap { VideoStabilizationMode(rawValue: $0) } ?? .perspective
+            stab = ClipStabilization(
+                isEnabled: true,
+                mode: mode,
+                cameraLock: stabilizationCameraLock ?? false,
+                zoomEnabled: stabilizationZoom ?? true,
+                croppingRatio: stabilizationCroppingRatio ?? 0.85,
+                smooth: stabilizationSmooth ?? 0.50,
+                strength: stabilizationStrength ?? 0.85,
+                rollingShutter: stabilizationRollingShutter ?? 0.50
+            )
+        } else {
+            stab = .disabled
         }
         return TimelineClip(
             id: id,
@@ -219,7 +262,8 @@ public struct TimelineClipData: Codable {
             contrastNorm: contrastNorm ?? 1.0,
             hsvSaturation: hsvSaturation ?? 1.0,
             transformPrimary: transformPrimary ?? .identity,
-            transformSecondary: transformSecondary
+            transformSecondary: transformSecondary,
+            stabilization: stab
         )
     }
 }

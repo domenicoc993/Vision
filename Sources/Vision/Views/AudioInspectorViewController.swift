@@ -23,6 +23,8 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
     public var onCommittedEdit: ((String) -> Void)?
     public var onCommittedColorEdit: ((String) -> Void)?
     public var onCommittedTransformEdit: ((String) -> Void)?
+    public var onLiveStabilizationPreviewChanged: (([UUID]) -> Void)?
+    public var onCommittedStabilizationEdit: ((String) -> Void)?
     public var onHybridEditingSlotChanged: ((TimelineResolutionSlot) -> Void)?
     public var onVoiceIsolationChanged: (([UUID], Bool) -> Void)?
     public var onCloseRequested: (() -> Void)?
@@ -177,6 +179,34 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
     private let pasteTransformBtn = FlatButton(title: "Incolla")
     private let resetVideoTransformBtn = FlatButton(title: "Reset Video")
 
+    // Video Stabilization (Pro) controls
+    private let stabToggleBtn = FlatButton(title: "OFF")
+    private let stabResetBtn = FlatButton(title: "↺")
+    private let stabModeDropdown = VisionDropdownButton()
+    private let stabCameraLockBtn = FlatButton(title: "Camera Lock")
+    private let stabZoomBtn = FlatButton(title: "Zoom Auto-Crop")
+
+    private let stabCropRatioValueLabel = NSTextField(labelWithString: "0.85")
+    private let stabCropRatioSlider = VisionSlider(value: 0.85, minValue: 0.50, maxValue: 0.98, defaultValue: 0.85)
+    private let stabResetCropRatioBtn = FlatButton(title: "↺")
+
+    private let stabSmoothValueLabel = NSTextField(labelWithString: "0.50")
+    private let stabSmoothSlider = VisionSlider(value: 0.50, minValue: 0.0, maxValue: 1.0, defaultValue: 0.50)
+    private let stabResetSmoothBtn = FlatButton(title: "↺")
+
+    private let stabStrengthValueLabel = NSTextField(labelWithString: "0.85")
+    private let stabStrengthSlider = VisionSlider(value: 0.85, minValue: 0.0, maxValue: 1.0, defaultValue: 0.85)
+    private let stabResetStrengthBtn = FlatButton(title: "↺")
+
+    private let stabRollingShutterValueLabel = NSTextField(labelWithString: "50%")
+    private let stabRollingShutterSlider = VisionSlider(value: 0.50, minValue: 0.0, maxValue: 1.0, defaultValue: 0.50)
+    private let stabResetRollingShutterBtn = FlatButton(title: "↺")
+    private var stabRollingShutterRow: NSView?
+
+    private let stabAnalyzeBtn = FlatButton(title: "Analizza Stabilizzazione")
+    private let stabProgressBar = NSProgressIndicator()
+    private let stabStatusLabel = NSTextField(wrappingLabelWithString: "")
+
     private let contentScroll = NSScrollView()
     private let controlsStack = NSStackView()
     private let colorControlsStack = NSStackView()
@@ -191,6 +221,7 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
     private var scopeVisibilityObserver: Any?
     private var transformClipboardObserver: Any?
     private var voiceIsolationObserver: Any?
+    private var videoStabilizationObserver: Any?
     private var docViewBottomColorConstraint: NSLayoutConstraint?
     private var colorStackTopToScopeConstraint: NSLayoutConstraint?
     private var emptyHintTopToScopeConstraint: NSLayoutConstraint?
@@ -202,6 +233,7 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         if let obs = scopeVisibilityObserver { NotificationCenter.default.removeObserver(obs) }
         if let obs = transformClipboardObserver { NotificationCenter.default.removeObserver(obs) }
         if let obs = voiceIsolationObserver { NotificationCenter.default.removeObserver(obs) }
+        if let obs = videoStabilizationObserver { NotificationCenter.default.removeObserver(obs) }
         LUTEngine.shared.endTemporaryWBSatBoost()
     }
 
@@ -368,6 +400,13 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
                 }
             }
             self.refreshVoiceIsolationStatusUI()
+        }
+        videoStabilizationObserver = NotificationCenter.default.addObserver(
+            forName: .visionVideoStabilizationStateDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.refreshStabilizationStatusUI()
         }
 
         emptyHintLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -1350,6 +1389,23 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
             cropBottomSlider.doubleValue = max(0.0, min(49.5, t.cropBottom))
             updateVideoReadouts(from: t)
             updateTransformClipboardButtons()
+
+            let stab = first.stabilization
+            if let stIdx = VideoStabilizationMode.allCases.firstIndex(of: stab.mode) {
+                stabModeDropdown.selectItem(at: stIdx)
+            }
+            stabToggleBtn.title = stab.isEnabled ? "ON" : "OFF"
+            stabToggleBtn.isAccentActive = stab.isEnabled
+            stabCameraLockBtn.isAccentActive = stab.cameraLock
+            stabZoomBtn.isAccentActive = stab.zoomEnabled
+            stabCropRatioSlider.doubleValue = stab.clampedCroppingRatio
+            stabSmoothSlider.doubleValue = stab.clampedSmooth
+            stabStrengthSlider.doubleValue = stab.clampedStrength
+            stabRollingShutterSlider.doubleValue = stab.clampedRollingShutter
+            stabRollingShutterRow?.isHidden = (stab.mode != .meshFlowPro)
+            updateStabilizationReadouts(from: stab)
+            refreshStabilizationStatusUI()
+
             isRefreshingUI = false
             return
         }
@@ -2612,7 +2668,9 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         resetVideoTransformBtn.widthAnchor.constraint(equalTo: propBody.widthAnchor).isActive = true
         resetVideoTransformBtn.heightAnchor.constraint(equalToConstant: 24).isActive = true
 
-        for card in [hybridSlotCard, scalingCard, transformCard, cropCard, propCard] {
+        let stabCard = makeStabilizationCard()
+
+        for card in [hybridSlotCard, scalingCard, transformCard, cropCard, stabCard, propCard] {
             videoControlsStack.addArrangedSubview(card)
             card.widthAnchor.constraint(equalTo: videoControlsStack.widthAnchor).isActive = true
         }
@@ -2909,5 +2967,474 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
             refreshFromModel()
             (onCommittedTransformEdit ?? onCommittedEdit)?("Reset Trasformazione Video")
         }
+    }
+
+    // MARK: - Video Stabilization (Pro) Card & Actions
+
+    private func makeStabilizationSliderRow(
+        label: String,
+        valueLabel: NSTextField,
+        slider: VisionSlider,
+        resetButton: FlatButton,
+        action: Selector,
+        commitTitle: String,
+        resetAction: Selector
+    ) -> NSView {
+        let row = NSView()
+        row.translatesAutoresizingMaskIntoConstraints = false
+
+        let lbl = NSTextField(labelWithString: label)
+        lbl.translatesAutoresizingMaskIntoConstraints = false
+        lbl.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
+        lbl.textColor = NSColor(calibratedWhite: 0.78, alpha: 1.0)
+        row.addSubview(lbl)
+
+        valueLabel.translatesAutoresizingMaskIntoConstraints = false
+        valueLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
+        valueLabel.textColor = .white
+        valueLabel.alignment = .right
+        row.addSubview(valueLabel)
+
+        resetButton.translatesAutoresizingMaskIntoConstraints = false
+        resetButton.font = NSFont.systemFont(ofSize: 10, weight: .bold)
+        resetButton.target = self
+        resetButton.action = resetAction
+        row.addSubview(resetButton)
+
+        slider.translatesAutoresizingMaskIntoConstraints = false
+        slider.controlSize = .small
+        slider.isContinuous = true
+        slider.target = self
+        slider.action = action
+        slider.onDragEnded = { [weak self] in
+            self?.commitVideoStabilizationEnd(commitTitle)
+        }
+        slider.onDoubleClickReset = { [weak self] _ in
+            guard let self = self else { return }
+            self.perform(resetAction)
+        }
+        row.addSubview(slider)
+
+        NSLayoutConstraint.activate([
+            lbl.topAnchor.constraint(equalTo: row.topAnchor),
+            lbl.leadingAnchor.constraint(equalTo: row.leadingAnchor),
+
+            resetButton.centerYAnchor.constraint(equalTo: lbl.centerYAnchor),
+            resetButton.trailingAnchor.constraint(equalTo: row.trailingAnchor),
+            resetButton.widthAnchor.constraint(equalToConstant: 20),
+            resetButton.heightAnchor.constraint(equalToConstant: 18),
+
+            valueLabel.centerYAnchor.constraint(equalTo: lbl.centerYAnchor),
+            valueLabel.trailingAnchor.constraint(equalTo: resetButton.leadingAnchor, constant: -6),
+
+            slider.topAnchor.constraint(equalTo: lbl.bottomAnchor, constant: 4),
+            slider.leadingAnchor.constraint(equalTo: row.leadingAnchor),
+            slider.trailingAnchor.constraint(equalTo: row.trailingAnchor),
+            slider.bottomAnchor.constraint(equalTo: row.bottomAnchor)
+        ])
+        return row
+    }
+
+    private func makeStabilizationCard() -> NSView {
+        let card = NSView()
+        card.translatesAutoresizingMaskIntoConstraints = false
+        card.wantsLayer = true
+        card.layer?.backgroundColor = NSColor(calibratedWhite: 0.13, alpha: 1.0).cgColor
+        card.layer?.cornerRadius = 6
+        card.layer?.borderColor = NSColor(calibratedWhite: 0.22, alpha: 1.0).cgColor
+        card.layer?.borderWidth = 1
+
+        let titleLbl = NSTextField(labelWithString: "STABILIZZAZIONE VIDEO (PRO)")
+        titleLbl.translatesAutoresizingMaskIntoConstraints = false
+        titleLbl.font = NSFont.systemFont(ofSize: 9.5, weight: .bold)
+        titleLbl.textColor = NSColor(calibratedWhite: 0.62, alpha: 1.0)
+        card.addSubview(titleLbl)
+
+        stabToggleBtn.translatesAutoresizingMaskIntoConstraints = false
+        stabToggleBtn.font = NSFont.systemFont(ofSize: 9.5, weight: .bold)
+        stabToggleBtn.toolTip = "Attiva/disattiva stabilizzazione video non distruttiva"
+        stabToggleBtn.target = self
+        stabToggleBtn.action = #selector(onStabToggleClicked)
+        card.addSubview(stabToggleBtn)
+
+        stabResetBtn.translatesAutoresizingMaskIntoConstraints = false
+        stabResetBtn.font = NSFont.systemFont(ofSize: 10, weight: .bold)
+        stabResetBtn.toolTip = "Ripristina e disattiva stabilizzazione"
+        stabResetBtn.target = self
+        stabResetBtn.action = #selector(onStabResetClicked)
+        card.addSubview(stabResetBtn)
+
+        let body = NSStackView()
+        body.translatesAutoresizingMaskIntoConstraints = false
+        body.orientation = .vertical
+        body.alignment = .leading
+        body.spacing = 8
+        card.addSubview(body)
+
+        // Modalità row
+        let modeRow = NSView()
+        modeRow.translatesAutoresizingMaskIntoConstraints = false
+        let modeLbl = NSTextField(labelWithString: "Modalità")
+        modeLbl.translatesAutoresizingMaskIntoConstraints = false
+        modeLbl.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
+        modeLbl.textColor = NSColor(calibratedWhite: 0.72, alpha: 1.0)
+        modeRow.addSubview(modeLbl)
+
+        stabModeDropdown.translatesAutoresizingMaskIntoConstraints = false
+        for mode in VideoStabilizationMode.allCases {
+            stabModeDropdown.addItem(withTitle: mode.displayName)
+        }
+        stabModeDropdown.onSelectionChanged = { [weak self] idx, _ in
+            self?.onStabModeSelected(index: idx)
+        }
+        modeRow.addSubview(stabModeDropdown)
+
+        NSLayoutConstraint.activate([
+            modeLbl.leadingAnchor.constraint(equalTo: modeRow.leadingAnchor),
+            modeLbl.centerYAnchor.constraint(equalTo: modeRow.centerYAnchor),
+            modeLbl.widthAnchor.constraint(equalToConstant: 52),
+            stabModeDropdown.leadingAnchor.constraint(equalTo: modeLbl.trailingAnchor, constant: 6),
+            stabModeDropdown.trailingAnchor.constraint(equalTo: modeRow.trailingAnchor),
+            stabModeDropdown.topAnchor.constraint(equalTo: modeRow.topAnchor),
+            stabModeDropdown.bottomAnchor.constraint(equalTo: modeRow.bottomAnchor),
+            modeRow.heightAnchor.constraint(equalToConstant: 22)
+        ])
+
+        // Camera Lock + Zoom Auto-Crop
+        stabCameraLockBtn.font = NSFont.systemFont(ofSize: 10, weight: .semibold)
+        stabCameraLockBtn.toolTip = "Blocca la camera su cavalletto virtuale (usa Strength al 100%)"
+        stabCameraLockBtn.target = self
+        stabCameraLockBtn.action = #selector(onStabCameraLockClicked)
+
+        stabZoomBtn.font = NSFont.systemFont(ofSize: 10, weight: .semibold)
+        stabZoomBtn.toolTip = "Zoom automatico anti-bordi neri (consapevole di R1/R2)"
+        stabZoomBtn.target = self
+        stabZoomBtn.action = #selector(onStabZoomClicked)
+
+        let flagRow = NSStackView(views: [stabCameraLockBtn, stabZoomBtn])
+        flagRow.translatesAutoresizingMaskIntoConstraints = false
+        flagRow.orientation = .horizontal
+        flagRow.distribution = .fillEqually
+        flagRow.spacing = 6
+
+        let cropRatioRow = makeStabilizationSliderRow(
+            label: "Cropping Ratio",
+            valueLabel: stabCropRatioValueLabel,
+            slider: stabCropRatioSlider,
+            resetButton: stabResetCropRatioBtn,
+            action: #selector(onStabCropRatioSliderChanged(_:)),
+            commitTitle: "Modifica Cropping Ratio",
+            resetAction: #selector(onStabResetCropRatioClicked)
+        )
+        let smoothRow = makeStabilizationSliderRow(
+            label: "Smooth (L1)",
+            valueLabel: stabSmoothValueLabel,
+            slider: stabSmoothSlider,
+            resetButton: stabResetSmoothBtn,
+            action: #selector(onStabSmoothSliderChanged(_:)),
+            commitTitle: "Modifica Smooth Stabilizzazione",
+            resetAction: #selector(onStabResetSmoothClicked)
+        )
+        let strengthRow = makeStabilizationSliderRow(
+            label: "Strength",
+            valueLabel: stabStrengthValueLabel,
+            slider: stabStrengthSlider,
+            resetButton: stabResetStrengthBtn,
+            action: #selector(onStabStrengthSliderChanged(_:)),
+            commitTitle: "Modifica Strength Stabilizzazione",
+            resetAction: #selector(onStabResetStrengthClicked)
+        )
+        let rsRow = makeStabilizationSliderRow(
+            label: "Anti-Jello (CMOS)",
+            valueLabel: stabRollingShutterValueLabel,
+            slider: stabRollingShutterSlider,
+            resetButton: stabResetRollingShutterBtn,
+            action: #selector(onStabRollingShutterSliderChanged(_:)),
+            commitTitle: "Modifica Anti-Jello CMOS",
+            resetAction: #selector(onStabResetRollingShutterClicked)
+        )
+        self.stabRollingShutterRow = rsRow
+
+        stabAnalyzeBtn.translatesAutoresizingMaskIntoConstraints = false
+        stabAnalyzeBtn.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+        stabAnalyzeBtn.target = self
+        stabAnalyzeBtn.action = #selector(onStabAnalyzeClicked)
+
+        stabProgressBar.translatesAutoresizingMaskIntoConstraints = false
+        stabProgressBar.style = .bar
+        stabProgressBar.isIndeterminate = false
+        stabProgressBar.minValue = 0.0
+        stabProgressBar.maxValue = 1.0
+        stabProgressBar.controlSize = .small
+        stabProgressBar.isHidden = true
+
+        stabStatusLabel.translatesAutoresizingMaskIntoConstraints = false
+        stabStatusLabel.font = NSFont.systemFont(ofSize: 10, weight: .regular)
+        stabStatusLabel.textColor = NSColor(calibratedWhite: 0.58, alpha: 1.0)
+        stabStatusLabel.maximumNumberOfLines = 2
+
+        for v in [modeRow, flagRow, cropRatioRow, smoothRow, strengthRow, rsRow, stabAnalyzeBtn, stabProgressBar, stabStatusLabel] {
+            body.addArrangedSubview(v)
+            v.widthAnchor.constraint(equalTo: body.widthAnchor).isActive = true
+        }
+        flagRow.heightAnchor.constraint(equalToConstant: 22).isActive = true
+        stabAnalyzeBtn.heightAnchor.constraint(equalToConstant: 24).isActive = true
+
+        NSLayoutConstraint.activate([
+            titleLbl.topAnchor.constraint(equalTo: card.topAnchor, constant: 8),
+            titleLbl.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
+
+            stabResetBtn.centerYAnchor.constraint(equalTo: titleLbl.centerYAnchor),
+            stabResetBtn.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -8),
+            stabResetBtn.widthAnchor.constraint(equalToConstant: 22),
+            stabResetBtn.heightAnchor.constraint(equalToConstant: 18),
+
+            stabToggleBtn.centerYAnchor.constraint(equalTo: titleLbl.centerYAnchor),
+            stabToggleBtn.trailingAnchor.constraint(equalTo: stabResetBtn.leadingAnchor, constant: -6),
+            stabToggleBtn.widthAnchor.constraint(equalToConstant: 44),
+            stabToggleBtn.heightAnchor.constraint(equalToConstant: 18),
+
+            body.topAnchor.constraint(equalTo: titleLbl.bottomAnchor, constant: 8),
+            body.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
+            body.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
+            body.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -10)
+        ])
+
+        return card
+    }
+
+    private func updateStabilizationReadouts(from s: ClipStabilization) {
+        let cr = s.clampedCroppingRatio
+        let sm = s.clampedSmooth
+        let st = s.clampedStrength
+        let rs = s.clampedRollingShutter
+
+        stabCropRatioValueLabel.stringValue = String(format: "%.2f", cr)
+        stabCropRatioValueLabel.textColor = abs(cr - 0.85) > 0.005 ? .systemCyan : .white
+
+        stabSmoothValueLabel.stringValue = String(format: "%.2f", sm)
+        stabSmoothValueLabel.textColor = abs(sm - 0.50) > 0.005 ? .systemCyan : .white
+
+        stabStrengthValueLabel.stringValue = String(format: "%.0f%%", st * 100.0)
+        stabStrengthValueLabel.textColor = abs(st - 0.85) > 0.005 ? .systemCyan : .white
+
+        stabRollingShutterValueLabel.stringValue = String(format: "%.0f%%", rs * 100.0)
+        stabRollingShutterValueLabel.textColor = abs(rs - 0.50) > 0.005 ? .systemCyan : .white
+
+        stabStrengthSlider.isEnabled = !s.cameraLock
+    }
+
+    private func refreshStabilizationStatusUI() {
+        guard let model = timelineModel else { return }
+        let videoClips = model.resolvedInspectorVideoClips(playhead: currentPlayheadProvider?())
+        guard let first = videoClips.first else {
+            stabStatusLabel.stringValue = ""
+            stabProgressBar.isHidden = true
+            stabAnalyzeBtn.isEnabled = false
+            return
+        }
+
+        stabAnalyzeBtn.isEnabled = true
+        let states = videoClips.map { VideoStabilizationEngine.shared.clipState(for: $0) }
+        if let analyzing = states.first(where: {
+            if case .analyzing = $0 { return true }
+            return false
+        }), case .analyzing(let prog) = analyzing {
+            stabProgressBar.doubleValue = prog
+            stabProgressBar.isHidden = false
+            stabStatusLabel.stringValue = String(format: "Analisi optical flow & MeshFlow… %.0f%%", prog * 100.0)
+            stabStatusLabel.textColor = .systemOrange
+            stabAnalyzeBtn.title = "Annulla Analisi"
+            stabAnalyzeBtn.isAccentActive = false
+            return
+        }
+
+        stabProgressBar.isHidden = true
+        let firstState = states[0]
+        if !first.stabilization.isEnabled {
+            if case .ready(let count, _) = firstState {
+                stabStatusLabel.stringValue = "Cache pronta (\(count) frame) • Disattivata"
+                stabAnalyzeBtn.title = "Rianalizza"
+            } else {
+                stabStatusLabel.stringValue = "Disattivata • KLT FB + Vision OF + Metal 16-bit"
+                stabAnalyzeBtn.title = "Analizza Stabilizzazione"
+            }
+            stabStatusLabel.textColor = NSColor(calibratedWhite: 0.56, alpha: 1.0)
+            stabAnalyzeBtn.isAccentActive = false
+            return
+        }
+
+        switch firstState {
+        case .ready(let frameCount, let appliedZoom):
+            let zPct = (appliedZoom - 1.0) * 100.0
+            stabStatusLabel.stringValue = String(format: "Pronta • %d frame • Zoom auto +%.1f%% (%@)", frameCount, max(0.0, zPct), first.stabilization.mode.shortLabel)
+            stabStatusLabel.textColor = .systemGreen
+            stabAnalyzeBtn.title = "Rianalizza"
+            stabAnalyzeBtn.isAccentActive = false
+        case .failed(let msg):
+            stabStatusLabel.stringValue = "Errore: \(msg)"
+            stabStatusLabel.textColor = .systemRed
+            stabAnalyzeBtn.title = "Riprova Analisi"
+            stabAnalyzeBtn.isAccentActive = true
+        case .idle:
+            stabStatusLabel.stringValue = "In attesa di analisi movimento pixel-based."
+            stabStatusLabel.textColor = .systemOrange
+            stabAnalyzeBtn.title = "Analizza Stabilizzazione"
+            stabAnalyzeBtn.isAccentActive = true
+        case .analyzing:
+            break
+        }
+    }
+
+    private func mutateVideoStabilizationLive(_ mutate: (inout ClipStabilization) -> Void) {
+        guard !isRefreshingUI, let model = timelineModel, !activeTargetVideoClipIds.isEmpty else { return }
+        model.setVideoStabilization(clipIds: activeTargetVideoClipIds, notify: false, mutate)
+        if let firstId = activeTargetVideoClipIds.first,
+           let first = model.videoTracks.flatMap(\.clips).first(where: { $0.id == firstId }) {
+            updateStabilizationReadouts(from: first.stabilization)
+        }
+        onLiveStabilizationPreviewChanged?(activeTargetVideoClipIds)
+    }
+
+    private func mutateAndCommitVideoStabilization(title: String, autoAnalyzeIfEnabled: Bool = false, _ mutate: (inout ClipStabilization) -> Void) {
+        guard let model = timelineModel, !activeTargetVideoClipIds.isEmpty else { return }
+        if model.setVideoStabilization(clipIds: activeTargetVideoClipIds, mutate) {
+            onLiveStabilizationPreviewChanged?(activeTargetVideoClipIds)
+            if autoAnalyzeIfEnabled {
+                let idSet = Set(activeTargetVideoClipIds)
+                for track in model.videoTracks {
+                    for clip in track.clips where idSet.contains(clip.id) && clip.stabilization.isEnabled {
+                        let st = VideoStabilizationEngine.shared.clipState(for: clip)
+                        if case .idle = st {
+                            VideoStabilizationEngine.shared.analyzeClip(clip)
+                        } else if case .failed = st {
+                            VideoStabilizationEngine.shared.analyzeClip(clip)
+                        }
+                    }
+                }
+            }
+            refreshFromModel()
+            (onCommittedStabilizationEdit ?? onCommittedEdit)?(title)
+        }
+    }
+
+    private func commitVideoStabilizationEnd(_ title: String) {
+        guard !isRefreshingUI, !activeTargetVideoClipIds.isEmpty else { return }
+        onLiveStabilizationPreviewChanged?(activeTargetVideoClipIds)
+        refreshStabilizationStatusUI()
+        (onCommittedStabilizationEdit ?? onCommittedEdit)?(title)
+    }
+
+    @objc private func onStabToggleClicked() {
+        guard let model = timelineModel, !activeTargetVideoClipIds.isEmpty else { return }
+        let first = model.resolvedInspectorVideoClips(playhead: currentPlayheadProvider?()).first
+        let nextEnabled = !(first?.stabilization.isEnabled ?? false)
+        mutateAndCommitVideoStabilization(
+            title: nextEnabled ? "Attiva Stabilizzazione" : "Disattiva Stabilizzazione",
+            autoAnalyzeIfEnabled: nextEnabled
+        ) { $0.isEnabled = nextEnabled }
+    }
+
+    @objc private func onStabResetClicked() {
+        guard let model = timelineModel, !activeTargetVideoClipIds.isEmpty else { return }
+        let idSet = Set(activeTargetVideoClipIds)
+        for track in model.videoTracks {
+            for clip in track.clips where idSet.contains(clip.id) {
+                VideoStabilizationEngine.shared.cancelAnalysis(for: clip)
+            }
+        }
+        mutateAndCommitVideoStabilization(title: "Reset Stabilizzazione") { $0 = .disabled }
+    }
+
+    private func onStabModeSelected(index: Int) {
+        guard !isRefreshingUI, index >= 0 && index < VideoStabilizationMode.allCases.count else { return }
+        let chosen = VideoStabilizationMode.allCases[index]
+        mutateAndCommitVideoStabilization(title: "Stabilizzazione \(chosen.shortLabel)") { $0.mode = chosen }
+    }
+
+    @objc private func onStabCameraLockClicked() {
+        guard let model = timelineModel, !activeTargetVideoClipIds.isEmpty else { return }
+        let first = model.resolvedInspectorVideoClips(playhead: currentPlayheadProvider?()).first
+        let nextLock = !(first?.stabilization.cameraLock ?? false)
+        mutateAndCommitVideoStabilization(title: nextLock ? "Attiva Camera Lock" : "Disattiva Camera Lock") {
+            $0.cameraLock = nextLock
+        }
+    }
+
+    @objc private func onStabZoomClicked() {
+        guard let model = timelineModel, !activeTargetVideoClipIds.isEmpty else { return }
+        let first = model.resolvedInspectorVideoClips(playhead: currentPlayheadProvider?()).first
+        let nextZoom = !(first?.stabilization.zoomEnabled ?? true)
+        mutateAndCommitVideoStabilization(title: nextZoom ? "Attiva Zoom Auto-Crop" : "Disattiva Zoom Auto-Crop") {
+            $0.zoomEnabled = nextZoom
+        }
+    }
+
+    @objc private func onStabCropRatioSliderChanged(_ sender: VisionSlider) {
+        let v = sender.doubleValue
+        mutateVideoStabilizationLive { $0.croppingRatio = v }
+    }
+
+    @objc private func onStabSmoothSliderChanged(_ sender: VisionSlider) {
+        let v = sender.doubleValue
+        mutateVideoStabilizationLive { $0.smooth = v }
+    }
+
+    @objc private func onStabStrengthSliderChanged(_ sender: VisionSlider) {
+        let v = sender.doubleValue
+        mutateVideoStabilizationLive { $0.strength = v }
+    }
+
+    @objc private func onStabRollingShutterSliderChanged(_ sender: VisionSlider) {
+        let v = sender.doubleValue
+        mutateVideoStabilizationLive { $0.rollingShutter = v }
+    }
+
+    @objc private func onStabResetCropRatioClicked() {
+        mutateAndCommitVideoStabilization(title: "Ripristina Cropping Ratio") { $0.croppingRatio = 0.85 }
+    }
+
+    @objc private func onStabResetSmoothClicked() {
+        mutateAndCommitVideoStabilization(title: "Ripristina Smooth Stabilizzazione") { $0.smooth = 0.50 }
+    }
+
+    @objc private func onStabResetStrengthClicked() {
+        mutateAndCommitVideoStabilization(title: "Ripristina Strength Stabilizzazione") { $0.strength = 0.85 }
+    }
+
+    @objc private func onStabResetRollingShutterClicked() {
+        mutateAndCommitVideoStabilization(title: "Ripristina Anti-Jello CMOS") { $0.rollingShutter = 0.50 }
+    }
+
+    @objc private func onStabAnalyzeClicked() {
+        guard let model = timelineModel, !activeTargetVideoClipIds.isEmpty else { return }
+        let clips = model.resolvedInspectorVideoClips(playhead: currentPlayheadProvider?())
+        guard !clips.isEmpty else { return }
+
+        let anyAnalyzing = clips.contains {
+            if case .analyzing = VideoStabilizationEngine.shared.clipState(for: $0) { return true }
+            return false
+        }
+        if anyAnalyzing {
+            for clip in clips {
+                VideoStabilizationEngine.shared.cancelAnalysis(for: clip)
+            }
+            refreshStabilizationStatusUI()
+            return
+        }
+
+        let allReady = clips.allSatisfy {
+            if case .ready = VideoStabilizationEngine.shared.clipState(for: $0) { return true }
+            return false
+        }
+        let changed = model.setVideoStabilization(clipIds: activeTargetVideoClipIds) { $0.isEnabled = true }
+        if changed {
+            onLiveStabilizationPreviewChanged?(activeTargetVideoClipIds)
+            (onCommittedStabilizationEdit ?? onCommittedEdit)?("Attiva Stabilizzazione")
+        }
+        for clip in clips {
+            VideoStabilizationEngine.shared.analyzeClip(clip, forceRecompute: allReady)
+        }
+        refreshFromModel()
     }
 }

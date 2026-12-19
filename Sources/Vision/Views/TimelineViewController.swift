@@ -1609,6 +1609,36 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner, NSDraggingSou
             }
         }
 
+        if isVideo && clip.stabilization.isActive && w > 44 {
+            let stabState = VideoStabilizationEngine.shared.badgeState(for: clip)
+            let stabText: String
+            let stabBg: CGColor
+            switch stabState {
+            case .analyzing:
+                stabText = "STAB…"
+                stabBg = NSColor.systemOrange.withAlphaComponent(0.92).cgColor
+            case .failed:
+                stabText = "STAB!"
+                stabBg = NSColor.systemRed.withAlphaComponent(0.90).cgColor
+            case .idle:
+                stabText = "STAB?"
+                stabBg = NSColor(calibratedRed: 0.52, green: 0.44, blue: 0.24, alpha: 0.90).cgColor
+            case .ready:
+                stabText = "STAB"
+                stabBg = NSColor.systemIndigo.withAlphaComponent(0.92).cgColor
+            }
+            let sSize = (stabText as NSString).size(withAttributes: Self.badgeWhiteAttrs)
+            if badgeX - (sSize.width + 6) > x + 4 {
+                badgeX -= (sSize.width + 6)
+                let badgeRect = CGRect(x: badgeX, y: y + 2, width: sSize.width + 6, height: 12)
+                ctx.setFillColor(stabBg)
+                ctx.addPath(CGPath(roundedRect: badgeRect, cornerWidth: 2, cornerHeight: 2, transform: nil))
+                ctx.fillPath()
+                (stabText as NSString).draw(at: CGPoint(x: badgeX + 3, y: y + 2), withAttributes: Self.badgeWhiteAttrs)
+                badgeX -= 3
+            }
+        }
+
         if !isVideo && abs(clip.volumeDb) >= 0.1 && w > 44 {
             let dbText = clip.volumeDb <= -99.0 ? "MUTE" : String(format: "%+.1fdB", clip.volumeDb)
             let dSize = (dbText as NSString).size(withAttributes: Self.badgeWhiteAttrs)
@@ -5126,6 +5156,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner, NSDraggingSou
                 vClip.priority = sClip.priority
                 vClip.colorTag = sClip.colorTag
                 vClip.voiceIsolation = sClip.voiceIsolation
+                vClip.stabilization = sClip.stabilization
                 if !model.hasLockedClipOverlap(start: vClip.timelineStart, end: vClip.timelineEnd, trackIndex: 0, isVideo: true) {
                     model.overwriteAndInsert(incoming: vClip, trackIndex: 0, isVideo: true)
                 }

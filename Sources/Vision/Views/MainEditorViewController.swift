@@ -44,10 +44,14 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
     private var lastWheelMode: SpeedEditorWheelMode = .jog
     private var voiceIsolationObserver: Any?
     private var viRebuildWorkItem: DispatchWorkItem?
+    private var videoStabilizationObserver: Any?
 
     deinit {
         viRebuildWorkItem?.cancel()
         if let obs = voiceIsolationObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        if let obs = videoStabilizationObserver {
             NotificationCenter.default.removeObserver(obs)
         }
     }
@@ -331,6 +335,24 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
             }
         }
 
+        videoStabilizationObserver = NotificationCenter.default.addObserver(
+            forName: .visionVideoStabilizationStateDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let self = self else { return }
+            let analysisReady = (note.userInfo?["analysisReady"] as? Bool) ?? false
+            self.timelineVC.reloadTimelineUI()
+            if analysisReady {
+                let hasLiveCompositor = self.playbackController.player.currentItem?.videoComposition?.customVideoCompositorClass === VisionLUTCompositor.self
+                if hasLiveCompositor {
+                    self.playbackController.refreshCurrentVideoFrame(forceImmediate: true)
+                } else {
+                    self.rebuildComposition(preserveVisualSnapshot: true)
+                }
+            }
+        }
+
         playbackController.addTimeObserver(self) { [weak self] time in
             guard let self = self else { return }
             guard !self.playbackController.isLoadingItem else { return }
@@ -437,6 +459,29 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
             if hasLiveCompositor {
                 self.playbackController.refreshCurrentVideoFrame(forceImmediate: true)
             }
+            self.commitTimelineEdit(title: title, rebuild: !hasLiveCompositor, preserveSelection: true)
+        }
+        audioInspectorVC.onLiveStabilizationPreviewChanged = { [weak self] changedIds in
+            guard let self = self else { return }
+            let allVideo = self.timelineModel.videoTracks.flatMap(\.clips)
+            for id in changedIds {
+                if let clip = allVideo.first(where: { $0.id == id }) {
+                    LiveStabilizationEngine.shared.update(clip.stabilization, for: id)
+                }
+            }
+            if self.playbackController.player.currentItem?.videoComposition?.customVideoCompositorClass === VisionLUTCompositor.self {
+                self.playbackController.refreshCurrentVideoFrame()
+            } else {
+                self.rebuildComposition(preserveVisualSnapshot: true)
+            }
+        }
+        audioInspectorVC.onCommittedStabilizationEdit = { [weak self] title in
+            guard let self = self else { return }
+            let hasLiveCompositor = self.playbackController.player.currentItem?.videoComposition?.customVideoCompositorClass === VisionLUTCompositor.self
+            if hasLiveCompositor {
+                self.playbackController.refreshCurrentVideoFrame(forceImmediate: true)
+            }
+            self.timelineVC.reloadTimelineUI()
             self.commitTimelineEdit(title: title, rebuild: !hasLiveCompositor, preserveSelection: true)
         }
         audioInspectorVC.onHybridEditingSlotChanged = { [weak self] _ in

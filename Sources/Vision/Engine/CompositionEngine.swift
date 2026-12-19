@@ -15,12 +15,16 @@ public final class VisionLUTInstruction: NSObject, AVVideoCompositionInstruction
         public let clipID: UUID
         public let start: CMTime
         public let end: CMTime
+        public let sourceInSeconds: Double
+        public let speed: Double
+        public let sourceMediaURL: URL
         public let naturalSize: CGSize
         public let preferredTransform: CGAffineTransform
         public let orientationRadians: Double
         public let transformPrimary: ClipTransform
         public let transformSecondary: ClipTransform
         public let colorGrade: ClipColorGrade
+        public let stabilization: ClipStabilization
     }
 
     public struct TrackLayer {
@@ -211,6 +215,44 @@ public final class VisionLUTCompositor: NSObject, AVVideoCompositing, @unchecked
             var img = entry.image
             let orientedW = max(1.0, entry.size.width)
             let orientedH = max(1.0, entry.size.height)
+
+            // 0. Stabilizzazione video non-distruttiva 16-bit (Metal Catmull-Rom 4×4, aware di R1 vs R2)
+            let stab = isOfflineExport
+                ? seg.stabilization
+                : LiveStabilizationEngine.shared.resolvedStabilization(for: seg.clipID, fallback: seg.stabilization)
+            if stab.isActive {
+                let elapsedTL = max(0.0, CMTimeGetSeconds(CMTimeSubtract(compTime, seg.start)))
+                let speedFactor = seg.speed > 0.0 ? seg.speed : 1.0
+                let srcTimeSec = seg.sourceInSeconds + elapsedTL * speedFactor
+
+                let preFitX = lw / orientedW
+                let preFitY = lh / orientedH
+                let visibleSourceRect: CGRect
+                switch t.scalingMode {
+                case .fill:
+                    let s = max(preFitX, preFitY)
+                    let visW = min(1.0, Double(lw / max(1.0, orientedW * s)))
+                    let visH = min(1.0, Double(lh / max(1.0, orientedH * s)))
+                    visibleSourceRect = CGRect(x: (1.0 - visW) * 0.5, y: (1.0 - visH) * 0.5, width: visW, height: visH)
+                case .crop:
+                    let visW = min(1.0, Double(lw / orientedW))
+                    let visH = min(1.0, Double(lh / orientedH))
+                    visibleSourceRect = CGRect(x: (1.0 - visW) * 0.5, y: (1.0 - visH) * 0.5, width: visW, height: visH)
+                case .fit, .stretch:
+                    visibleSourceRect = CGRect(x: 0.0, y: 0.0, width: 1.0, height: 1.0)
+                }
+
+                if let warp = VideoStabilizationEngine.shared.solvedFrameWarp(
+                    for: seg.clipID,
+                    sourceURL: seg.sourceMediaURL,
+                    sourceTimeSeconds: srcTimeSec,
+                    orientationRadians: seg.orientationRadians,
+                    settings: stab,
+                    visibleSourceRect: visibleSourceRect
+                ) {
+                    img = StabilizationWarpProcessor.apply(warp: warp, to: img)
+                }
+            }
 
             // 1. Crop percentuale in spazio upright (senza spostare il centro geometrico, stile Resolve)
             if t.hasCrop {
@@ -656,6 +698,7 @@ public final class CompositionEngine {
         if case .livePlayback = renderMode {
             LUTEngine.shared.syncLiveColorGrades(from: model.videoTracks)
             LiveTransformEngine.shared.sync(from: model)
+            LiveStabilizationEngine.shared.sync(from: model)
         }
 
         func fileExistsCached(_ url: URL) -> Bool {
@@ -722,16 +765,21 @@ public final class CompositionEngine {
                         let tPrimary = model.resolvedTransform(for: clip, slot: .primary)
                         let tSecondary = model.resolvedTransform(for: clip, slot: .secondary)
                         let grade = clip.colorGrade
+                        let stabSourceURL = VideoStabilizationEngine.shared.sourceVideoURL(for: clip)
                         clipTransforms[track.id]?.append(VisionLUTInstruction.ClipTransformSegment(
                             clipID: clip.id,
                             start: clip.timelineStart,
                             end: clip.timelineEnd,
+                            sourceInSeconds: max(0.0, CMTimeGetSeconds(clip.sourceIn)),
+                            speed: clip.speed > 0.0 ? clip.speed : 1.0,
+                            sourceMediaURL: stabSourceURL,
                             naturalSize: metadata.naturalSize,
                             preferredTransform: metadata.preferredTransform,
                             orientationRadians: clip.orientation.radians,
                             transformPrimary: tPrimary,
                             transformSecondary: tSecondary,
-                            colorGrade: grade
+                            colorGrade: grade,
+                            stabilization: clip.stabilization
                         ))
                     }
                 } catch {

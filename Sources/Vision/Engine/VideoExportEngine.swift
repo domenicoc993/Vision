@@ -103,6 +103,25 @@ public final class VideoExportEngine: @unchecked Sendable {
             }
         }
 
+        if !settings.container.isAudioOnly {
+            try await VideoStabilizationEngine.shared.prepareCacheForExport(timeline: timeline) { stabProgress, statusText in
+                progressHandler(VideoExportProgress(
+                    jobIndex: 0,
+                    jobCount: jobs.count,
+                    jobLabel: jobs.first?.label ?? "Video",
+                    jobProgress: stabProgress * 0.15,
+                    overallProgress: 0.0,
+                    currentFPS: 0.0,
+                    elapsedSeconds: CFAbsoluteTimeGetCurrent() - batchStart,
+                    etaSeconds: nil,
+                    statusText: statusText
+                ))
+            }
+            if isCancelled() || Task.isCancelled {
+                throw VideoExportError.cancelled
+            }
+        }
+
         for (jobIdx, job) in jobs.enumerated() {
             if isCancelled() || Task.isCancelled {
                 throw VideoExportError.cancelled

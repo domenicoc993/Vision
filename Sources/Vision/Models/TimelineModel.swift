@@ -36,6 +36,7 @@ public struct ClipboardClipEntry {
     public let hsvSaturation: Double
     public let transformPrimary: ClipTransform
     public let transformSecondary: ClipTransform?
+    public let stabilization: ClipStabilization
 }
 
 public final class VisionTimelineClipboard {
@@ -152,6 +153,7 @@ public struct DraggedTimelineSegmentPayload: Codable, Sendable {
     public let linkedAudioVoiceIsolation: ClipVoiceIsolation?
     public let transformPrimary: ClipTransform?
     public let transformSecondary: ClipTransform?
+    public let stabilization: ClipStabilization?
 
     public var durationSeconds: Double {
         max(0.05, (sourceOutSeconds - sourceInSeconds) / max(0.01, speed))
@@ -1614,7 +1616,8 @@ public final class TimelineModel {
             linkedAudioFadeOut: linkedAudio?.fadeOutSeconds,
             linkedAudioVoiceIsolation: linkedAudio.flatMap { $0.voiceIsolation.isEnabled ? $0.voiceIsolation : nil },
             transformPrimary: vClip.transformPrimary.isIdentity ? nil : vClip.transformPrimary,
-            transformSecondary: vClip.transformSecondary
+            transformSecondary: vClip.transformSecondary,
+            stabilization: vClip.stabilization.isEnabled ? vClip.stabilization : nil
         )
     }
 
@@ -1673,7 +1676,8 @@ public final class TimelineModel {
                 linkedAudioFadeOut: nil,
                 linkedAudioVoiceIsolation: nil,
                 transformPrimary: nil,
-                transformSecondary: nil
+                transformSecondary: nil,
+                stabilization: nil
             ))
         }
 
@@ -1759,7 +1763,8 @@ public final class TimelineModel {
             contrastNorm: payload.contrastNorm,
             hsvSaturation: payload.hsvSaturation,
             transformPrimary: payload.transformPrimary ?? .identity,
-            transformSecondary: payload.transformSecondary
+            transformSecondary: payload.transformSecondary,
+            stabilization: payload.stabilization ?? .disabled
         )
 
         var aClip: TimelineClip? = nil
@@ -2230,7 +2235,8 @@ public final class TimelineModel {
                 linkedAudioFadeOut: 0.0,
                 linkedAudioVoiceIsolation: nil,
                 transformPrimary: nil,
-                transformSecondary: nil
+                transformSecondary: nil,
+                stabilization: nil
             )
             return (p, item)
         }
@@ -2394,7 +2400,8 @@ public final class TimelineModel {
                 contrastNorm: clip.contrastNorm,
                 hsvSaturation: clip.hsvSaturation,
                 transformPrimary: clip.transformPrimary,
-                transformSecondary: clip.transformSecondary
+                transformSecondary: clip.transformSecondary,
+                stabilization: clip.stabilization
             )
         }
         return collected.count
@@ -2472,7 +2479,8 @@ public final class TimelineModel {
                 contrastNorm: entry.contrastNorm,
                 hsvSaturation: entry.hsvSaturation,
                 transformPrimary: entry.transformPrimary,
-                transformSecondary: entry.transformSecondary
+                transformSecondary: entry.transformSecondary,
+                stabilization: entry.stabilization
             )
             overwriteAndInsert(incoming: newClip, trackIndex: destTrackIdx, isVideo: entry.isVideo)
             pastedIds.insert(newClip.id)
@@ -2679,7 +2687,8 @@ public final class TimelineModel {
                         contrastNorm: clip.contrastNorm,
                         hsvSaturation: clip.hsvSaturation,
                         transformPrimary: clip.transformPrimary,
-                        transformSecondary: clip.transformSecondary
+                        transformSecondary: clip.transformSecondary,
+                        stabilization: clip.stabilization
                     )
                     result.append(rightClip)
                 }
@@ -3844,6 +3853,34 @@ public final class TimelineModel {
     }
 
     @discardableResult
+    public func setVideoStabilization(
+        clipIds: [UUID],
+        notify: Bool = true,
+        _ mutate: (inout ClipStabilization) -> Void
+    ) -> Bool {
+        let idSet = Set(clipIds)
+        guard !idSet.isEmpty else { return false }
+        var changed = false
+
+        for tIdx in 0..<videoTracks.count where !videoTracks[tIdx].isLocked {
+            for cIdx in 0..<videoTracks[tIdx].clips.count where idSet.contains(videoTracks[tIdx].clips[cIdx].id) {
+                let current = videoTracks[tIdx].clips[cIdx].stabilization
+                var updated = current
+                mutate(&updated)
+                updated = updated.clamped()
+                if updated != current {
+                    videoTracks[tIdx].clips[cIdx].stabilization = updated
+                    changed = true
+                }
+            }
+        }
+        if changed && notify {
+            onModelChanged?()
+        }
+        return changed
+    }
+
+    @discardableResult
     public func applyVideoTransform(
         _ transform: ClipTransform,
         to clipIds: [UUID],
@@ -4573,7 +4610,8 @@ public final class TimelineModel {
                             contrastNorm: clip.contrastNorm,
                             hsvSaturation: clip.hsvSaturation,
                             transformPrimary: clip.transformPrimary,
-                            transformSecondary: clip.transformSecondary
+                            transformSecondary: clip.transformSecondary,
+                            stabilization: clip.stabilization
                         )
 
                         let rightClip = TimelineClip(
@@ -4609,7 +4647,8 @@ public final class TimelineModel {
                             contrastNorm: clip.contrastNorm,
                             hsvSaturation: clip.hsvSaturation,
                             transformPrimary: clip.transformPrimary,
-                            transformSecondary: clip.transformSecondary
+                            transformSecondary: clip.transformSecondary,
+                            stabilization: clip.stabilization
                         )
 
                         newClips.append(leftClip)
@@ -7408,7 +7447,8 @@ public final class TimelineModel {
                 contrastNorm: sClip.contrastNorm,
                 hsvSaturation: sClip.hsvSaturation,
                 transformPrimary: sClip.transformPrimary,
-                transformSecondary: sClip.transformSecondary
+                transformSecondary: sClip.transformSecondary,
+                stabilization: sClip.stabilization
             )
             videoTracks[targetTrackIndex].clips.append(vClip)
 
@@ -7479,7 +7519,8 @@ public final class TimelineModel {
                 contrastNorm: sClip.contrastNorm,
                 hsvSaturation: sClip.hsvSaturation,
                 transformPrimary: sClip.transformPrimary,
-                transformSecondary: sClip.transformSecondary
+                transformSecondary: sClip.transformSecondary,
+                stabilization: sClip.stabilization
             )
             videoTracks[targetTrackIndex].clips.append(vClip)
 
@@ -9171,7 +9212,8 @@ public final class TimelineModel {
                     contrastNorm: vClip.contrastNorm,
                     hsvSaturation: vClip.hsvSaturation,
                     transformPrimary: vClip.transformPrimary,
-                    transformSecondary: vClip.transformSecondary
+                    transformSecondary: vClip.transformSecondary,
+                    stabilization: vClip.stabilization
                 )
                 compareTL.videoTracks[0].clips.append(newV)
 
@@ -9405,7 +9447,8 @@ public final class TimelineModel {
                     contrastNorm: block.clip.contrastNorm,
                     hsvSaturation: block.clip.hsvSaturation,
                     transformPrimary: block.clip.transformPrimary,
-                    transformSecondary: block.clip.transformSecondary
+                    transformSecondary: block.clip.transformSecondary,
+                    stabilization: block.clip.stabilization
                 )
                 clips.append(singleFrameClip)
             }
