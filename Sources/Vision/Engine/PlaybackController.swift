@@ -467,15 +467,28 @@ public final class PlaybackController: NSObject {
             if wasPlaying {
                 isPlaying = false
                 if !isSeekInProgress && !isLoadingItem {
-                    let exact = DebugLogger.shared.measure("playback.currentTime", thresholdMs: 25.0) {
-                        player.currentTime()
-                    }
-                    if exact.isValid && !CMTimeGetSeconds(exact).isNaN {
-                        let dur = max(duration, CMTime(value: 1, timescale: 600))
-                        let clamped = CMTimeClampToRange(exact, range: CMTimeRange(start: .zero, duration: dur))
-                        currentTime = clamped
-                        DebugLogger.shared.measure("playback.notifyTimeChanged", thresholdMs: 25.0) {
-                            notifyTimeChanged(clamped)
+                    let cached = currentTime
+                    notifyTimeChanged(cached)
+                    // Sincronizza il timecode esatto di AVPlayer in background:
+                    // chiamare player.currentTime() subito dopo player.pause() sul main thread
+                    // blocca la UI ~380-390 ms in attesa della sincronizzazione CMTimebase/compositor.
+                    let gen = seekGeneration
+                    let playerRef = player
+                    let maxDur = max(duration, CMTime(value: 1, timescale: 600))
+                    DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+                        let exact = playerRef.currentTime()
+                        guard exact.isValid && !CMTimeGetSeconds(exact).isNaN else { return }
+                        let clamped = CMTimeClampToRange(exact, range: CMTimeRange(start: .zero, duration: maxDur))
+                        DispatchQueue.main.async {
+                            guard let self = self,
+                                  self.seekGeneration == gen,
+                                  !self.isPlaying,
+                                  !self.isSeekInProgress,
+                                  !self.isLoadingItem else { return }
+                            if abs(CMTimeGetSeconds(clamped) - CMTimeGetSeconds(self.currentTime)) > 0.004 {
+                                self.currentTime = clamped
+                                self.notifyTimeChanged(clamped)
+                            }
                         }
                     }
                 }
