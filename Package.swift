@@ -14,9 +14,18 @@ let package = Package(
     ],
     dependencies: [],
     targets: [
+        .target(
+            name: "AppleVisionBridge",
+            path: "Sources/AppleVisionBridge",
+            publicHeadersPath: "include",
+            linkerSettings: [
+                .linkedFramework("Vision"),
+                .linkedFramework("CoreVideo")
+            ]
+        ),
         .executableTarget(
             name: "Vision",
-            dependencies: [],
+            dependencies: ["AppleVisionBridge"],
             path: "Sources/Vision",
             resources: [
                 .process("Resources")

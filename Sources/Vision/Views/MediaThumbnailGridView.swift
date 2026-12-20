@@ -211,6 +211,7 @@ public final class MediaThumbnailCardView: NSView, NSDraggingSource {
     public var onTimelineSettings: ((TimelineModel, Int) -> Void)?
     public var onConvertToSelection: ((Int) -> Void)?
     public var onConvertToTimeline: ((Int) -> Void)?
+    public var onExportTimelineVideo: ((TimelineModel, Int) -> Void)?
     public var onExportTimeline: ((TimelineModel, Int) -> Void)?
     public var onDeleteTimeline: ((Int) -> Void)?
     public var onOpenFolder: ((MediaFolder) -> Void)?
@@ -1273,6 +1274,9 @@ public final class MediaThumbnailGridView: NSView {
             }
             card.onConvertToTimeline = { [weak self] idx in
                 self?.onConvertToTimeline?(idx)
+            }
+            card.onExportTimelineVideo = { [weak self] tl, idx in
+                self?.onExportTimelineVideo?(tl, idx)
             }
             card.onExportTimeline = { [weak self] tl, idx in
                 self?.onExportTimeline?(tl, idx)

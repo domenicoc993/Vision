@@ -3,7 +3,7 @@ import AVFoundation
 import CoreImage
 import CoreVideo
 import CoreMedia
-import Vision
+import AppleVisionBridge
 import Accelerate
 import simd
 
@@ -757,18 +757,9 @@ public final class PixelOpticalFlowMotionProvider: StabilizationMotionProvider, 
         width: Int,
         height: Int
     ) -> [Correspondence] {
-        let req = VNGenerateOpticalFlowRequest(targetedCVPixelBuffer: currPB, options: [:])
-        req.computationAccuracy = .medium
-        req.outputPixelFormat = kCVPixelFormatType_TwoComponent32Float
-
-        let handler = VNImageRequestHandler(cvPixelBuffer: prevPB, options: [:])
-        do {
-            try handler.perform([req])
-        } catch {
+        guard let flowPB = VisionBridgeCreateDenseOpticalFlow(prevPB, currPB) else {
             return []
         }
-        guard let obs = req.results?.first else { return [] }
-        let flowPB = obs.pixelBuffer
         let fw = CVPixelBufferGetWidth(flowPB)
         let fh = CVPixelBufferGetHeight(flowPB)
         guard fw > 8, fh > 8 else { return [] }
