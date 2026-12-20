@@ -3767,14 +3767,14 @@ public final class TimelineModel {
                     }
                 }
                 if let temp = wbTemp {
-                    let clamped = max(-100.0, min(100.0, temp))
+                    let clamped = max(-250.0, min(250.0, temp))
                     if abs(videoTracks[tIdx].clips[cIdx].wbTemp - clamped) > 0.05 {
                         videoTracks[tIdx].clips[cIdx].wbTemp = clamped
                         changed = true
                     }
                 }
                 if let tint = wbTint {
-                    let clamped = max(-100.0, min(100.0, tint))
+                    let clamped = max(-250.0, min(250.0, tint))
                     if abs(videoTracks[tIdx].clips[cIdx].wbTint - clamped) > 0.05 {
                         videoTracks[tIdx].clips[cIdx].wbTint = clamped
                         changed = true

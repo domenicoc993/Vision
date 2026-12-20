@@ -246,6 +246,35 @@ public final class EditorProject {
         onProjectChanged?()
     }
 
+    public func isDescendantFolder(_ candidateId: UUID, of ancestorId: UUID) -> Bool {
+        if candidateId == ancestorId { return true }
+        var current: UUID? = candidateId
+        var guardCount = 0
+        while let cid = current, guardCount < folders.count + 2 {
+            guardCount += 1
+            if let f = folders.first(where: { $0.id == cid }) {
+                if f.parentId == ancestorId { return true }
+                current = f.parentId
+            } else {
+                break
+            }
+        }
+        return false
+    }
+
+    @discardableResult
+    public func moveFolder(_ folderId: UUID, toParent newParentId: UUID?) -> Bool {
+        guard let idx = folders.firstIndex(where: { $0.id == folderId }) else { return false }
+        if let targetId = newParentId {
+            guard folders.contains(where: { $0.id == targetId }) else { return false }
+            if isDescendantFolder(targetId, of: folderId) { return false }
+        }
+        if folders[idx].parentId == newParentId { return false }
+        folders[idx].parentId = newParentId
+        onProjectChanged?()
+        return true
+    }
+
     /// Salva (o sovrascrive) l'analisi neurale dei beat su tutte le istanze della clip nel progetto e notifica il Media Pool.
     public func setBeatAnalysis(_ analysis: SavedBeatAnalysis?, forMediaItemId mediaItemId: UUID) {
         for tl in timelines {

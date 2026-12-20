@@ -33,6 +33,18 @@ public final class TimelineGridView: NSView, NSDraggingSource {
             }
         }
     }
+    /// Mostra tutte le tracce video ordinate cronologicamente (modalità strip per workspace Colore, senza gabbie ritmiche né riordino drag).
+    public var showAllTracks: Bool = false {
+        didSet {
+            if oldValue != showAllTracks {
+                placeholderSlot = nil
+                hoveredGapSlot = nil
+                activeCageDropIndex = nil
+                recalculateLayout()
+                needsDisplay = true
+            }
+        }
+    }
     public var allowCrossTimelineDragOut: Bool = false
 
     public var onClipSelected: ((TimelineClip) -> Void)?
@@ -56,7 +68,7 @@ public final class TimelineGridView: NSView, NSDraggingSource {
     private var cachedCageSlots: [GridCageSlot] = []
     public var currentCageSlots: [GridCageSlot] { cachedCageSlots }
     public var isShowingCageGrid: Bool {
-        isCageViewActive && !(timelineModel?.isSelection ?? true) && !cachedCageSlots.isEmpty
+        !showAllTracks && isCageViewActive && !(timelineModel?.isSelection ?? true) && !cachedCageSlots.isEmpty
     }
     private var activeCageDropIndex: Int? = nil
     private var activeCageDropBlocked: Bool = false
@@ -204,7 +216,17 @@ public final class TimelineGridView: NSView, NSDraggingSource {
     }
 
     public var currentClips: [TimelineClip] {
-        guard let model = timelineModel, selectedTrackIndex < model.videoTracks.count else { return [] }
+        guard let model = timelineModel else { return [] }
+        if showAllTracks {
+            return model.videoTracks
+                .flatMap(\.clips)
+                .sorted { a, b in
+                    let cmp = CMTimeCompare(a.timelineStart, b.timelineStart)
+                    if cmp != 0 { return cmp < 0 }
+                    return a.trackIndex < b.trackIndex
+                }
+        }
+        guard selectedTrackIndex < model.videoTracks.count else { return [] }
         return model.videoTracks[selectedTrackIndex].clips
     }
 
@@ -386,7 +408,7 @@ public final class TimelineGridView: NSView, NSDraggingSource {
     // MARK: - Multi-Column Responsive Layout (1 2 3 4 / 5 6 7 8 / 9 10 etc.)
     private func recalculateLayout() {
         let clips = currentClips
-        if isCageViewActive, let model = timelineModel, !model.isSelection {
+        if !showAllTracks && isCageViewActive, let model = timelineModel, !model.isSelection {
             cachedCageSlots = model.gridCageSlots(forTrackIndex: selectedTrackIndex)
         } else {
             cachedCageSlots = []
@@ -483,7 +505,9 @@ public final class TimelineGridView: NSView, NSDraggingSource {
 
         // Empty state message
         if clips.isEmpty {
-            let msg = "Nessuna clip sulla traccia V\(selectedTrackIndex + 1)\nTrascina clip qui o dal Media Pool per iniziare il montaggio a griglia."
+            let msg = showAllTracks
+                ? "Nessuna clip video nella timeline attiva."
+                : "Nessuna clip sulla traccia V\(selectedTrackIndex + 1)\nTrascina clip qui o dal Media Pool per iniziare il montaggio a griglia."
             drawCenteredText(msg, in: bounds, color: .secondaryLabelColor, fontSize: 13)
             return
         }
@@ -756,6 +780,28 @@ public final class TimelineGridView: NSView, NSDraggingSource {
             ctx.addPath(pPath)
             ctx.strokePath()
             (pStr as NSString).draw(at: CGPoint(x: badgeX + (pillW - pSize.width) * 0.5, y: pillY + 0.5), withAttributes: pAttrs)
+            badgeX -= 3
+        }
+
+        if showAllTracks {
+            let tStr = "V\(clip.trackIndex + 1)"
+            let tAttrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 8.0, weight: .bold),
+                .foregroundColor: NSColor(calibratedWhite: 0.92, alpha: 1.0)
+            ]
+            let tSize = (tStr as NSString).size(withAttributes: tAttrs)
+            let pillW = max(16.0, tSize.width + 6)
+            badgeX -= pillW
+            let tPill = CGRect(x: badgeX, y: pillY, width: pillW, height: 12)
+            ctx.setFillColor(NSColor(calibratedWhite: 0.16, alpha: 0.85).cgColor)
+            let tPath = CGPath(roundedRect: tPill, cornerWidth: 2, cornerHeight: 2, transform: nil)
+            ctx.addPath(tPath)
+            ctx.fillPath()
+            ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.22).cgColor)
+            ctx.setLineWidth(0.75)
+            ctx.addPath(tPath)
+            ctx.strokePath()
+            (tStr as NSString).draw(at: CGPoint(x: badgeX + (pillW - tSize.width) * 0.5, y: pillY + 0.5), withAttributes: tAttrs)
         }
 
         ctx.restoreGState()
@@ -1344,6 +1390,14 @@ public final class TimelineGridView: NSView, NSDraggingSource {
     }
 
     private func runCardDragTrackingLoop(fromIndex: Int, startPoint: NSPoint, collapseToSelectionIfNotDragged: Set<UUID>? = nil) {
+        if showAllTracks {
+            if let collapseIds = collapseToSelectionIfNotDragged, let model = timelineModel {
+                model.selectedClipIds = collapseIds
+                onSelectionChanged?()
+                needsDisplay = true
+            }
+            return
+        }
         hoveredGapSlot = nil
         var didStartDrag = false
         let clips = currentClips
@@ -1743,6 +1797,7 @@ public final class TimelineGridView: NSView, NSDraggingSource {
     }
 
     private func updateExternalDragSlot(from sender: NSDraggingInfo) -> Bool {
+        if showAllTracks { return false }
         let pboard = sender.draggingPasteboard
         let segs = decodeDraggedSegments(from: pboard)
         if let firstSeg = segs.first, firstSeg.sourceTimelineId == timelineModel?.id {

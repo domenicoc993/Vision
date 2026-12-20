@@ -15,10 +15,18 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
 
     private let mainSplit = NSSplitView()
     private let topSplit = NSSplitView()
+    private let bottomPaneContainer = NSView()
+    private let coloreGridContainer = NSView()
+    private let coloreGridScrollView = NSScrollView()
+    private let coloreGridView = TimelineGridView()
+    private var workspaceMode: AudioInspectorViewController.WorkspaceMode = .montaggio
+    private var savedInspectorVisibleBeforeColore: Bool = false
     private var isTimelineGridExpanded = false
     private var savedNormalTopSplitRatio: CGFloat = 0.42
     private var savedNormalMainSplitRatio: CGFloat = 0.52
     private let bottomNavBar = NSView()
+    private let montaggioModeBtn = FlatButton(title: "Montaggio")
+    private let coloreModeBtn = FlatButton(title: "Colore")
     private let activeModePill = NSView()
     private let activeModeLabel = NSTextField(labelWithString: "")
 
@@ -392,15 +400,112 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         topSplit.setHoldingPriority(.init(200), forSubviewAt: 0)
         topSplit.setHoldingPriority(.init(200), forSubviewAt: 1)
 
-        // Vertical Split: Top (Pool + Player) / Bottom (Timeline)
+        // Vertical Split: Top (Pool + Player) / Bottom (Timeline or Colore Clip Strip Grid)
         timelineVC.view.translatesAutoresizingMaskIntoConstraints = false
+        bottomPaneContainer.translatesAutoresizingMaskIntoConstraints = false
+        coloreGridContainer.translatesAutoresizingMaskIntoConstraints = false
+        coloreGridContainer.wantsLayer = true
+        coloreGridContainer.layer?.backgroundColor = NSColor(calibratedWhite: 0.08, alpha: 1.0).cgColor
+        coloreGridContainer.isHidden = true
+
+        // Colore Grid View (all video tracks, no cages)
+        coloreGridView.showAllTracks = true
+        coloreGridView.isCageViewActive = false
+        coloreGridView.timelineModel = timelineModel
+        coloreGridView.translatesAutoresizingMaskIntoConstraints = false
+        coloreGridView.onClipSelected = { [weak self] clip in
+            guard let self = self else { return }
+            self.activeSection = .timeline
+            let target = clip.timelineStart
+            self.playbackController.seek(to: target)
+            self.timelineVC.reloadTimelineUI()
+            self.audioInspectorVC.refreshFromModel()
+        }
+        coloreGridView.onSelectionChanged = { [weak self] in
+            guard let self = self else { return }
+            self.timelineVC.reloadTimelineUI()
+            self.audioInspectorVC.refreshFromModel()
+        }
+
+        let coloreHeader = NSView()
+        coloreHeader.translatesAutoresizingMaskIntoConstraints = false
+        coloreHeader.wantsLayer = true
+        coloreHeader.layer?.backgroundColor = NSColor(calibratedWhite: 0.105, alpha: 1.0).cgColor
+        let coloreTitleLbl = NSTextField(labelWithString: "CLIP TIMELINE (TUTTE LE TRACCE VIDEO)")
+        coloreTitleLbl.translatesAutoresizingMaskIntoConstraints = false
+        coloreTitleLbl.font = NSFont.systemFont(ofSize: 9.5, weight: .bold)
+        coloreTitleLbl.textColor = NSColor(calibratedWhite: 0.62, alpha: 1.0)
+        coloreHeader.addSubview(coloreTitleLbl)
+        let coloreScaleIcon = NSImageView()
+        coloreScaleIcon.translatesAutoresizingMaskIntoConstraints = false
+        coloreScaleIcon.image = Lucide.template(.layoutGrid, size: 12)
+        coloreScaleIcon.contentTintColor = .secondaryLabelColor
+        coloreHeader.addSubview(coloreScaleIcon)
+        let coloreScaleSlider = VisionSlider(value: 0.85, minValue: 0.75, maxValue: 1.25, defaultValue: 0.90)
+        coloreScaleSlider.translatesAutoresizingMaskIntoConstraints = false
+        coloreScaleSlider.target = self
+        coloreScaleSlider.action = #selector(onColoreGridScaleChanged(_:))
+        coloreHeader.addSubview(coloreScaleSlider)
+        coloreGridView.cardScale = 0.85
+
+        coloreGridScrollView.translatesAutoresizingMaskIntoConstraints = false
+        coloreGridScrollView.drawsBackground = false
+        coloreGridScrollView.hasVerticalScroller = true
+        coloreGridScrollView.autohidesScrollers = true
+        coloreGridScrollView.borderType = .noBorder
+        coloreGridScrollView.documentView = coloreGridView
+
+        coloreGridContainer.addSubview(coloreHeader)
+        coloreGridContainer.addSubview(coloreGridScrollView)
+        bottomPaneContainer.addSubview(timelineVC.view)
+        bottomPaneContainer.addSubview(coloreGridContainer)
+
+        NSLayoutConstraint.activate([
+            timelineVC.view.topAnchor.constraint(equalTo: bottomPaneContainer.topAnchor),
+            timelineVC.view.leadingAnchor.constraint(equalTo: bottomPaneContainer.leadingAnchor),
+            timelineVC.view.trailingAnchor.constraint(equalTo: bottomPaneContainer.trailingAnchor),
+            timelineVC.view.bottomAnchor.constraint(equalTo: bottomPaneContainer.bottomAnchor),
+
+            coloreGridContainer.topAnchor.constraint(equalTo: bottomPaneContainer.topAnchor),
+            coloreGridContainer.leadingAnchor.constraint(equalTo: bottomPaneContainer.leadingAnchor),
+            coloreGridContainer.trailingAnchor.constraint(equalTo: bottomPaneContainer.trailingAnchor),
+            coloreGridContainer.bottomAnchor.constraint(equalTo: bottomPaneContainer.bottomAnchor),
+
+            coloreHeader.topAnchor.constraint(equalTo: coloreGridContainer.topAnchor),
+            coloreHeader.leadingAnchor.constraint(equalTo: coloreGridContainer.leadingAnchor),
+            coloreHeader.trailingAnchor.constraint(equalTo: coloreGridContainer.trailingAnchor),
+            coloreHeader.heightAnchor.constraint(equalToConstant: 26),
+
+            coloreTitleLbl.leadingAnchor.constraint(equalTo: coloreHeader.leadingAnchor, constant: 12),
+            coloreTitleLbl.centerYAnchor.constraint(equalTo: coloreHeader.centerYAnchor),
+
+            coloreScaleSlider.trailingAnchor.constraint(equalTo: coloreHeader.trailingAnchor, constant: -12),
+            coloreScaleSlider.centerYAnchor.constraint(equalTo: coloreHeader.centerYAnchor),
+            coloreScaleSlider.widthAnchor.constraint(equalToConstant: 80),
+            coloreScaleSlider.heightAnchor.constraint(equalToConstant: 18),
+
+            coloreScaleIcon.trailingAnchor.constraint(equalTo: coloreScaleSlider.leadingAnchor, constant: -6),
+            coloreScaleIcon.centerYAnchor.constraint(equalTo: coloreHeader.centerYAnchor),
+            coloreScaleIcon.widthAnchor.constraint(equalToConstant: 13),
+            coloreScaleIcon.heightAnchor.constraint(equalToConstant: 13),
+
+            coloreGridScrollView.topAnchor.constraint(equalTo: coloreHeader.bottomAnchor),
+            coloreGridScrollView.leadingAnchor.constraint(equalTo: coloreGridContainer.leadingAnchor),
+            coloreGridScrollView.trailingAnchor.constraint(equalTo: coloreGridContainer.trailingAnchor),
+            coloreGridScrollView.bottomAnchor.constraint(equalTo: coloreGridContainer.bottomAnchor),
+
+            coloreGridView.topAnchor.constraint(equalTo: coloreGridScrollView.contentView.topAnchor),
+            coloreGridView.leadingAnchor.constraint(equalTo: coloreGridScrollView.contentView.leadingAnchor),
+            coloreGridView.widthAnchor.constraint(equalTo: coloreGridScrollView.contentView.widthAnchor)
+        ])
+
         mainSplit.isVertical = false
         mainSplit.dividerStyle = .paneSplitter
         mainSplit.delegate = self
         mainSplit.translatesAutoresizingMaskIntoConstraints = false
 
         mainSplit.addArrangedSubview(topSplit)
-        mainSplit.addArrangedSubview(timelineVC.view)
+        mainSplit.addArrangedSubview(bottomPaneContainer)
         mainSplit.setHoldingPriority(.init(200), forSubviewAt: 0)
         mainSplit.setHoldingPriority(.init(200), forSubviewAt: 1)
 
@@ -1401,24 +1506,45 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         divider.layer?.backgroundColor = NSColor(calibratedWhite: 0.18, alpha: 1.0).cgColor
         bottomNavBar.addSubview(divider)
 
-        // Center Mode Pill ("Montaggio" without icon)
+        // Center Workspace Mode Switcher ("Montaggio" | "Colore") + optional Temp Compare badge
+        montaggioModeBtn.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        montaggioModeBtn.activeTintColor = .systemCyan
+        montaggioModeBtn.target = self
+        montaggioModeBtn.action = #selector(onMontaggioModeClicked)
+        montaggioModeBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 82).isActive = true
+        montaggioModeBtn.heightAnchor.constraint(equalToConstant: 24).isActive = true
+
+        coloreModeBtn.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        coloreModeBtn.activeTintColor = .systemCyan
+        coloreModeBtn.target = self
+        coloreModeBtn.action = #selector(onColoreModeClicked)
+        coloreModeBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 66).isActive = true
+        coloreModeBtn.heightAnchor.constraint(equalToConstant: 24).isActive = true
+
         activeModePill.wantsLayer = true
         activeModePill.layer?.cornerRadius = 6
         activeModePill.layer?.borderWidth = 1.0
         activeModePill.translatesAutoresizingMaskIntoConstraints = false
+        activeModePill.isHidden = true
 
-        activeModeLabel.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        activeModeLabel.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
         activeModeLabel.lineBreakMode = .byTruncatingTail
         activeModeLabel.translatesAutoresizingMaskIntoConstraints = false
-
         activeModePill.addSubview(activeModeLabel)
-        bottomNavBar.addSubview(activeModePill)
 
         NSLayoutConstraint.activate([
-            activeModeLabel.leadingAnchor.constraint(equalTo: activeModePill.leadingAnchor, constant: 12),
-            activeModeLabel.trailingAnchor.constraint(equalTo: activeModePill.trailingAnchor, constant: -12),
-            activeModeLabel.centerYAnchor.constraint(equalTo: activeModePill.centerYAnchor)
+            activeModeLabel.leadingAnchor.constraint(equalTo: activeModePill.leadingAnchor, constant: 10),
+            activeModeLabel.trailingAnchor.constraint(equalTo: activeModePill.trailingAnchor, constant: -10),
+            activeModeLabel.centerYAnchor.constraint(equalTo: activeModePill.centerYAnchor),
+            activeModePill.heightAnchor.constraint(equalToConstant: 24)
         ])
+
+        let modeSwitcherStack = NSStackView(views: [montaggioModeBtn, coloreModeBtn, activeModePill])
+        modeSwitcherStack.orientation = .horizontal
+        modeSwitcherStack.spacing = 6
+        modeSwitcherStack.alignment = .centerY
+        modeSwitcherStack.translatesAutoresizingMaskIntoConstraints = false
+        bottomNavBar.addSubview(modeSwitcherStack)
 
         // Left: Project Manager, Red Copy Debug Button & Autosave Status
         projectManagerBtn.image = Lucide.template(.database, size: 16)
@@ -1509,10 +1635,8 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
             leftStack.leadingAnchor.constraint(equalTo: bottomNavBar.leadingAnchor, constant: 14),
             leftStack.centerYAnchor.constraint(equalTo: bottomNavBar.centerYAnchor),
 
-            activeModePill.centerXAnchor.constraint(equalTo: bottomNavBar.centerXAnchor),
-            activeModePill.centerYAnchor.constraint(equalTo: bottomNavBar.centerYAnchor),
-            activeModePill.heightAnchor.constraint(equalToConstant: 26),
-            activeModePill.widthAnchor.constraint(lessThanOrEqualToConstant: 440),
+            modeSwitcherStack.centerXAnchor.constraint(equalTo: bottomNavBar.centerXAnchor),
+            modeSwitcherStack.centerYAnchor.constraint(equalTo: bottomNavBar.centerYAnchor),
 
             rightStack.trailingAnchor.constraint(equalTo: bottomNavBar.trailingAnchor, constant: -14),
             rightStack.centerYAnchor.constraint(equalTo: bottomNavBar.centerYAnchor)
@@ -1522,17 +1646,69 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         updateHistoryNavButtons()
     }
 
+    @objc private func onMontaggioModeClicked() {
+        switchWorkspaceMode(to: .montaggio)
+    }
+
+    @objc private func onColoreModeClicked() {
+        switchWorkspaceMode(to: .colore)
+    }
+
+    @objc private func onColoreGridScaleChanged(_ sender: VisionSlider) {
+        coloreGridView.cardScale = CGFloat(sender.doubleValue)
+    }
+
+    private func switchWorkspaceMode(to mode: AudioInspectorViewController.WorkspaceMode) {
+        guard workspaceMode != mode else { return }
+        let prevMode = workspaceMode
+        workspaceMode = mode
+
+        if mode == .colore {
+            savedInspectorVisibleBeforeColore = isInspectorVisible
+            if isTimelineGridExpanded {
+                didToggleTimelineGridExpanded(false)
+            }
+            mediaPoolVC.view.isHidden = true
+            timelineVC.view.isHidden = true
+            coloreGridContainer.isHidden = false
+            coloreGridView.timelineModel = timelineModel
+            coloreGridView.reloadData()
+
+            audioInspectorVC.setWorkspaceMode(.colore)
+            isInspectorVisible = true
+            inspectorBtn.isToggleActive = true
+            audioInspectorVC.view.isHidden = false
+            inspectorWidthConstraint?.constant = 286
+        } else {
+            mediaPoolVC.view.isHidden = false
+            timelineVC.view.isHidden = false
+            coloreGridContainer.isHidden = true
+
+            audioInspectorVC.setWorkspaceMode(.montaggio)
+            if prevMode == .colore {
+                setAudioInspectorVisible(savedInspectorVisibleBeforeColore)
+            }
+            let totalW = topSplit.bounds.width
+            if totalW > 560 {
+                let targetX = max(260, min(totalW - 300 - topSplit.dividerThickness, totalW * savedNormalTopSplitRatio))
+                topSplit.setPosition(targetX, ofDividerAt: 0)
+            }
+        }
+        view.layoutSubtreeIfNeeded()
+        updateActiveTimelinePill()
+    }
+
     private func updateActiveTimelinePill() {
+        montaggioModeBtn.isAccentActive = (workspaceMode == .montaggio)
+        coloreModeBtn.isAccentActive = (workspaceMode == .colore)
         if timelineModel.isTemporaryCompare {
+            activeModePill.isHidden = false
             activeModePill.layer?.backgroundColor = NSColor.systemYellow.withAlphaComponent(0.16).cgColor
             activeModePill.layer?.borderColor = NSColor.systemYellow.withAlphaComponent(0.45).cgColor
             activeModeLabel.textColor = .systemYellow
             activeModeLabel.stringValue = "Confronto (Temp)"
         } else {
-            activeModePill.layer?.backgroundColor = NSColor.systemCyan.withAlphaComponent(0.12).cgColor
-            activeModePill.layer?.borderColor = NSColor.systemCyan.withAlphaComponent(0.32).cgColor
-            activeModeLabel.textColor = NSColor(calibratedWhite: 0.90, alpha: 1.0)
-            activeModeLabel.stringValue = "Montaggio"
+            activeModePill.isHidden = true
         }
     }
 
@@ -1609,6 +1785,10 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
     }
 
     @objc public func toggleAudioInspector() {
+        if workspaceMode == .colore {
+            setAudioInspectorVisible(true)
+            return
+        }
         setAudioInspectorVisible(!isInspectorVisible)
     }
 
@@ -1616,7 +1796,7 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         isInspectorVisible = visible
         inspectorBtn.isToggleActive = visible
         audioInspectorVC.view.isHidden = !visible
-        inspectorWidthConstraint?.constant = visible ? 268 : 0
+        inspectorWidthConstraint?.constant = visible ? (workspaceMode == .colore ? 286 : 268) : 0
         if visible {
             audioInspectorVC.timelineModel = timelineModel
             audioInspectorVC.refreshFromModel()
@@ -1630,6 +1810,9 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         }
         timelineVC.reloadTimelineUI()
         mediaPoolVC.refreshTimelineGrid()
+        if workspaceMode == .colore {
+            coloreGridView.reloadData()
+        }
         audioInspectorVC.refreshFromModel()
         if rebuild {
             rebuildComposition()
@@ -1724,6 +1907,10 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         self.playbackController.setPlayheadForPendingReload(restoredTime)
         self.timelineVC.switchModel(timeline)
         self.mediaPoolVC.timelineModel = timeline
+        self.coloreGridView.timelineModel = timeline
+        if self.workspaceMode == .colore {
+            self.coloreGridView.reloadData()
+        }
         self.audioInspectorVC.timelineModel = timeline
         self.syncHybridViewerAndInspector(for: timeline)
         if timeline.isAlbumMode {

@@ -38,6 +38,7 @@ public protocol MediaPoolDelegate: AnyObject {
 
 public let kMediaItemPasteboardType = NSPasteboard.PasteboardType("com.vision.mediaitem.id")
 public let kSelectionPasteboardType = NSPasteboard.PasteboardType("com.vision.selection.id")
+public let kFolderPasteboardType = NSPasteboard.PasteboardType("com.vision.folder.id")
 public let kTimelineSegmentPasteboardType = NSPasteboard.PasteboardType("com.vision.timeline.segments.v1")
 
 final class DragDropContainerView: NSView {
@@ -1139,7 +1140,8 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
         gridSizeSlider.target = self
         gridSizeSlider.action = #selector(onGridSizeSliderChanged)
         gridSizeSlider.toolTip = "Dimensione schede (doppio clic per ripristinare)"
-        gridSizeSlider.widthAnchor.constraint(equalToConstant: 74).isActive = true
+        gridSizeSlider.widthAnchor.constraint(equalToConstant: 80).isActive = true
+        gridSizeSlider.heightAnchor.constraint(equalToConstant: 20).isActive = true
         gridSizeSlider.isHidden = true
         viewModeStack.addArrangedSubview(gridSizeSlider)
 
@@ -1260,7 +1262,7 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
         sidebarTableView.selectionHighlightStyle = .regular
         sidebarTableView.rowSizeStyle = .custom
         sidebarTableView.rowHeight = 22
-        sidebarTableView.registerForDraggedTypes([kMediaItemPasteboardType, .fileURL, .URL, NSPasteboard.PasteboardType("NSFilenamesPboardType")])
+        sidebarTableView.registerForDraggedTypes([kMediaItemPasteboardType, kFolderPasteboardType, .fileURL, .URL, NSPasteboard.PasteboardType("NSFilenamesPboardType")])
         sidebarTableView.setDraggingSourceOperationMask([.copy, .move, .generic], forLocal: true)
         sidebarTableView.setDraggingSourceOperationMask([.copy, .move, .generic], forLocal: false)
         sidebarTableView.onMouseDown = { [weak self] in
@@ -1453,7 +1455,7 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
         contentTableView.usesAlternatingRowBackgroundColors = false
         contentTableView.backgroundColor = NSColor(calibratedWhite: 0.08, alpha: 1.0)
         contentTableView.columnAutoresizingStyle = .noColumnAutoresizing
-        contentTableView.registerForDraggedTypes([kMediaItemPasteboardType, .fileURL, .URL, NSPasteboard.PasteboardType("NSFilenamesPboardType")])
+        contentTableView.registerForDraggedTypes([kMediaItemPasteboardType, kFolderPasteboardType, .fileURL, .URL, NSPasteboard.PasteboardType("NSFilenamesPboardType")])
         contentTableView.setDraggingSourceOperationMask([.copy, .move, .generic], forLocal: true)
         contentTableView.setDraggingSourceOperationMask([.copy, .move, .generic], forLocal: false)
         contentTableView.allowsMultipleSelection = true
@@ -1648,6 +1650,30 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
             }
             self?.refreshMediaPoolDisplay()
             DebugLogger.shared.log("Clip spostate nella cartella (Grid drop)", level: .info)
+        }
+        gridView.onDropFoldersIntoFolder = { [weak self] folderIds, targetId in
+            var moved = false
+            for fid in folderIds {
+                if EditorProject.shared.moveFolder(fid, toParent: targetId) { moved = true }
+            }
+            if moved {
+                self?.refreshMediaPoolDisplay()
+                DebugLogger.shared.log("Cartelle spostate nella cartella (Grid drop)", level: .info)
+            }
+        }
+        gridView.onDropFoldersOnGrid = { [weak self] folderIds in
+            guard let self = self else { return }
+            let targetParent: UUID? = (self.activeSmartFolder == nil && self.selectedFolderIds.count == 1 && !self.isProjectRootSelected)
+                ? self.selectedFolderIds.first
+                : nil
+            var moved = false
+            for fid in folderIds {
+                if EditorProject.shared.moveFolder(fid, toParent: targetParent) { moved = true }
+            }
+            if moved {
+                self.refreshMediaPoolDisplay()
+                DebugLogger.shared.log("Cartelle spostate (Grid drop)", level: .info)
+            }
         }
 
         setupEmptyPlaceholder(in: contentContainer)
@@ -2762,22 +2788,15 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
         let clipsToUse = chosen.isEmpty ? mediaItems : chosen
         guard !clipsToUse.isEmpty else { return }
 
-        let alert = NSAlert()
-        alert.messageText = "Nuova Selezione"
-        alert.informativeText = "Inserisci un nome per la selezione di \(clipsToUse.count) clip:"
-        alert.alertStyle = .informational
-        let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
-        input.stringValue = "Selezione \(EditorProject.shared.selectionTimelines.count + 1)"
-        alert.accessoryView = input
-        alert.addButton(withTitle: "Crea")
-        alert.addButton(withTitle: "Annulla")
-
-        if alert.runModal() == .alertFirstButtonReturn {
-            let name = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            let newSel = EditorProject.shared.createSelection(name: name.isEmpty ? "Selezione" : name, clips: clipsToUse)
-            refreshMediaPoolDisplay()
-            delegate?.didSwitchActiveTimeline(to: newSel)
-            DebugLogger.shared.log("Creata selezione '\(newSel.name)' con \(clipsToUse.count) clip dal Media Pool.", level: .info)
+        let name = "Selezione \(EditorProject.shared.selectionTimelines.count + 1)"
+        let newSel = EditorProject.shared.createSelection(name: name, clips: clipsToUse)
+        refreshMediaPoolDisplay()
+        delegate?.didSwitchActiveTimeline(to: newSel)
+        DebugLogger.shared.log("Creata selezione '\(newSel.name)' con \(clipsToUse.count) clip dal Media Pool.", level: .info)
+        if let idx = EditorProject.shared.timelines.firstIndex(where: { $0.id == newSel.id }) {
+            DispatchQueue.main.async { [weak self] in
+                self?.showRenameTimelineDialog(timelineIndex: idx)
+            }
         }
     }
 
@@ -2832,23 +2851,18 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
     // MARK: - Dialogs & Mutations
     private func showNewFolderDialog(parentId: UUID? = nil) {
         delegate?.didActivateSection(.mediaPool)
-        let alert = NSAlert()
-        alert.messageText = parentId == nil ? "Nuova Cartella" : "Nuova Sottocartella"
-        alert.informativeText = parentId == nil ? "Inserisci il nome per la nuova cartella in Progetto:" : "Inserisci il nome per la sottocartella:"
-        alert.alertStyle = .informational
-        let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
-        input.stringValue = "Cartella \(EditorProject.shared.folders.count + 1)"
-        alert.accessoryView = input
-        alert.addButton(withTitle: "Crea")
-        alert.addButton(withTitle: "Annulla")
-
-        if alert.runModal() == .alertFirstButtonReturn {
-            let name = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !name.isEmpty {
-                let folder = EditorProject.shared.addFolder(name: name, parentId: parentId)
-                selectSidebarBins(includeProjectRoot: false, folderIds: [folder.id])
-                DebugLogger.shared.log("Creata cartella: '\(folder.name)'", level: .info)
-            }
+        let existingNames = Set(EditorProject.shared.folders.map { $0.name.lowercased() })
+        var n = EditorProject.shared.folders.count + 1
+        var defaultName = "Cartella \(n)"
+        while existingNames.contains(defaultName.lowercased()) {
+            n += 1
+            defaultName = "Cartella \(n)"
+        }
+        let folder = EditorProject.shared.addFolder(name: defaultName, parentId: parentId)
+        selectSidebarBins(includeProjectRoot: false, folderIds: [folder.id])
+        DebugLogger.shared.log("Creata cartella: '\(folder.name)'", level: .info)
+        DispatchQueue.main.async { [weak self] in
+            self?.showRenameFolderDialog(folder: folder, preferSidebar: true)
         }
     }
 
@@ -3181,22 +3195,14 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
 
     private func showNewTimelineDialog() {
         delegate?.didActivateSection(.mediaPool)
-        let alert = NSAlert()
-        alert.messageText = "Nuova Timeline"
-        alert.informativeText = "Inserisci il nome per la nuova timeline:"
-        alert.alertStyle = .informational
-        let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
-        input.stringValue = "Timeline \(EditorProject.shared.timelines.count + 1)"
-        alert.accessoryView = input
-        alert.addButton(withTitle: "Crea")
-        alert.addButton(withTitle: "Annulla")
-
-        if alert.runModal() == .alertFirstButtonReturn {
-            let name = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            let newTimeline = EditorProject.shared.addTimeline(name: name.isEmpty ? nil : name)
-            refreshMediaPoolDisplay()
-            delegate?.didSwitchActiveTimeline(to: newTimeline)
-            DebugLogger.shared.log("Creata nuova timeline: '\(newTimeline.name)'", level: .info)
+        let newTimeline = EditorProject.shared.addTimeline(name: "Timeline \(EditorProject.shared.timelines.count + 1)")
+        refreshMediaPoolDisplay()
+        delegate?.didSwitchActiveTimeline(to: newTimeline)
+        DebugLogger.shared.log("Creata nuova timeline: '\(newTimeline.name)'", level: .info)
+        if let idx = EditorProject.shared.timelines.firstIndex(where: { $0.id == newTimeline.id }) {
+            DispatchQueue.main.async { [weak self] in
+                self?.showRenameTimelineDialog(timelineIndex: idx)
+            }
         }
     }
 
@@ -3224,22 +3230,14 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
 
     private func showNewSelectionDialog() {
         delegate?.didActivateSection(.mediaPool)
-        let alert = NSAlert()
-        alert.messageText = "Nuova Selezione"
-        alert.informativeText = "Crea una timeline Selezione (max 1 traccia Video V1 e 1 traccia Audio A1):"
-        alert.alertStyle = .informational
-        let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
-        input.stringValue = "Selezione \(EditorProject.shared.selectionTimelines.count + 1)"
-        alert.accessoryView = input
-        alert.addButton(withTitle: "Crea")
-        alert.addButton(withTitle: "Annulla")
-
-        if alert.runModal() == .alertFirstButtonReturn {
-            let name = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            let newSelection = EditorProject.shared.addTimeline(name: name.isEmpty ? nil : name, isSelection: true)
-            refreshMediaPoolDisplay()
-            delegate?.didSwitchActiveTimeline(to: newSelection)
-            DebugLogger.shared.log("Creata nuova selezione: '\(newSelection.name)'", level: .info)
+        let newSelection = EditorProject.shared.addTimeline(name: "Selezione \(EditorProject.shared.selectionTimelines.count + 1)", isSelection: true)
+        refreshMediaPoolDisplay()
+        delegate?.didSwitchActiveTimeline(to: newSelection)
+        DebugLogger.shared.log("Creata nuova selezione: '\(newSelection.name)'", level: .info)
+        if let idx = EditorProject.shared.timelines.firstIndex(where: { $0.id == newSelection.id }) {
+            DispatchQueue.main.async { [weak self] in
+                self?.showRenameTimelineDialog(timelineIndex: idx)
+            }
         }
     }
 
@@ -4210,8 +4208,15 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
     }
 
     public func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
+        if tableView == sidebarTableView {
+            let rows = folderSidebarRows
+            guard row >= 0 && row < rows.count, case .folder(let f, _) = rows[row] else { return nil }
+            let pbItem = NSPasteboardItem()
+            pbItem.setString(f.id.uuidString, forType: kFolderPasteboardType)
+            return pbItem
+        }
         let list = currentListItems
-        guard tableView == contentTableView, row < list.count else { return nil }
+        guard tableView == contentTableView, row >= 0 && row < list.count else { return nil }
         let item = list[row]
         switch item {
         case .media(let m):
@@ -4219,6 +4224,10 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
             pbItem.setString(m.id.uuidString, forType: kMediaItemPasteboardType)
             pbItem.setString(m.url.absoluteString, forType: .fileURL)
             pbItem.setString(m.url.path, forType: .string)
+            return pbItem
+        case .folder(let f):
+            let pbItem = NSPasteboardItem()
+            pbItem.setString(f.id.uuidString, forType: kFolderPasteboardType)
             return pbItem
         case .timeline(let tl, _) where tl.isSelection:
             let pbItem = NSPasteboardItem()
@@ -4236,9 +4245,10 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
 
     // MARK: - Drag and Drop into Folders (Sidebar & Content Table)
     public func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int, proposedDropOperation dropOperation: NSTableView.DropOperation) -> NSDragOperation {
-        let (clipIds, fileURLs) = extractDroppedResources(from: info)
+        let (clipIds, folderIds, fileURLs) = extractDroppedResources(from: info)
         let isExternalFiles = !fileURLs.isEmpty || info.draggingPasteboard.types?.contains(.fileURL) == true
         let hasInternalClips = !clipIds.isEmpty
+        let hasInternalFolders = !folderIds.isEmpty
 
         if tableView == sidebarTableView {
             let rows = folderSidebarRows
@@ -4246,16 +4256,20 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
                 switch rows[row] {
                 case .projectRoot:
                     tableView.setDropRow(row, dropOperation: .on)
-                    return hasInternalClips ? .move : (isExternalFiles ? .copy : [])
-                case .folder:
+                    return (hasInternalClips || hasInternalFolders) ? .move : (isExternalFiles ? .copy : [])
+                case .folder(let targetFolder, _):
+                    if hasInternalFolders && !hasInternalClips {
+                        let valid = folderIds.contains { !EditorProject.shared.isDescendantFolder(targetFolder.id, of: $0) }
+                        if !valid { return [] }
+                    }
                     tableView.setDropRow(row, dropOperation: .on)
-                    return hasInternalClips ? .move : (isExternalFiles ? .copy : [])
+                    return (hasInternalClips || hasInternalFolders) ? .move : (isExternalFiles ? .copy : [])
                 case .smart, .smartVideoFPS:
                     return []
                 }
             }
             tableView.setDropRow(-1, dropOperation: .on)
-            return isExternalFiles ? .copy : []
+            return hasInternalFolders ? .move : (isExternalFiles ? .copy : [])
         } else if tableView == smartTableView {
             let rows = smartSidebarRows
             if row >= 0 && row < rows.count, case .smart(let kind) = rows[row], kind == .musicLibrary && isExternalFiles {
@@ -4265,27 +4279,36 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
             return []
         } else if tableView == contentTableView {
             let list = currentListItems
-            if row >= 0 && row < list.count, case .folder = list[row] {
+            if row >= 0 && row < list.count, case .folder(let targetFolder) = list[row] {
+                if hasInternalFolders && !hasInternalClips {
+                    let valid = folderIds.contains { !EditorProject.shared.isDescendantFolder(targetFolder.id, of: $0) }
+                    if !valid { return [] }
+                }
                 tableView.setDropRow(row, dropOperation: .on)
-                return hasInternalClips ? .move : (isExternalFiles ? .copy : [])
+                return (hasInternalClips || hasInternalFolders) ? .move : (isExternalFiles ? .copy : [])
             } else {
                 tableView.setDropRow(-1, dropOperation: .on)
-                return isExternalFiles ? .copy : []
+                return (hasInternalClips || hasInternalFolders) ? .move : (isExternalFiles ? .copy : [])
             }
         }
         return []
     }
 
     public func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo, row: Int, dropOperation: NSTableView.DropOperation) -> Bool {
-        let (clipIds, fileURLs) = extractDroppedResources(from: info)
+        let (clipIds, folderIds, fileURLs) = extractDroppedResources(from: info)
 
         if tableView == sidebarTableView {
             let rows = folderSidebarRows
             if row >= 0 && row < rows.count {
                 switch rows[row] {
                 case .projectRoot:
+                    var changed = false
+                    for fid in folderIds where EditorProject.shared.moveFolder(fid, toParent: nil) { changed = true }
                     if !clipIds.isEmpty {
                         for id in clipIds { EditorProject.shared.moveItem(id, toFolder: nil) }
+                        changed = true
+                    }
+                    if changed {
                         refreshMediaPoolDisplay()
                         return true
                     } else if !fileURLs.isEmpty {
@@ -4293,8 +4316,13 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
                         return true
                     }
                 case .folder(let f, _):
+                    var changed = false
+                    for fid in folderIds where EditorProject.shared.moveFolder(fid, toParent: f.id) { changed = true }
                     if !clipIds.isEmpty {
                         for id in clipIds { EditorProject.shared.moveItem(id, toFolder: f.id) }
+                        changed = true
+                    }
+                    if changed {
                         refreshMediaPoolDisplay()
                         return true
                     } else if !fileURLs.isEmpty {
@@ -4304,6 +4332,11 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
                 case .smart, .smartVideoFPS:
                     return false
                 }
+            } else if !folderIds.isEmpty {
+                var changed = false
+                for fid in folderIds where EditorProject.shared.moveFolder(fid, toParent: nil) { changed = true }
+                if changed { refreshMediaPoolDisplay() }
+                return changed
             } else if !fileURLs.isEmpty {
                 processDroppedURLs(fileURLs, targetFolderId: nil)
                 return true
@@ -4334,10 +4367,15 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
             if row >= 0 && row < list.count, case .folder(let folder) = list[row] {
                 targetFolderId = folder.id
             }
+            var changed = false
+            for fid in folderIds where EditorProject.shared.moveFolder(fid, toParent: targetFolderId) { changed = true }
             if !clipIds.isEmpty {
                 for id in clipIds {
                     EditorProject.shared.moveItem(id, toFolder: targetFolderId)
                 }
+                changed = true
+            }
+            if changed {
                 refreshMediaPoolDisplay()
                 return true
             } else if !fileURLs.isEmpty {
@@ -4348,15 +4386,19 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
         return false
     }
 
-    private func extractDroppedResources(from info: NSDraggingInfo) -> ([UUID], [URL]) {
+    private func extractDroppedResources(from info: NSDraggingInfo) -> ([UUID], [UUID], [URL]) {
         var ids: [UUID] = []
+        var folderIds: [UUID] = []
         var urls: [URL] = []
         let pboard = info.draggingPasteboard
 
         if let pbItems = pboard.pasteboardItems {
             for item in pbItems {
+                if let str = item.string(forType: kFolderPasteboardType), let uuid = UUID(uuidString: str) {
+                    if !folderIds.contains(uuid) { folderIds.append(uuid) }
+                }
                 if let str = item.string(forType: kMediaItemPasteboardType), let uuid = UUID(uuidString: str) {
-                    ids.append(uuid)
+                    if !ids.contains(uuid) { ids.append(uuid) }
                 }
             }
         }
@@ -4369,7 +4411,7 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
             }
         }
 
-        return (ids, urls)
+        return (ids, folderIds, urls)
     }
 
     @objc private func onTableRowDoubleClicked() {

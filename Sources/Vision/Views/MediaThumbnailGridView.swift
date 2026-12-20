@@ -222,6 +222,7 @@ public final class MediaThumbnailCardView: NSView, NSDraggingSource {
     public var onRelinkMedia: (([MediaItem]) -> Void)?
     public var onReplaceMediaSource: ((MediaItem) -> Void)?
     public var onDropItemsIntoFolder: (([UUID], UUID) -> Void)?
+    public var onDropFoldersIntoFolder: (([UUID], UUID) -> Void)?
     public var onDropURLsIntoFolder: (([URL], UUID) -> Void)?
 
     private let imageView = NSImageView()
@@ -252,7 +253,7 @@ public final class MediaThumbnailCardView: NSView, NSDraggingSource {
         updateBorder()
 
         if case .folder = gridItem {
-            registerForDraggedTypes([kMediaItemPasteboardType, .fileURL, .URL, NSPasteboard.PasteboardType("NSFilenamesPboardType")])
+            registerForDraggedTypes([kMediaItemPasteboardType, kFolderPasteboardType, .fileURL, .URL, NSPasteboard.PasteboardType("NSFilenamesPboardType")])
         }
 
         // Thumbnail / Icon Image
@@ -617,6 +618,16 @@ public final class MediaThumbnailCardView: NSView, NSDraggingSource {
             return
         }
 
+        if case .folder(let folder) = gridItem {
+            let pbItem = NSPasteboardItem()
+            pbItem.setString(folder.id.uuidString, forType: kFolderPasteboardType)
+            let dragImage = Lucide.image(.folder, size: 36, color: .systemOrange)
+            let dragItem = NSDraggingItem(pasteboardWriter: pbItem)
+            dragItem.setDraggingFrame(NSRect(origin: frame.origin, size: NSSize(width: 48, height: 48)), contents: dragImage)
+            beginDraggingSession(with: [dragItem], event: event, source: self)
+            return
+        }
+
         // Only media clips and selection timelines can be dragged out onto timeline or folders
         guard case .media(let item) = gridItem else { return }
 
@@ -666,12 +677,37 @@ public final class MediaThumbnailCardView: NSView, NSDraggingSource {
         [.copy, .move]
     }
 
-    // Drag-in handling for Folder Cards (Dropping clips into folder)
+    // Drag-in handling for Folder Cards (Dropping clips or folders into folder)
     public override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        guard case .folder = gridItem else { return [] }
-        isFolderDropTarget = true
-        updateBorder()
-        return .move
+        guard case .folder(let targetFolder) = gridItem else { return [] }
+        let pboard = sender.draggingPasteboard
+        if let pbItems = pboard.pasteboardItems {
+            var folderIds: [UUID] = []
+            for pbItem in pbItems {
+                if let str = pbItem.string(forType: kFolderPasteboardType), let uuid = UUID(uuidString: str) {
+                    folderIds.append(uuid)
+                }
+            }
+            if !folderIds.isEmpty {
+                let valid = folderIds.contains { !EditorProject.shared.isDescendantFolder(targetFolder.id, of: $0) }
+                if !valid { return [] }
+                isFolderDropTarget = true
+                updateBorder()
+                return .move
+            }
+        }
+        if pboard.types?.contains(kMediaItemPasteboardType) == true {
+            isFolderDropTarget = true
+            updateBorder()
+            return .move
+        }
+        let urls = MediaPoolViewController.extractFileURLs(from: pboard)
+        if !urls.isEmpty || pboard.types?.contains(.fileURL) == true {
+            isFolderDropTarget = true
+            updateBorder()
+            return .copy
+        }
+        return []
     }
 
     public override func draggingExited(_ sender: NSDraggingInfo?) {
@@ -686,13 +722,21 @@ public final class MediaThumbnailCardView: NSView, NSDraggingSource {
         updateBorder()
 
         var ids: [UUID] = []
+        var folderIds: [UUID] = []
         let pboard = sender.draggingPasteboard
         if let pbItems = pboard.pasteboardItems {
             for pbItem in pbItems {
+                if let str = pbItem.string(forType: kFolderPasteboardType), let uuid = UUID(uuidString: str) {
+                    folderIds.append(uuid)
+                }
                 if let str = pbItem.string(forType: kMediaItemPasteboardType), let uuid = UUID(uuidString: str) {
                     ids.append(uuid)
                 }
             }
+        }
+        if !folderIds.isEmpty {
+            onDropFoldersIntoFolder?(folderIds, f.id)
+            return true
         }
         if !ids.isEmpty {
             onDropItemsIntoFolder?(ids, f.id)
@@ -956,6 +1000,7 @@ public final class MediaThumbnailGridView: NSView {
     public var onRelinkMedia: (([MediaItem]) -> Void)?
     public var onReplaceMediaSource: ((MediaItem) -> Void)?
     public var onDropItemsIntoFolder: (([UUID], UUID) -> Void)?
+    public var onDropFoldersIntoFolder: (([UUID], UUID) -> Void)?
     public var onDropURLsIntoFolder: (([URL], UUID) -> Void)?
 
     public override func rightMouseDown(with event: NSEvent) {
@@ -977,12 +1022,13 @@ public final class MediaThumbnailGridView: NSView {
 
     public var onURLsDropped: (([URL]) -> Void)?
     public var onDropItemsOnGrid: (([UUID]) -> Void)?
+    public var onDropFoldersOnGrid: (([UUID]) -> Void)?
 
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
         layer?.backgroundColor = NSColor(calibratedWhite: 0.08, alpha: 1.0).cgColor
-        registerForDraggedTypes([.fileURL, .URL, NSPasteboard.PasteboardType("NSFilenamesPboardType"), kMediaItemPasteboardType])
+        registerForDraggedTypes([.fileURL, .URL, NSPasteboard.PasteboardType("NSFilenamesPboardType"), kMediaItemPasteboardType, kFolderPasteboardType])
         thumbObserver = NotificationCenter.default.addObserver(
             forName: ThumbnailCache.thumbnailReadyNotification,
             object: nil,
@@ -1005,7 +1051,7 @@ public final class MediaThumbnailGridView: NSView {
 
     public override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
         let pboard = sender.draggingPasteboard
-        if pboard.types?.contains(kMediaItemPasteboardType) == true {
+        if pboard.types?.contains(kMediaItemPasteboardType) == true || pboard.types?.contains(kFolderPasteboardType) == true {
             return .move
         }
         let urls = MediaPoolViewController.extractFileURLs(from: pboard)
@@ -1017,7 +1063,7 @@ public final class MediaThumbnailGridView: NSView {
 
     public override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
         let pboard = sender.draggingPasteboard
-        if pboard.types?.contains(kMediaItemPasteboardType) == true {
+        if pboard.types?.contains(kMediaItemPasteboardType) == true || pboard.types?.contains(kFolderPasteboardType) == true {
             return .move
         }
         let urls = MediaPoolViewController.extractFileURLs(from: pboard)
@@ -1030,12 +1076,20 @@ public final class MediaThumbnailGridView: NSView {
     public override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         let pboard = sender.draggingPasteboard
         var ids: [UUID] = []
+        var folderIds: [UUID] = []
         if let pbItems = pboard.pasteboardItems {
             for item in pbItems {
+                if let str = item.string(forType: kFolderPasteboardType), let uuid = UUID(uuidString: str) {
+                    folderIds.append(uuid)
+                }
                 if let str = item.string(forType: kMediaItemPasteboardType), let uuid = UUID(uuidString: str) {
                     ids.append(uuid)
                 }
             }
+        }
+        if !folderIds.isEmpty {
+            onDropFoldersOnGrid?(folderIds)
+            return true
         }
         if !ids.isEmpty {
             onDropItemsOnGrid?(ids)
@@ -1307,6 +1361,9 @@ public final class MediaThumbnailGridView: NSView {
             }
             card.onDropItemsIntoFolder = { [weak self] ids, fId in
                 self?.onDropItemsIntoFolder?(ids, fId)
+            }
+            card.onDropFoldersIntoFolder = { [weak self] folderIds, fId in
+                self?.onDropFoldersIntoFolder?(folderIds, fId)
             }
             card.onDropURLsIntoFolder = { [weak self] urls, fId in
                 self?.onDropURLsIntoFolder?(urls, fId)

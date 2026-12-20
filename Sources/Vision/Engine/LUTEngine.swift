@@ -46,8 +46,8 @@ public struct ClipColorGrade: Equatable, Codable, Sendable {
         hsvSaturation: Double = 1.0
     ) {
         self.exposureOffset = max(-0.25, min(0.25, exposureOffset))
-        self.wbTemp = max(-100.0, min(100.0, wbTemp))
-        self.wbTint = max(-100.0, min(100.0, wbTint))
+        self.wbTemp = max(-250.0, min(250.0, wbTemp))
+        self.wbTint = max(-250.0, min(250.0, wbTint))
         self.contrastLum = max(0.40, min(2.00, contrastLum))
         self.contrastNorm = max(0.40, min(2.00, contrastNorm))
         self.hsvSaturation = max(0.0, min(5.0, hsvSaturation))
@@ -67,8 +67,8 @@ public struct ClipColorGrade: Equatable, Codable, Sendable {
     }
 
     public var wbLinearSlope: (r: Double, g: Double, b: Double) {
-        let t = max(-100.0, min(100.0, wbTemp)) / 100.0
-        let ti = max(-100.0, min(100.0, wbTint)) / 100.0
+        let t = max(-250.0, min(250.0, wbTemp)) / 100.0
+        let ti = max(-250.0, min(250.0, wbTint)) / 100.0
         if abs(t) < 0.001 && abs(ti) < 0.001 {
             return (1.0, 1.0, 1.0)
         }

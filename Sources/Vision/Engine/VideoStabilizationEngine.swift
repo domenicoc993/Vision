@@ -82,7 +82,17 @@ public final class VideoStabilizationEngine: @unchecked Sendable {
     private var diskIndex: [String: [URL]] = [:] // fingerprint -> [URL .vstab]
     private var loadedTracks: [URL: StabilizationMotionTrack] = [:]
     private var solvedCache: [SolvedCacheKey: SolvedStabilizationSequence] = [:]
+    private struct QueuedJob {
+        let key: JobKey
+        let sourceURL: URL
+        let orientationRadians: Double
+        let clipName: String
+        let forceRecompute: Bool
+    }
+
     private var activeTasks: [JobKey: Task<StabilizationMotionTrack, Error>] = [:]
+    private var pendingQueue: [QueuedJob] = []
+    private var isQueueRunning: Bool = false
     private var jobProgress: [JobKey: Double] = [:]
     private var lastErrors: [JobKey: String] = [:]
     private var cancelledKeys: Set<JobKey> = []
@@ -256,13 +266,83 @@ public final class VideoStabilizationEngine: @unchecked Sendable {
                 return
             }
         }
-        _ = startOrJoinJob(
+        enqueueSerialJob(
             key: key,
             sourceURL: url,
             orientationRadians: clip.orientation.radians,
             clipName: clip.mediaItem.name,
             forceRecompute: forceRecompute
         )
+    }
+
+    private func enqueueSerialJob(
+        key: JobKey,
+        sourceURL: URL,
+        orientationRadians: Double,
+        clipName: String,
+        forceRecompute: Bool
+    ) {
+        lock.lock()
+        if !forceRecompute && (activeTasks[key] != nil || pendingQueue.contains(where: { $0.key == key })) {
+            lock.unlock()
+            return
+        }
+        if forceRecompute {
+            pendingQueue.removeAll { $0.key == key }
+        }
+        lastErrors.removeValue(forKey: key)
+        cancelledKeys.remove(key)
+        if jobProgress[key] == nil {
+            jobProgress[key] = 0.0
+        }
+        pendingQueue.append(QueuedJob(
+            key: key,
+            sourceURL: sourceURL,
+            orientationRadians: orientationRadians,
+            clipName: clipName,
+            forceRecompute: forceRecompute
+        ))
+        let shouldStartWorker = !isQueueRunning
+        if shouldStartWorker {
+            isQueueRunning = true
+        }
+        lock.unlock()
+
+        postStateNotification(fingerprint: key.fingerprint, analysisReady: false)
+        if shouldStartWorker {
+            drainSerialQueue()
+        }
+    }
+
+    private func drainSerialQueue() {
+        Task.detached(priority: .userInitiated) { [weak self] in
+            while let self = self {
+                self.lock.lock()
+                if self.pendingQueue.isEmpty {
+                    self.isQueueRunning = false
+                    self.lock.unlock()
+                    break
+                }
+                let next = self.pendingQueue.removeFirst()
+                if self.cancelledKeys.contains(next.key) {
+                    self.cancelledKeys.remove(next.key)
+                    self.jobProgress.removeValue(forKey: next.key)
+                    self.lock.unlock()
+                    self.postStateNotification(fingerprint: next.key.fingerprint, analysisReady: false)
+                    continue
+                }
+                self.lock.unlock()
+
+                let task = self.startOrJoinJob(
+                    key: next.key,
+                    sourceURL: next.sourceURL,
+                    orientationRadians: next.orientationRadians,
+                    clipName: next.clipName,
+                    forceRecompute: next.forceRecompute
+                )
+                _ = try? await task.value
+            }
+        }
     }
 
     public func cancelAnalysis(for clip: TimelineClip) {
@@ -274,6 +354,17 @@ public final class VideoStabilizationEngine: @unchecked Sendable {
 
         lock.lock()
         var tasks: [Task<StabilizationMotionTrack, Error>] = []
+        pendingQueue.removeAll { job in
+            let matches = job.key.fingerprint == fp &&
+                job.key.orientationKey == orientKey &&
+                Double(job.key.startMs) / 1000.0 <= sIn + 0.05 &&
+                Double(job.key.endMs) / 1000.0 >= sOut - 0.05
+            if matches {
+                jobProgress.removeValue(forKey: job.key)
+                cancelledKeys.remove(job.key)
+            }
+            return matches
+        }
         for (key, task) in activeTasks where key.fingerprint == fp && key.orientationKey == orientKey {
             if Double(key.startMs) / 1000.0 <= sIn + 0.05 && Double(key.endMs) / 1000.0 >= sOut - 0.05 {
                 cancelledKeys.insert(key)
@@ -282,6 +373,7 @@ public final class VideoStabilizationEngine: @unchecked Sendable {
         }
         lock.unlock()
         tasks.forEach { $0.cancel() }
+        postStateNotification(fingerprint: fp, analysisReady: false)
     }
 
     public func prepareCacheForExport(
@@ -344,6 +436,7 @@ public final class VideoStabilizationEngine: @unchecked Sendable {
         let running = Array(activeTasks.values)
         for key in activeTasks.keys { cancelledKeys.insert(key) }
         activeTasks.removeAll()
+        pendingQueue.removeAll()
         jobProgress.removeAll()
         lastErrors.removeAll()
         diskIndex.removeAll()
@@ -371,7 +464,7 @@ public final class VideoStabilizationEngine: @unchecked Sendable {
 
     public func diagnosticSnapshot(includeDiskSize: Bool = false) -> DiagnosticSnapshot {
         lock.lock()
-        let activeCount = activeTasks.count
+        let activeCount = activeTasks.count + pendingQueue.count
         let loadedCount = loadedTracks.count
         let solvedCount = solvedCache.count
         let indexedCount = diskIndex.values.reduce(0) { $0 + $1.count }
