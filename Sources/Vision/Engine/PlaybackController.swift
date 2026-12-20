@@ -453,26 +453,32 @@ public final class PlaybackController: NSObject {
     }
 
     public func pause() {
-        jogSettleWorkItem?.cancel()
-        jogSettleWorkItem = nil
-        let wasPlaying = isPlaying || (player.rate != 0)
-        player.pause()
-        currentPlaybackRate = 1.0
-        notifyPlaybackRateChanged(1.0)
-        if wasPlaying {
-            isPlaying = false
-            if !isSeekInProgress && !isLoadingItem {
-                let exact = player.currentTime()
-                if exact.isValid && !CMTimeGetSeconds(exact).isNaN {
-                    let dur = max(duration, CMTime(value: 1, timescale: 600))
-                    let clamped = CMTimeClampToRange(exact, range: CMTimeRange(start: .zero, duration: dur))
-                    currentTime = clamped
-                    notifyTimeChanged(clamped)
-                }
+        DebugLogger.shared.measure("playback.pause", thresholdMs: 25.0) {
+            jogSettleWorkItem?.cancel()
+            jogSettleWorkItem = nil
+            let wasPlaying = isPlaying || (player.rate != 0)
+            DebugLogger.shared.measure("playback.player.pause", thresholdMs: 25.0) {
+                player.pause()
             }
-            DebugLogger.shared.log("Pausa a \(formattedCurrentTime)", level: .playback)
-        } else {
-            isPlaying = false
+            currentPlaybackRate = 1.0
+            notifyPlaybackRateChanged(1.0)
+            if wasPlaying {
+                isPlaying = false
+                if !isSeekInProgress && !isLoadingItem {
+                    let exact = player.currentTime()
+                    if exact.isValid && !CMTimeGetSeconds(exact).isNaN {
+                        let dur = max(duration, CMTime(value: 1, timescale: 600))
+                        let clamped = CMTimeClampToRange(exact, range: CMTimeRange(start: .zero, duration: dur))
+                        currentTime = clamped
+                        DebugLogger.shared.measure("playback.notifyTimeChanged", thresholdMs: 25.0) {
+                            notifyTimeChanged(clamped)
+                        }
+                    }
+                }
+                DebugLogger.shared.log("Pausa a \(formattedCurrentTime)", level: .playback)
+            } else {
+                isPlaying = false
+            }
         }
     }
 

@@ -35,6 +35,7 @@ public final class DebugLogger {
         public let gradeMs: Double
         public let stabLookupMs: Double
         public let ciRenderMs: Double
+        public let interFrameMs: Double
         public let stabApplied: Bool
         public let gradeApplied: Bool
         public let lutApplied: Bool
@@ -63,6 +64,7 @@ public final class DebugLogger {
     private let perfLock = NSLock()
     private var perfEvents: [String] = []
     private var frameSamples: [CompositorFrameSample] = []
+    private var lastFrameTimestamp: CFAbsoluteTime = 0
     private var lastSlowFrameLogTime: CFAbsoluteTime = 0
     private var buildSamples: [CompositionBuildSample] = []
     private var currentActiveTrace: String = "idle"
@@ -101,10 +103,37 @@ public final class DebugLogger {
         perfLock.unlock()
     }
 
-    public func recordCompositorFrame(_ sample: CompositorFrameSample) {
+    public func recordCompositorFrame(
+        totalMs: Double,
+        gradeMs: Double,
+        stabLookupMs: Double,
+        ciRenderMs: Double,
+        stabApplied: Bool,
+        gradeApplied: Bool,
+        lutApplied: Bool,
+        dualView: Bool,
+        width: Int,
+        height: Int
+    ) {
         let now = CFAbsoluteTimeGetCurrent()
         var slowMessage: String? = nil
         perfLock.lock()
+        let rawDeltaMs = (lastFrameTimestamp > 0) ? (now - lastFrameTimestamp) * 1000.0 : 0.0
+        lastFrameTimestamp = now
+        let interFrameMs = (rawDeltaMs > 0.0 && rawDeltaMs <= 1500.0) ? rawDeltaMs : 0.0
+        let sample = CompositorFrameSample(
+            totalMs: totalMs,
+            gradeMs: gradeMs,
+            stabLookupMs: stabLookupMs,
+            ciRenderMs: ciRenderMs,
+            interFrameMs: interFrameMs,
+            stabApplied: stabApplied,
+            gradeApplied: gradeApplied,
+            lutApplied: lutApplied,
+            dualView: dualView,
+            width: width,
+            height: height
+        )
         frameSamples.append(sample)
         if frameSamples.count > 120 {
             frameSamples.removeFirst(frameSamples.count - 120)
@@ -118,9 +147,9 @@ public final class DebugLogger {
             if sample.stabApplied { tags.append("STAB") }
             let tagStr = tags.isEmpty ? "BASE" : tags.joined(separator: "+")
             slowMessage = String(
-                format: "SLOW FRAME %.1f ms (grade=%.1f stab=%.1f ci=%.1f) %dx%d [%@]",
+                format: "SLOW FRAME %.1f ms (grade=%.1f stab=%.1f ci=%.1f inter=%.0f) %dx%d [%@]",
                 sample.totalMs, sample.gradeMs, sample.stabLookupMs, sample.ciRenderMs,
-                sample.width, sample.height, tagStr
+                sample.interFrameMs, sample.width, sample.height, tagStr
             )
         }
         perfLock.unlock()
@@ -525,10 +554,20 @@ public final class DebugLogger {
             let lutPct = Double(samples.filter(\.lutApplied).count) * 100.0 / n
             let dualPct = Double(samples.filter(\.dualView).count) * 100.0 / n
             let last = samples.last!
+            let interSamples = samples.map(\.interFrameMs).filter { $0 > 0 }
             lines.append(String(
                 format: "Frame (%d): avg=%.1fms p95=%.1fms max=%.1fms | last=%dx%d",
                 samples.count, avgTotal, p95Total, maxTotal, last.width, last.height
             ))
+            if !interSamples.isEmpty {
+                let avgInter = interSamples.reduce(0.0, +) / Double(interSamples.count)
+                let maxInter = interSamples.max() ?? 0.0
+                let effFPS = avgInter > 0.1 ? (1000.0 / avgInter) : 0.0
+                lines.append(String(
+                    format: "Consegna AVFoundation: ~%.1f fps | interFrame avg=%.1fms max=%.1fms (%d intervalli)",
+                    effFPS, avgInter, maxInter, interSamples.count
+                ))
+            }
             lines.append(String(
                 format: "Breakdown medio: grade=%.2fms stabLookup=%.2fms ciRender=%.2fms",
                 avgGrade, avgStab, avgCI

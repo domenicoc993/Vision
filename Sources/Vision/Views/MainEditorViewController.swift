@@ -1650,7 +1650,9 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         playheadAutosaveWorkItem?.cancel()
         let item = DispatchWorkItem { [weak self] in
             guard let self = self else { return }
-            ProjectDatabase.shared.scheduleRealtimeAutosave(project: EditorProject.shared, mediaItems: self.mediaPoolVC.mediaItems)
+            DebugLogger.shared.measure("autosave.playhead", thresholdMs: 25.0) {
+                ProjectDatabase.shared.scheduleRealtimeAutosave(project: EditorProject.shared, mediaItems: self.mediaPoolVC.mediaItems)
+            }
         }
         playheadAutosaveWorkItem = item
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: item)

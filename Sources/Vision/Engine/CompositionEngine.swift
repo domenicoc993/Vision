@@ -336,7 +336,7 @@ public final class VisionLUTCompositor: NSObject, AVVideoCompositing, @unchecked
     }
 
     public var sourcePixelBufferAttributes: [String: any Sendable]? {
-        [kCVPixelBufferPixelFormatTypeKey as String: [kCVPixelFormatType_64RGBAHalf]]
+        [kCVPixelBufferPixelFormatTypeKey as String: [kCVPixelFormatType_32BGRA]]
     }
 
     public var requiredPixelBufferAttributesForRenderContext: [String: any Sendable] {
@@ -499,7 +499,7 @@ public final class VisionLUTCompositor: NSObject, AVVideoCompositing, @unchecked
                     VectorscopeEngine.shared.submitFrame(ciImage: scopeSource.image, extent: scopeSource.extent)
                 }
                 let totalMs = (CFAbsoluteTimeGetCurrent() - reqStart) * 1000.0
-                DebugLogger.shared.recordCompositorFrame(DebugLogger.CompositorFrameSample(
+                DebugLogger.shared.recordCompositorFrame(
                     totalMs: totalMs,
                     gradeMs: gradeMs,
                     stabLookupMs: stabLookupMs,
@@ -510,7 +510,7 @@ public final class VisionLUTCompositor: NSObject, AVVideoCompositing, @unchecked
                     dualView: (instruction.viewerMode == .both),
                     width: Int(renderSize.width),
                     height: Int(renderSize.height)
-                ))
+                )
             }
             asyncVideoCompositionRequest.finish(withComposedVideoFrame: dstBuffer)
         }
