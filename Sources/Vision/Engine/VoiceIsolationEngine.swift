@@ -359,6 +359,70 @@ public final class VoiceIsolationEngine: @unchecked Sendable {
         postStateNotification(fingerprint: nil, engine: .appleNeural, stemReady: false)
     }
 
+    public struct DiagnosticSnapshot: Sendable {
+        public let activeJobCount: Int
+        public let indexedStemCount: Int
+        public let errorCount: Int
+        public let dfnModelLoadedInRAM: Bool
+        public let isDownloading: Bool
+        public let downloadProgress: Double?
+        public let downloadError: String?
+        public let diskFileCount: Int?
+        public let cacheSizeMB: Double?
+        public let recentErrors: [String]
+    }
+
+    public func diagnosticSnapshot(includeDiskSize: Bool = false) -> DiagnosticSnapshot {
+        lock.lock()
+        let activeCount = activeTasks.count
+        let stemCount = indexedStems.values.reduce(0) { $0 + $1.count }
+        let errCount = lastErrors.count
+        let errList = Array(lastErrors.values.prefix(5))
+        let downloading = modelDownloadTask != nil
+        let dlProg = _modelDownloadProgress
+        let dlErr = _modelDownloadError
+        lock.unlock()
+
+        dfnLock.lock()
+        let dfnLoaded = (dfnProcessor != nil)
+        dfnLock.unlock()
+
+        var fileCount: Int? = nil
+        var sizeMB: Double? = nil
+        if includeDiskSize {
+            let fm = FileManager.default
+            if let urls = try? fm.contentsOfDirectory(
+                at: cacheDirectory,
+                includingPropertiesForKeys: [.fileSizeKey],
+                options: [.skipsHiddenFiles]
+            ) {
+                var totalBytes: Int64 = 0
+                var cnt = 0
+                for u in urls where u.pathExtension.lowercased() == "caf" {
+                    cnt += 1
+                    if let sz = (try? u.resourceValues(forKeys: [.fileSizeKey]))?.fileSize {
+                        totalBytes += Int64(sz)
+                    }
+                }
+                fileCount = cnt
+                sizeMB = Double(totalBytes) / (1024.0 * 1024.0)
+            }
+        }
+
+        return DiagnosticSnapshot(
+            activeJobCount: activeCount,
+            indexedStemCount: stemCount,
+            errorCount: errCount,
+            dfnModelLoadedInRAM: dfnLoaded,
+            isDownloading: downloading,
+            downloadProgress: dlProg,
+            downloadError: dlErr,
+            diskFileCount: fileCount,
+            cacheSizeMB: sizeMB,
+            recentErrors: errList
+        )
+    }
+
     // MARK: - Internal Job Orchestration
 
     private func startOrJoinJob(

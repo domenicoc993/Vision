@@ -187,7 +187,9 @@ public final class VisionLUTCompositor: NSObject, AVVideoCompositing, @unchecked
         viewportRect: CGRect,
         gradedSources: [CMPersistentTrackID: (image: CIImage, size: CGSize, seg: VisionLUTInstruction.ClipTransformSegment)],
         lutParams: LUTParameters?,
-        isOfflineExport: Bool
+        isOfflineExport: Bool,
+        perfStabMs: inout Double,
+        perfStabApplied: inout Bool
     ) -> CIImage {
         var pane = CIImage(color: CIColor.black).cropped(to: viewportRect)
         let lw = max(1.0, logicalSize.width)
@@ -221,6 +223,7 @@ public final class VisionLUTCompositor: NSObject, AVVideoCompositing, @unchecked
                 ? seg.stabilization
                 : LiveStabilizationEngine.shared.resolvedStabilization(for: seg.clipID, fallback: seg.stabilization)
             if stab.isActive {
+                let stabT0 = CFAbsoluteTimeGetCurrent()
                 let elapsedTL = max(0.0, CMTimeGetSeconds(CMTimeSubtract(compTime, seg.start)))
                 let speedFactor = seg.speed > 0.0 ? seg.speed : 1.0
                 let srcTimeSec = seg.sourceInSeconds + elapsedTL * speedFactor
@@ -251,7 +254,9 @@ public final class VisionLUTCompositor: NSObject, AVVideoCompositing, @unchecked
                     visibleSourceRect: visibleSourceRect
                 ) {
                     img = StabilizationWarpProcessor.apply(warp: warp, to: img)
+                    perfStabApplied = true
                 }
+                perfStabMs += (CFAbsoluteTimeGetCurrent() - stabT0) * 1000.0
             }
 
             // 1. Crop percentuale in spazio upright (senza spostare il centro geometrico, stile Resolve)
@@ -348,6 +353,7 @@ public final class VisionLUTCompositor: NSObject, AVVideoCompositing, @unchecked
 
     internal static func renderRequest(_ asyncVideoCompositionRequest: AVAsynchronousVideoCompositionRequest) {
         autoreleasepool {
+            let reqStart = CFAbsoluteTimeGetCurrent()
             guard let instruction = asyncVideoCompositionRequest.videoCompositionInstruction as? VisionLUTInstruction else {
                 asyncVideoCompositionRequest.finishCancelledRequest()
                 return
@@ -373,6 +379,11 @@ public final class VisionLUTCompositor: NSObject, AVVideoCompositing, @unchecked
             let renderRect = CGRect(origin: .zero, size: renderSize)
             let compTime = asyncVideoCompositionRequest.compositionTime
 
+            var gradeMs: Double = 0.0
+            var gradeApplied = false
+            var stabLookupMs: Double = 0.0
+            var stabApplied = false
+
             // Decode + ACEScct grade + orientamento UNA sola volta per track (condiviso tra R1 e R2 in Dual View).
             var gradedSources: [CMPersistentTrackID: (image: CIImage, size: CGSize, seg: VisionLUTInstruction.ClipTransformSegment)] = [:]
             for layer in instruction.trackLayers {
@@ -394,7 +405,10 @@ public final class VisionLUTCompositor: NSObject, AVVideoCompositing, @unchecked
                     ? seg.colorGrade
                     : LUTEngine.shared.resolvedColorGrade(for: seg.clipID, fallback: seg.colorGrade)
                 if !resolvedGrade.isIdentity {
+                    let g0 = CFAbsoluteTimeGetCurrent()
                     srcImg = LUTEngine.applyGrade(resolvedGrade, to: srcImg).cropped(to: srcImg.extent)
+                    gradeMs += (CFAbsoluteTimeGetCurrent() - g0) * 1000.0
+                    gradeApplied = true
                 }
                 let oriented = Self.orientSourceImage(
                     srcImg,
@@ -417,7 +431,9 @@ public final class VisionLUTCompositor: NSObject, AVVideoCompositing, @unchecked
                     viewportRect: renderRect,
                     gradedSources: gradedSources,
                     lutParams: lutParams,
-                    isOfflineExport: isOfflineExport
+                    isOfflineExport: isOfflineExport,
+                    perfStabMs: &stabLookupMs,
+                    perfStabApplied: &stabApplied
                 )
                 composited = pane
                 scopeSource = (pane, renderRect)
@@ -431,7 +447,9 @@ public final class VisionLUTCompositor: NSObject, AVVideoCompositing, @unchecked
                     viewportRect: renderRect,
                     gradedSources: gradedSources,
                     lutParams: lutParams,
-                    isOfflineExport: isOfflineExport
+                    isOfflineExport: isOfflineExport,
+                    perfStabMs: &stabLookupMs,
+                    perfStabApplied: &stabApplied
                 )
                 composited = pane
                 scopeSource = (pane, renderRect)
@@ -450,7 +468,9 @@ public final class VisionLUTCompositor: NSObject, AVVideoCompositing, @unchecked
                     viewportRect: layout.primaryRect,
                     gradedSources: gradedSources,
                     lutParams: lutParams,
-                    isOfflineExport: isOfflineExport
+                    isOfflineExport: isOfflineExport,
+                    perfStabMs: &stabLookupMs,
+                    perfStabApplied: &stabApplied
                 )
                 let paneR2 = Self.renderPane(
                     instruction: instruction,
@@ -460,13 +480,17 @@ public final class VisionLUTCompositor: NSObject, AVVideoCompositing, @unchecked
                     viewportRect: layout.secondaryRect,
                     gradedSources: gradedSources,
                     lutParams: lutParams,
-                    isOfflineExport: isOfflineExport
+                    isOfflineExport: isOfflineExport,
+                    perfStabMs: &stabLookupMs,
+                    perfStabApplied: &stabApplied
                 )
                 composited = paneR2.composited(over: paneR1.composited(over: bg)).cropped(to: renderRect)
                 scopeSource = (paneR1, layout.primaryRect)
             }
 
+            let ciStart = CFAbsoluteTimeGetCurrent()
             LUTEngine.unColorManagedCIContext.render(composited, to: dstBuffer, bounds: renderRect, colorSpace: nil)
+            let ciRenderMs = (CFAbsoluteTimeGetCurrent() - ciStart) * 1000.0
             if isOfflineExport {
                 LUTEngine.applyRec709ExportColorAttachments(to: dstBuffer)
             } else {
@@ -474,6 +498,19 @@ public final class VisionLUTCompositor: NSObject, AVVideoCompositing, @unchecked
                 if VectorscopeEngine.shared.isVisible {
                     VectorscopeEngine.shared.submitFrame(ciImage: scopeSource.image, extent: scopeSource.extent)
                 }
+                let totalMs = (CFAbsoluteTimeGetCurrent() - reqStart) * 1000.0
+                DebugLogger.shared.recordCompositorFrame(DebugLogger.CompositorFrameSample(
+                    totalMs: totalMs,
+                    gradeMs: gradeMs,
+                    stabLookupMs: stabLookupMs,
+                    ciRenderMs: ciRenderMs,
+                    stabApplied: stabApplied,
+                    gradeApplied: gradeApplied,
+                    lutApplied: (lutParams != nil),
+                    dualView: (instruction.viewerMode == .both),
+                    width: Int(renderSize.width),
+                    height: Int(renderSize.height)
+                ))
             }
             asyncVideoCompositionRequest.finish(withComposedVideoFrame: dstBuffer)
         }
@@ -1105,7 +1142,25 @@ public final class CompositionEngine {
             videoComposition = vComp
         }
 
-        DebugLogger.shared.log("Composizione rigenerata in \(elapsedMs)ms (\(totalClipsCount) clip su timeline)", level: .playback)
+        let viActiveCount = model.audioTracks.filter(\.isEnabled).flatMap(\.clips).filter { $0.isEnabled && $0.voiceIsolation.isActive }.count
+        let viStemHitsCount = model.audioTracks.filter(\.isEnabled).flatMap(\.clips).filter { $0.isEnabled && $0.voiceIsolation.isActive && VoiceIsolationEngine.shared.cachedStem(for: $0) != nil }.count
+        let stabActiveCount = model.videoTracks.filter(\.isEnabled).flatMap(\.clips).filter { $0.isEnabled && $0.stabilization.isActive }.count
+        let videoClipsTotal = model.videoTracks.filter(\.isEnabled).reduce(0) { $0 + $1.clips.filter(\.isEnabled).count }
+        let audioClipsTotal = model.audioTracks.filter(\.isEnabled).reduce(0) { $0 + $1.clips.filter(\.isEnabled).count }
+        DebugLogger.shared.recordCompositionBuild(
+            totalMs: Double(elapsedMs),
+            videoClips: videoClipsTotal,
+            audioClips: audioClipsTotal,
+            viActiveClips: viActiveCount,
+            viStemHits: viStemHitsCount,
+            stabActiveClips: stabActiveCount,
+            viewerMode: effectiveMode.rawValue,
+            renderSize: overrideRenderSize ?? renderSize
+        )
+        DebugLogger.shared.log(
+            "Composizione rigenerata in \(elapsedMs)ms (\(totalClipsCount) clip | VI:\(viStemHitsCount)/\(viActiveCount) | STAB:\(stabActiveCount) | \(effectiveMode.rawValue))",
+            level: .playback
+        )
 
         return (composition, videoComposition, audioMix)
     }

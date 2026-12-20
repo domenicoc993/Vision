@@ -350,6 +350,58 @@ public final class VideoStabilizationEngine: @unchecked Sendable {
         postStateNotification(fingerprint: nil, analysisReady: false)
     }
 
+    public struct DiagnosticSnapshot: Sendable {
+        public let providerIdentifier: String
+        public let activeJobCount: Int
+        public let loadedTrackCount: Int
+        public let solvedCacheCount: Int
+        public let indexedFileCount: Int
+        public let errorCount: Int
+        public let cacheSizeMB: Double?
+        public let recentErrors: [String]
+    }
+
+    public func diagnosticSnapshot(includeDiskSize: Bool = false) -> DiagnosticSnapshot {
+        lock.lock()
+        let activeCount = activeTasks.count
+        let loadedCount = loadedTracks.count
+        let solvedCount = solvedCache.count
+        let indexedCount = diskIndex.values.reduce(0) { $0 + $1.count }
+        let errCount = lastErrors.count
+        let errList = Array(lastErrors.values.prefix(5))
+        lock.unlock()
+
+        let providerId = motionProvider.providerIdentifier
+        var sizeMB: Double? = nil
+        if includeDiskSize {
+            let fm = FileManager.default
+            if let urls = try? fm.contentsOfDirectory(
+                at: cacheDirectory,
+                includingPropertiesForKeys: [.fileSizeKey],
+                options: [.skipsHiddenFiles]
+            ) {
+                var totalBytes: Int64 = 0
+                for u in urls where u.pathExtension.lowercased() == "vstab" {
+                    if let sz = (try? u.resourceValues(forKeys: [.fileSizeKey]))?.fileSize {
+                        totalBytes += Int64(sz)
+                    }
+                }
+                sizeMB = Double(totalBytes) / (1024.0 * 1024.0)
+            }
+        }
+
+        return DiagnosticSnapshot(
+            providerIdentifier: providerId,
+            activeJobCount: activeCount,
+            loadedTrackCount: loadedCount,
+            solvedCacheCount: solvedCount,
+            indexedFileCount: indexedCount,
+            errorCount: errCount,
+            cacheSizeMB: sizeMB,
+            recentErrors: errList
+        )
+    }
+
     // MARK: - Internal Job Execution & Caching
 
     private func startOrJoinJob(

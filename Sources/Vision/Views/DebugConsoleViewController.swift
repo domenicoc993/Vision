@@ -10,7 +10,9 @@ public final class DebugConsoleViewController: NSViewController, NSTextFieldDele
     private let telemetryLabel = NSTextField(labelWithString: "In attesa di eventi...")
     private let searchField = NSTextField()
     private let clearSearchBtn = NSButton()
-    private let speedFilterBtn = FlatButton(title: "Solo Speed Editor")
+    private let speedFilterBtn = FlatButton(title: "Speed")
+    private let perfFilterBtn = FlatButton(title: "Perf/AI")
+    private let errorFilterBtn = FlatButton(title: "Errori")
     private let matchCountLabel = NSTextField(labelWithString: "")
     private let copyFilteredBtn = FlatButton(title: "Copia Log")
     private let copyReportBtn = FlatButton(title: "Copia Report")
@@ -18,6 +20,8 @@ public final class DebugConsoleViewController: NSViewController, NSTextFieldDele
     public var diagnosticProvider: (() -> String)?
     private var searchQuery: String = ""
     private var onlySpeedEditor: Bool = false
+    private var onlyPerfOrAI: Bool = false
+    private var onlyErrors: Bool = false
     private var logObserver: Any?
     private var stateObserver: Any?
 
@@ -156,9 +160,22 @@ public final class DebugConsoleViewController: NSViewController, NSTextFieldDele
         searchBar.addSubview(clearSearchBtn)
 
         speedFilterBtn.translatesAutoresizingMaskIntoConstraints = false
+        speedFilterBtn.toolTip = "Mostra solo log Speed Editor"
         speedFilterBtn.target = self
         speedFilterBtn.action = #selector(onToggleSpeedFilterClicked)
         searchBar.addSubview(speedFilterBtn)
+
+        perfFilterBtn.translatesAutoresizingMaskIntoConstraints = false
+        perfFilterBtn.toolTip = "Mostra solo log Performance, Compositor, Stabilizzazione e AI Audio"
+        perfFilterBtn.target = self
+        perfFilterBtn.action = #selector(onTogglePerfFilterClicked)
+        searchBar.addSubview(perfFilterBtn)
+
+        errorFilterBtn.translatesAutoresizingMaskIntoConstraints = false
+        errorFilterBtn.toolTip = "Mostra solo warning ed errori"
+        errorFilterBtn.target = self
+        errorFilterBtn.action = #selector(onToggleErrorFilterClicked)
+        searchBar.addSubview(errorFilterBtn)
 
         matchCountLabel.translatesAutoresizingMaskIntoConstraints = false
         matchCountLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .medium)
@@ -272,12 +289,22 @@ public final class DebugConsoleViewController: NSViewController, NSTextFieldDele
             clearSearchBtn.widthAnchor.constraint(equalToConstant: 18),
             clearSearchBtn.heightAnchor.constraint(equalToConstant: 18),
 
-            matchCountLabel.trailingAnchor.constraint(equalTo: speedFilterBtn.leadingAnchor, constant: -10),
+            matchCountLabel.trailingAnchor.constraint(equalTo: errorFilterBtn.leadingAnchor, constant: -10),
             matchCountLabel.centerYAnchor.constraint(equalTo: searchBar.centerYAnchor),
+
+            errorFilterBtn.trailingAnchor.constraint(equalTo: perfFilterBtn.leadingAnchor, constant: -6),
+            errorFilterBtn.centerYAnchor.constraint(equalTo: searchBar.centerYAnchor),
+            errorFilterBtn.widthAnchor.constraint(equalToConstant: 56),
+            errorFilterBtn.heightAnchor.constraint(equalToConstant: 22),
+
+            perfFilterBtn.trailingAnchor.constraint(equalTo: speedFilterBtn.leadingAnchor, constant: -6),
+            perfFilterBtn.centerYAnchor.constraint(equalTo: searchBar.centerYAnchor),
+            perfFilterBtn.widthAnchor.constraint(equalToConstant: 64),
+            perfFilterBtn.heightAnchor.constraint(equalToConstant: 22),
 
             speedFilterBtn.trailingAnchor.constraint(equalTo: searchBar.trailingAnchor, constant: -14),
             speedFilterBtn.centerYAnchor.constraint(equalTo: searchBar.centerYAnchor),
-            speedFilterBtn.widthAnchor.constraint(equalToConstant: 128),
+            speedFilterBtn.widthAnchor.constraint(equalToConstant: 60),
             speedFilterBtn.heightAnchor.constraint(equalToConstant: 22),
 
             searchDivider.topAnchor.constraint(equalTo: searchBar.bottomAnchor),
@@ -353,9 +380,7 @@ public final class DebugConsoleViewController: NSViewController, NSTextFieldDele
     }
 
     private func refreshHeaderTelemetry() {
-        let se = SpeedEditorManager.shared
-        let total = DebugLogger.shared.logs.count
-        telemetryLabel.stringValue = "SE: \(se.currentWheelMode.rawValue) (\(String(format: "%.2fx", se.wheelSensitivity))) • \(total) log"
+        telemetryLabel.stringValue = DebugLogger.shared.shortLiveTelemetry()
     }
 
     public func updateTelemetry(text: String) {
@@ -365,6 +390,24 @@ public final class DebugConsoleViewController: NSViewController, NSTextFieldDele
     private func entryMatchesFilter(_ entry: DebugLogger.LogEntry) -> Bool {
         if onlySpeedEditor && !entry.message.localizedCaseInsensitiveContains("SPEED") {
             return false
+        }
+        if onlyErrors && entry.level != .error && entry.level != .warning {
+            return false
+        }
+        if onlyPerfOrAI {
+            let isPerfOrAI = entry.level == .perf ||
+                entry.level == .playback ||
+                entry.message.localizedCaseInsensitiveContains("Stabilizz") ||
+                entry.message.localizedCaseInsensitiveContains("Isolamento") ||
+                entry.message.localizedCaseInsensitiveContains("DeepFilter") ||
+                entry.message.localizedCaseInsensitiveContains("VI") ||
+                entry.message.localizedCaseInsensitiveContains("STAB") ||
+                entry.message.localizedCaseInsensitiveContains("Export") ||
+                entry.message.localizedCaseInsensitiveContains("Composizione") ||
+                entry.message.localizedCaseInsensitiveContains("Frame")
+            if !isPerfOrAI {
+                return false
+            }
         }
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         if !q.isEmpty && !entry.formattedString.localizedCaseInsensitiveContains(q) {
@@ -444,6 +487,18 @@ public final class DebugConsoleViewController: NSViewController, NSTextFieldDele
     @objc private func onToggleSpeedFilterClicked() {
         onlySpeedEditor.toggle()
         speedFilterBtn.isAccentActive = onlySpeedEditor
+        reloadLogsFromBuffer()
+    }
+
+    @objc private func onTogglePerfFilterClicked() {
+        onlyPerfOrAI.toggle()
+        perfFilterBtn.isAccentActive = onlyPerfOrAI
+        reloadLogsFromBuffer()
+    }
+
+    @objc private func onToggleErrorFilterClicked() {
+        onlyErrors.toggle()
+        errorFilterBtn.isAccentActive = onlyErrors
         reloadLogsFromBuffer()
     }
 
