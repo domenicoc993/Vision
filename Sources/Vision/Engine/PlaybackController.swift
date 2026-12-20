@@ -461,11 +461,15 @@ public final class PlaybackController: NSObject {
                 player.pause()
             }
             currentPlaybackRate = 1.0
-            notifyPlaybackRateChanged(1.0)
+            DebugLogger.shared.measure("playback.notifyRate", thresholdMs: 25.0) {
+                notifyPlaybackRateChanged(1.0)
+            }
             if wasPlaying {
                 isPlaying = false
                 if !isSeekInProgress && !isLoadingItem {
-                    let exact = player.currentTime()
+                    let exact = DebugLogger.shared.measure("playback.currentTime", thresholdMs: 25.0) {
+                        player.currentTime()
+                    }
                     if exact.isValid && !CMTimeGetSeconds(exact).isNaN {
                         let dur = max(duration, CMTime(value: 1, timescale: 600))
                         let clamped = CMTimeClampToRange(exact, range: CMTimeRange(start: .zero, duration: dur))

@@ -1657,7 +1657,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner, NSDraggingSou
         }
 
         if !isVideo && clip.voiceIsolation.isActive && w > 40 {
-            let viState = VoiceIsolationEngine.shared.clipState(for: clip)
+            let viState = VoiceIsolationEngine.shared.badgeState(for: clip)
             let viText: String
             let viBg: CGColor
             switch viState {

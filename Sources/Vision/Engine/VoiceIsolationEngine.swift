@@ -173,6 +173,59 @@ public final class VoiceIsolationEngine: @unchecked Sendable {
         return .idle
     }
 
+    /// Lookup ultra-leggero in memoria per il badge in timeline (zero `fileExists()` durante lo scroll).
+    public func badgeState(for clip: TimelineClip) -> VoiceIsolationClipState {
+        let vi = clip.voiceIsolation
+        guard vi.isEnabled else { return .idle }
+
+        if let dlProg = modelDownloadProgress, vi.engine == .deepFilterNet3 {
+            return .downloadingModel(progress: dlProg)
+        }
+
+        let rawPath = clip.mediaItem.url.standardizedFileURL.path
+        let effPath = clip.mediaItem.effectiveURL.standardizedFileURL.path
+
+        lock.lock()
+        let cachedFP = fingerprintCache[rawPath]?.value ?? fingerprintCache[effPath]?.value
+        lock.unlock()
+
+        let fp: String
+        if let existing = cachedFP {
+            fp = existing
+        } else {
+            let url = sourceAudioURL(for: clip)
+            guard let computed = sourceFingerprint(for: url) else {
+                return .failed(message: "File sorgente non accessibile.")
+            }
+            fp = computed
+        }
+
+        let sIn = max(0.0, CMTimeGetSeconds(clip.sourceIn))
+        let sOut = max(sIn, CMTimeGetSeconds(clip.sourceOut))
+        let bucketKey = "\(fp)|\(vi.engine.rawValue)"
+
+        lock.lock()
+        defer { lock.unlock() }
+        if let stems = indexedStems[bucketKey],
+           let found = stems.first(where: { $0.rangeStartSeconds <= sIn + 0.02 && $0.rangeEndSeconds >= sOut - 0.02 }) {
+            return .ready(cacheURL: found.fileURL)
+        }
+        for (key, prog) in jobProgress where key.fingerprint == fp && key.engine == vi.engine {
+            if Double(key.startMs) / 1000.0 <= sIn + 0.02 && Double(key.endMs) / 1000.0 >= sOut - 0.02 {
+                return .processing(progress: prog)
+            }
+        }
+        if let err = lastErrors.first(where: { (key, _) in
+            key.fingerprint == fp &&
+            key.engine == vi.engine &&
+            Double(key.startMs) / 1000.0 <= sIn + 0.02 &&
+            Double(key.endMs) / 1000.0 >= sOut - 0.02
+        })?.value {
+            return .failed(message: err)
+        }
+        return .idle
+    }
+
     // MARK: - Background Processing
 
     /// Avvia in background la generazione dello stem isolato `.caf` (deduplicata per chiave cache).

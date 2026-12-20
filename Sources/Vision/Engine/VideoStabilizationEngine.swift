@@ -112,17 +112,32 @@ public final class VideoStabilizationEngine: @unchecked Sendable {
         return findCoveringTrack(fingerprint: fp, startSec: sIn, endSec: sOut, orientationKey: orientKey)?.track
     }
 
-    /// Lookup leggero in sola memoria per il badge timeline (zero I/O file e zero solver su main thread).
+    /// Lookup leggero in sola memoria per il badge timeline (zero `fileExists()` e zero solver su main thread).
     public func badgeState(for clip: TimelineClip) -> StabilizationClipState {
-        let url = sourceVideoURL(for: clip)
-        guard let fp = sourceFingerprint(for: url) else {
-            return .failed(message: "File sorgente non accessibile.")
+        let rawPath = clip.mediaItem.url.standardizedFileURL.path
+        let effPath = clip.mediaItem.effectiveURL.standardizedFileURL.path
+
+        lock.lock()
+        let cachedFP = fingerprintCache[rawPath]?.value ?? fingerprintCache[effPath]?.value
+        lock.unlock()
+
+        let fp: String
+        if let existing = cachedFP {
+            fp = existing
+        } else {
+            let url = sourceVideoURL(for: clip)
+            guard let computed = sourceFingerprint(for: url) else {
+                return .failed(message: "File sorgente non accessibile.")
+            }
+            fp = computed
         }
+
         let sIn = max(0.0, CMTimeGetSeconds(clip.sourceIn))
         let sOut = max(sIn, CMTimeGetSeconds(clip.sourceOut))
         let orientKey = orientationBucket(clip.orientation.radians)
 
         lock.lock()
+        defer { lock.unlock() }
         let urls = diskIndex[fp] ?? []
         for trackURL in urls {
             guard let parsed = parseFilename(trackURL) else { continue }
@@ -132,15 +147,10 @@ public final class VideoStabilizationEngine: @unchecked Sendable {
                 continue
             }
             let frameCount = loadedTracks[trackURL]?.frames.count ?? 0
-            lock.unlock()
-            if FileManager.default.fileExists(atPath: trackURL.path) {
-                return .ready(frameCount: frameCount, appliedZoom: 1.0)
-            }
-            lock.lock()
+            return .ready(frameCount: frameCount, appliedZoom: 1.0)
         }
         for (key, prog) in jobProgress where key.fingerprint == fp && key.orientationKey == orientKey {
             if Double(key.startMs) / 1000.0 <= sIn + 0.05 && Double(key.endMs) / 1000.0 >= sOut - 0.05 {
-                lock.unlock()
                 return .analyzing(progress: prog)
             }
         }
@@ -150,10 +160,8 @@ public final class VideoStabilizationEngine: @unchecked Sendable {
             Double(key.startMs) / 1000.0 <= sIn + 0.05 &&
             Double(key.endMs) / 1000.0 >= sOut - 0.05
         })?.value {
-            lock.unlock()
             return .failed(message: err)
         }
-        lock.unlock()
         return .idle
     }
 
