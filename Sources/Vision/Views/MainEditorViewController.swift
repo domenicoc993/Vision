@@ -290,6 +290,90 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         }
 
         NotificationCenter.default.addObserver(
+            forName: CloudSyncManager.syncStatusChangedNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let self = self else { return }
+            if let pid = note.userInfo?["projectId"] as? UUID, pid != EditorProject.shared.projectId {
+                return
+            }
+            guard CloudConfigStore.shared.isConfigured && CloudConfigStore.shared.isCloudSyncEnabled else { return }
+            let pid = EditorProject.shared.projectId
+            if CloudSyncManager.shared.isSyncing(projectId: pid) {
+                self.autosaveStatusLabel.stringValue = "● Sync Cloud..."
+                self.autosaveStatusLabel.textColor = NSColor.systemCyan.withAlphaComponent(0.9)
+            } else {
+                let state = CloudSyncManager.shared.syncState(forProjectId: pid, hasLocal: true)
+                let timeStr = Self.autosaveTimeFormatter.string(from: Date())
+                if case .synced = state {
+                    self.autosaveStatusLabel.stringValue = "● Salvato • ☁ (\(timeStr))"
+                    self.autosaveStatusLabel.textColor = NSColor.systemGreen.withAlphaComponent(0.85)
+                } else if case .conflict = state {
+                    self.autosaveStatusLabel.stringValue = "● ⚠ Conflitto Cloud"
+                    self.autosaveStatusLabel.textColor = .systemOrange
+                }
+            }
+        }
+
+        NotificationCenter.default.addObserver(
+            forName: CloudSyncManager.conflictDetectedNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let self = self,
+                  let info = note.userInfo?["conflict"] as? CloudConflictInfo,
+                  info.projectId == EditorProject.shared.projectId else { return }
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "Conflitto Cloud su '\(info.projectName)'"
+            alert.informativeText = "Un altro Mac ('\(info.remoteDevice.isEmpty ? "Altro Mac" : info.remoteDevice)') ha salvato la revisione \(info.remoteRevision) sul Cloud mentre lavoravi su questo progetto."
+            alert.addButton(withTitle: "Tieni la mia versione (sovrascrivi Cloud)")
+            alert.addButton(withTitle: "Scarica versione Cloud")
+            alert.addButton(withTitle: "Salva copia conflitto")
+
+            let handle: (NSApplication.ModalResponse) -> Void = { [weak self] resp in
+                guard let self = self else { return }
+                switch resp {
+                case .alertFirstButtonReturn:
+                    self.saveCurrentStateImmediately()
+                    Task.detached(priority: .userInitiated) {
+                        _ = try? await CloudSyncManager.shared.uploadProject(id: info.projectId, forceOverwrite: true)
+                    }
+                case .alertSecondButtonReturn:
+                    Task.detached(priority: .userInitiated) { [weak self] in
+                        if let doc = try? await CloudSyncManager.shared.downloadProject(id: info.projectId) {
+                            await MainActor.run {
+                                self?.switchToOpenedProject(doc, historyTitle: "Ripristinato da Cloud")
+                            }
+                        }
+                    }
+                case .alertThirdButtonReturn:
+                    var copyDoc = ProjectDocumentData(project: EditorProject.shared, mediaItems: self.mediaPoolVC.mediaItems)
+                    copyDoc.id = UUID()
+                    copyDoc.name = "\(copyDoc.name) (Conflitto locale)"
+                    copyDoc.updatedAt = Date()
+                    ProjectDatabase.shared.saveDocumentImmediately(copyDoc)
+                    Task.detached(priority: .userInitiated) { [weak self] in
+                        if let doc = try? await CloudSyncManager.shared.downloadProject(id: info.projectId) {
+                            await MainActor.run {
+                                self?.switchToOpenedProject(doc, historyTitle: "Ripristinato da Cloud")
+                            }
+                        }
+                    }
+                default:
+                    break
+                }
+            }
+
+            if let win = self.view.window {
+                alert.beginSheetModal(for: win, completionHandler: handle)
+            } else {
+                handle(alert.runModal())
+            }
+        }
+
+        NotificationCenter.default.addObserver(
             forName: NSNotification.Name("VisionProjectDidRename"),
             object: nil,
             queue: .main

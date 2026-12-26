@@ -8,8 +8,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.appearance = NSAppearance(named: .darkAqua)
+        _ = CloudSyncManager.shared
+        AppUpdateManager.shared.onWillRestartForUpdate = { [weak self] in
+            if let editor = self?.window?.contentViewController as? MainEditorViewController {
+                editor.saveCurrentStateImmediately()
+            }
+        }
         setupMainMenu()
         showStartupProjectManager()
+
+        if CloudConfigStore.shared.isConfigured && CloudConfigStore.shared.autoCheckUpdatesOnLaunch {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+                AppUpdateManager.shared.checkForUpdates(interactive: false, relativeTo: self?.window ?? self?.startupProjectManagerWC?.window)
+            }
+        }
     }
 
     private func showStartupProjectManager() {
@@ -99,6 +111,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.startupProjectManagerWC = nil
             self.openEditor(with: result.document)
         }
+    }
+
+    @objc func menuOpenCloudSettings() {
+        CloudSettingsDialog.show(relativeTo: window ?? startupProjectManagerWC?.window)
+    }
+
+    @objc func menuCheckForUpdates() {
+        AppUpdateManager.shared.checkForUpdates(interactive: true, relativeTo: window ?? startupProjectManagerWC?.window)
     }
 
     @objc func menuOpenProjectManager() {
@@ -199,6 +219,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         mainMenu.addItem(appMenuItem)
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "Informazioni su Vision", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(NSMenuItem.separator())
+        appMenu.addItem(withTitle: "Impostazioni Cloud & Sync...", action: #selector(menuOpenCloudSettings), keyEquivalent: ",")
+        appMenu.addItem(withTitle: "Verifica aggiornamenti...", action: #selector(menuCheckForUpdates), keyEquivalent: "")
         appMenu.addItem(NSMenuItem.separator())
         appMenu.addItem(withTitle: "Nascondi Vision", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         let hideOthersItem = NSMenuItem(title: "Nascondi altre", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")

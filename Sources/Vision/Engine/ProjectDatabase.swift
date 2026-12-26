@@ -560,6 +560,22 @@ public struct ProjectImportResult {
 }
 
 // MARK: - Project Record for Listing in Project Manager
+public struct ProjectCloudMeta: Codable, Sendable {
+    public var projectId: UUID
+    public var remoteRevision: Int
+    public var syncedHash: String
+    public var lastSyncedAt: Date
+    public var lastDevice: String
+
+    public init(projectId: UUID, remoteRevision: Int, syncedHash: String, lastSyncedAt: Date, lastDevice: String) {
+        self.projectId = projectId
+        self.remoteRevision = remoteRevision
+        self.syncedHash = syncedHash
+        self.lastSyncedAt = lastSyncedAt
+        self.lastDevice = lastDevice
+    }
+}
+
 public struct ProjectRecord: Identifiable {
     public let id: UUID
     public var name: String
@@ -640,6 +656,19 @@ public final class ProjectDatabase: @unchecked Sendable {
             selections_count INTEGER NOT NULL,
             project_json TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS cloud_sync_meta (
+            project_id TEXT PRIMARY KEY,
+            remote_revision INTEGER NOT NULL DEFAULT 0,
+            synced_hash TEXT NOT NULL DEFAULT '',
+            last_synced_at REAL NOT NULL DEFAULT 0,
+            last_device TEXT NOT NULL DEFAULT ''
+        );
+        CREATE TABLE IF NOT EXISTS local_proxy_paths (
+            project_id TEXT NOT NULL,
+            media_item_id TEXT NOT NULL,
+            proxy_path TEXT NOT NULL,
+            PRIMARY KEY (project_id, media_item_id)
+        );
         """
 
         if sqlite3_exec(db, createTableSQL, nil, nil, nil) != SQLITE_OK {
@@ -717,8 +746,9 @@ public final class ProjectDatabase: @unchecked Sendable {
         }
     }
 
-    private func upsertDocumentLocked(_ doc: ProjectDocumentData) {
+    private func upsertDocumentLocked(_ doc: ProjectDocumentData, notifyForCloudSync: Bool = true) {
         guard let db = self.db else { return }
+        saveLocalProxyPathsLocked(from: doc)
         guard let jsonData = try? JSONEncoder().encode(doc),
               let jsonString = String(data: jsonData, encoding: .utf8) else {
             return
@@ -771,10 +801,162 @@ public final class ProjectDatabase: @unchecked Sendable {
         }
         sqlite3_finalize(stmt)
 
+        let savedProjectId = doc.id
         DispatchQueue.main.async {
             EditorProject.shared.lastSavedAt = Date()
             NotificationCenter.default.post(name: NSNotification.Name("ProjectSavedRealtime"), object: nil)
+            if notifyForCloudSync {
+                NotificationCenter.default.post(
+                    name: NSNotification.Name("ProjectSavedLocallyForSync"),
+                    object: nil,
+                    userInfo: ["projectId": savedProjectId]
+                )
+            }
         }
+    }
+
+    // MARK: - Cloud Sync Metadata & Per-Machine Proxy Paths
+
+    public func getCloudMeta(for projectId: UUID) -> ProjectCloudMeta? {
+        var result: ProjectCloudMeta? = nil
+        dbQueue.sync {
+            guard db != nil else { return }
+            let sql = "SELECT project_id, remote_revision, synced_hash, last_synced_at, last_device FROM cloud_sync_meta WHERE project_id = ? LIMIT 1;"
+            var stmt: OpaquePointer?
+            if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+                sqlite3_bind_text(stmt, 1, (projectId.uuidString as NSString).utf8String, -1, nil)
+                if sqlite3_step(stmt) == SQLITE_ROW {
+                    let rev = Int(sqlite3_column_int(stmt, 1))
+                    let hash = sqlite3_column_text(stmt, 2).map { String(cString: $0) } ?? ""
+                    let ts = sqlite3_column_double(stmt, 3)
+                    let dev = sqlite3_column_text(stmt, 4).map { String(cString: $0) } ?? ""
+                    result = ProjectCloudMeta(
+                        projectId: projectId,
+                        remoteRevision: rev,
+                        syncedHash: hash,
+                        lastSyncedAt: Date(timeIntervalSince1970: ts),
+                        lastDevice: dev
+                    )
+                }
+            }
+            sqlite3_finalize(stmt)
+        }
+        return result
+    }
+
+    public func saveCloudMeta(_ meta: ProjectCloudMeta) {
+        dbQueue.sync {
+            saveCloudMetaLocked(meta)
+        }
+    }
+
+    private func saveCloudMetaLocked(_ meta: ProjectCloudMeta) {
+        guard let db = self.db else { return }
+        let sql = """
+        INSERT INTO cloud_sync_meta (project_id, remote_revision, synced_hash, last_synced_at, last_device)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(project_id) DO UPDATE SET
+            remote_revision = excluded.remote_revision,
+            synced_hash = excluded.synced_hash,
+            last_synced_at = excluded.last_synced_at,
+            last_device = excluded.last_device;
+        """
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            sqlite3_bind_text(stmt, 1, (meta.projectId.uuidString as NSString).utf8String, -1, nil)
+            sqlite3_bind_int(stmt, 2, Int32(meta.remoteRevision))
+            sqlite3_bind_text(stmt, 3, (meta.syncedHash as NSString).utf8String, -1, nil)
+            sqlite3_bind_double(stmt, 4, meta.lastSyncedAt.timeIntervalSince1970)
+            sqlite3_bind_text(stmt, 5, (meta.lastDevice as NSString).utf8String, -1, nil)
+            _ = sqlite3_step(stmt)
+        }
+        sqlite3_finalize(stmt)
+    }
+
+    public func deleteCloudMeta(for projectId: UUID) {
+        dbQueue.sync {
+            guard db != nil else { return }
+            let sql = "DELETE FROM cloud_sync_meta WHERE project_id = ?;"
+            var stmt: OpaquePointer?
+            if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+                sqlite3_bind_text(stmt, 1, (projectId.uuidString as NSString).utf8String, -1, nil)
+                _ = sqlite3_step(stmt)
+            }
+            sqlite3_finalize(stmt)
+        }
+    }
+
+    public func saveLocalProxyPaths(from doc: ProjectDocumentData) {
+        dbQueue.sync {
+            saveLocalProxyPathsLocked(from: doc)
+        }
+    }
+
+    private func saveLocalProxyPathsLocked(from doc: ProjectDocumentData) {
+        guard let db = self.db else { return }
+        let sql = """
+        INSERT INTO local_proxy_paths (project_id, media_item_id, proxy_path)
+        VALUES (?, ?, ?)
+        ON CONFLICT(project_id, media_item_id) DO UPDATE SET
+            proxy_path = excluded.proxy_path;
+        """
+        for item in doc.mediaItems {
+            guard let pPath = item.proxyURLPath, !pPath.isEmpty else { continue }
+            var stmt: OpaquePointer?
+            if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+                sqlite3_bind_text(stmt, 1, (doc.id.uuidString as NSString).utf8String, -1, nil)
+                sqlite3_bind_text(stmt, 2, (item.id.uuidString as NSString).utf8String, -1, nil)
+                sqlite3_bind_text(stmt, 3, (pPath as NSString).utf8String, -1, nil)
+                _ = sqlite3_step(stmt)
+            }
+            sqlite3_finalize(stmt)
+        }
+    }
+
+    private func applyLocalProxyPathsLocked(to doc: inout ProjectDocumentData) {
+        guard let db = self.db else { return }
+        let sql = "SELECT media_item_id, proxy_path FROM local_proxy_paths WHERE project_id = ?;"
+        var map: [String: String] = [:]
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            sqlite3_bind_text(stmt, 1, (doc.id.uuidString as NSString).utf8String, -1, nil)
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                if let mid = sqlite3_column_text(stmt, 0).map({ String(cString: $0) }),
+                   let pp = sqlite3_column_text(stmt, 1).map({ String(cString: $0) }) {
+                    map[mid] = pp
+                }
+            }
+        }
+        sqlite3_finalize(stmt)
+
+        for i in 0..<doc.mediaItems.count {
+            let mid = doc.mediaItems[i].id.uuidString
+            if let localPath = map[mid], FileManager.default.fileExists(atPath: localPath) {
+                doc.mediaItems[i].proxyURLPath = localPath
+            }
+        }
+    }
+
+    /// Salva un documento scaricato dal cloud applicando i percorsi proxy locali senza generare loop di upload.
+    @discardableResult
+    public func saveDocumentFromCloud(
+        _ doc: inout ProjectDocumentData,
+        remoteRevision: Int,
+        contentHash: String,
+        lastDevice: String
+    ) -> ProjectDocumentData {
+        dbQueue.sync {
+            applyLocalProxyPathsLocked(to: &doc)
+            upsertDocumentLocked(doc, notifyForCloudSync: false)
+            saveCloudMetaLocked(ProjectCloudMeta(
+                projectId: doc.id,
+                remoteRevision: remoteRevision,
+                syncedHash: contentHash,
+                lastSyncedAt: Date(),
+                lastDevice: lastDevice
+            ))
+        }
+        return doc
     }
 
     public func loadProjectDocument(id: UUID) -> ProjectDocumentData? {
@@ -919,6 +1101,13 @@ public final class ProjectDatabase: @unchecked Sendable {
                 }
                 sqlite3_finalize(stmt)
             }
+        }
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(
+                name: NSNotification.Name("ProjectSavedLocallyForSync"),
+                object: nil,
+                userInfo: ["projectId": id]
+            )
         }
     }
 

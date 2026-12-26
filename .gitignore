@@ -8,3 +8,5 @@ DerivedData/
 .swiftpm/
 scripts/style_dataset/output/
 scripts/smart_cull/output/
+Vision-macOS.zip
+*.dmg

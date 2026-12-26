@@ -27,12 +27,17 @@ public final class ProjectManagerWindowController: NSWindowController, NSTableVi
 
     private var allProjects: [ProjectRecord] = []
     private var filteredProjects: [ProjectRecord] = []
+    private var localProjectIds: Set<UUID> = []
+    private var cloudStateById: [UUID: CloudSyncState] = [:]
+    private var isFetchingCloudIndex: Bool = false
 
     private let searchBtn = IconActionButton(toolTip: "Cerca progetti", isToggleMode: true)
     private let searchField = NSTextField()
     private var searchWidthConstraint: NSLayoutConstraint!
     private var isSearchExpanded: Bool = false
 
+    private let cloudSyncBtn = IconActionButton(toolTip: "Sincronizza progetti Cloud", isToggleMode: false)
+    private let cloudSettingsBtn = IconActionButton(toolTip: "Impostazioni Cloud & Aggiornamenti", isToggleMode: false)
     private let importProjectBtn = IconActionButton(toolTip: "Importa Progetto (.visionproj)...", isToggleMode: false)
     private let exportProjectBtn = IconActionButton(toolTip: "Esporta Progetto Selezionato (.visionproj)...", isToggleMode: false)
     private let newProjectBtn = IconActionButton(toolTip: "Nuovo Progetto", isToggleMode: false)
@@ -40,16 +45,17 @@ public final class ProjectManagerWindowController: NSWindowController, NSTableVi
     private let scrollView = NSScrollView()
     private let emptyStateLabel = NSTextField(labelWithString: "")
     private let backupBtn = FlatButton(title: "Backup (3g)...")
+    private let cloudStatusLabel = NSTextField(labelWithString: "")
     private let openBtn = FlatButton(title: "Apri Progetto")
 
     public init() {
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 820, height: 500),
+            contentRect: NSRect(x: 0, y: 0, width: 960, height: 520),
             styleMask: [.titled, .closable, .resizable, .miniaturizable],
             backing: .buffered,
             defer: false
         )
-        win.minSize = NSSize(width: 680, height: 400)
+        win.minSize = NSSize(width: 740, height: 420)
         win.title = "Progetti — Vision"
         win.titlebarAppearsTransparent = true
         win.backgroundColor = NSColor(calibratedWhite: 0.085, alpha: 1.0)
@@ -58,7 +64,27 @@ public final class ProjectManagerWindowController: NSWindowController, NSTableVi
         super.init(window: win)
         win.delegate = self
         setupUI()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleCloudStatusChanged),
+            name: CloudSyncManager.syncStatusChangedNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleCloudStatusChanged),
+            name: CloudConfigStore.changedNotification,
+            object: nil
+        )
         reloadProjects()
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    @objc private func handleCloudStatusChanged() {
+        refreshMergedProjectList()
     }
 
     public required init?(coder: NSCoder) {
@@ -112,6 +138,22 @@ public final class ProjectManagerWindowController: NSWindowController, NSTableVi
         searchField.isHidden = true
         searchField.alphaValue = 0.0
         headerView.addSubview(searchField)
+
+        cloudSyncBtn.translatesAutoresizingMaskIntoConstraints = false
+        cloudSyncBtn.image = Lucide.template(.rotateCw, size: 15)
+        cloudSyncBtn.activeTintColor = .systemCyan
+        cloudSyncBtn.inactiveTintColor = NSColor(calibratedWhite: 0.78, alpha: 1.0)
+        cloudSyncBtn.target = self
+        cloudSyncBtn.action = #selector(onCloudSyncClicked)
+        headerView.addSubview(cloudSyncBtn)
+
+        cloudSettingsBtn.translatesAutoresizingMaskIntoConstraints = false
+        cloudSettingsBtn.image = Lucide.template(.settings2, size: 15)
+        cloudSettingsBtn.activeTintColor = .systemCyan
+        cloudSettingsBtn.inactiveTintColor = NSColor(calibratedWhite: 0.78, alpha: 1.0)
+        cloudSettingsBtn.target = self
+        cloudSettingsBtn.action = #selector(onCloudSettingsClicked)
+        headerView.addSubview(cloudSettingsBtn)
 
         importProjectBtn.translatesAutoresizingMaskIntoConstraints = false
         importProjectBtn.image = Lucide.template(.download, size: 15)
@@ -178,6 +220,12 @@ public final class ProjectManagerWindowController: NSWindowController, NSTableVi
         backupBtn.action = #selector(onBackupsClicked)
         bottomBar.addSubview(backupBtn)
 
+        cloudStatusLabel.translatesAutoresizingMaskIntoConstraints = false
+        cloudStatusLabel.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        cloudStatusLabel.textColor = NSColor(calibratedWhite: 0.58, alpha: 1.0)
+        cloudStatusLabel.lineBreakMode = .byTruncatingTail
+        bottomBar.addSubview(cloudStatusLabel)
+
         openBtn.translatesAutoresizingMaskIntoConstraints = false
         openBtn.image = Lucide.template(.play, size: 13)
         openBtn.imagePosition = .imageLeading
@@ -209,6 +257,16 @@ public final class ProjectManagerWindowController: NSWindowController, NSTableVi
             searchField.leadingAnchor.constraint(equalTo: searchBtn.trailingAnchor, constant: 6),
             searchField.centerYAnchor.constraint(equalTo: headerView.centerYAnchor),
             searchWidthConstraint,
+
+            cloudSettingsBtn.trailingAnchor.constraint(equalTo: cloudSyncBtn.leadingAnchor, constant: -6),
+            cloudSettingsBtn.centerYAnchor.constraint(equalTo: headerView.centerYAnchor),
+            cloudSettingsBtn.widthAnchor.constraint(equalToConstant: 28),
+            cloudSettingsBtn.heightAnchor.constraint(equalToConstant: 28),
+
+            cloudSyncBtn.trailingAnchor.constraint(equalTo: exportProjectBtn.leadingAnchor, constant: -6),
+            cloudSyncBtn.centerYAnchor.constraint(equalTo: headerView.centerYAnchor),
+            cloudSyncBtn.widthAnchor.constraint(equalToConstant: 28),
+            cloudSyncBtn.heightAnchor.constraint(equalToConstant: 28),
 
             exportProjectBtn.trailingAnchor.constraint(equalTo: importProjectBtn.leadingAnchor, constant: -6),
             exportProjectBtn.centerYAnchor.constraint(equalTo: headerView.centerYAnchor),
@@ -247,6 +305,10 @@ public final class ProjectManagerWindowController: NSWindowController, NSTableVi
             backupBtn.centerYAnchor.constraint(equalTo: bottomBar.centerYAnchor),
             backupBtn.widthAnchor.constraint(equalToConstant: 146),
             backupBtn.heightAnchor.constraint(equalToConstant: 28),
+
+            cloudStatusLabel.leadingAnchor.constraint(equalTo: backupBtn.trailingAnchor, constant: 14),
+            cloudStatusLabel.centerYAnchor.constraint(equalTo: bottomBar.centerYAnchor),
+            cloudStatusLabel.trailingAnchor.constraint(lessThanOrEqualTo: openBtn.leadingAnchor, constant: -12),
 
             openBtn.trailingAnchor.constraint(equalTo: bottomBar.trailingAnchor, constant: -14),
             openBtn.centerYAnchor.constraint(equalTo: bottomBar.centerYAnchor),
@@ -292,13 +354,100 @@ public final class ProjectManagerWindowController: NSWindowController, NSTableVi
 
         let colDate = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("Date"))
         colDate.title = "Ultima Modifica"
-        colDate.width = 140
+        colDate.width = 135
         tableView.addTableColumn(colDate)
+
+        let colCloud = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("Cloud"))
+        colCloud.title = "Cloud"
+        colCloud.width = 155
+        tableView.addTableColumn(colCloud)
     }
 
     public func reloadProjects() {
-        allProjects = ProjectDatabase.shared.getAllProjects()
+        refreshMergedProjectList()
+        guard CloudConfigStore.shared.isConfigured && !isFetchingCloudIndex else { return }
+        isFetchingCloudIndex = true
+        cloudStatusLabel.stringValue = "Controllo progetti Cloud..."
+        Task.detached(priority: .utility) { [weak self] in
+            defer {
+                Task { @MainActor in self?.isFetchingCloudIndex = false }
+            }
+            do {
+                _ = try await CloudSyncManager.shared.fetchRemoteIndex()
+            } catch {
+                await MainActor.run {
+                    self?.cloudStatusLabel.stringValue = "Offline (Cloud non raggiungibile)"
+                    self?.cloudStatusLabel.textColor = .systemOrange
+                }
+            }
+        }
+    }
+
+    private func refreshMergedProjectList() {
+        let locals = ProjectDatabase.shared.getAllProjects()
+        localProjectIds = Set(locals.map(\.id))
+        var mergedById: [UUID: ProjectRecord] = [:]
+        for l in locals { mergedById[l.id] = l }
+
+        let remotes = CloudSyncManager.shared.remoteIndexById
+        for (rid, r) in remotes {
+            if mergedById[rid] == nil {
+                mergedById[rid] = r.toProjectRecord()
+            }
+        }
+
+        allProjects = mergedById.values.sorted { $0.updatedAt > $1.updatedAt }
+        var states: [UUID: CloudSyncState] = [:]
+        for rec in allProjects {
+            states[rec.id] = CloudSyncManager.shared.syncState(
+                forProjectId: rec.id,
+                hasLocal: localProjectIds.contains(rec.id)
+            )
+        }
+        cloudStateById = states
+
+        if !CloudConfigStore.shared.isConfigured {
+            cloudStatusLabel.stringValue = "Cloud non configurato (clicca ⚙ in alto)"
+            cloudStatusLabel.textColor = NSColor(calibratedWhite: 0.55, alpha: 1.0)
+        } else if let last = CloudSyncManager.shared.lastSyncDate {
+            let f = DateFormatter()
+            f.dateFormat = "HH:mm"
+            cloudStatusLabel.stringValue = "☁ Cloud connesso • \(remotes.count) progetti (\(f.string(from: last)))"
+            cloudStatusLabel.textColor = NSColor.systemGreen.withAlphaComponent(0.85)
+        } else {
+            cloudStatusLabel.stringValue = "☁ Cloud pronto"
+            cloudStatusLabel.textColor = NSColor(calibratedWhite: 0.65, alpha: 1.0)
+        }
+
         applyFilter()
+    }
+
+    @objc private func onCloudSyncClicked() {
+        guard CloudConfigStore.shared.isConfigured else {
+            CloudSettingsDialog.show(relativeTo: window)
+            return
+        }
+        cloudStatusLabel.stringValue = "Sincronizzazione progetti in corso..."
+        cloudStatusLabel.textColor = .systemCyan
+        cloudSyncBtn.isEnabled = false
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let stats = await CloudSyncManager.shared.syncAllProjects()
+            await MainActor.run {
+                self?.cloudSyncBtn.isEnabled = true
+                self?.refreshMergedProjectList()
+                if stats.errors > 0 {
+                    self?.cloudStatusLabel.stringValue = "Sync parziale: \(stats.errors) errori"
+                    self?.cloudStatusLabel.textColor = .systemOrange
+                } else {
+                    self?.cloudStatusLabel.stringValue = "✓ Sync OK (inviati: \(stats.uploaded), conflitti: \(stats.conflicts))"
+                    self?.cloudStatusLabel.textColor = stats.conflicts > 0 ? .systemOrange : .systemGreen
+                }
+            }
+        }
+    }
+
+    @objc private func onCloudSettingsClicked() {
+        CloudSettingsDialog.show(relativeTo: window)
     }
 
     private func applyFilter() {
@@ -400,22 +549,39 @@ public final class ProjectManagerWindowController: NSWindowController, NSTableVi
 
         let backupCount = ProjectBackupManager.shared.backupCount(for: p.id)
         let backupTitle = backupCount > 0 ? "Cronologia Backup (\(backupCount))..." : "Cronologia Backup (3 giorni)..."
+        let isLocal = localProjectIds.contains(p.id)
+        let hasRemote = CloudSyncManager.shared.remoteIndexById[p.id] != nil
 
-        let items: [VisionMenuItem] = [
+        var items: [VisionMenuItem] = [
             .action(title: "Apri Progetto", icon: .play, iconColor: .systemCyan) { [weak self] in
                 self?.openProject(at: row)
             },
-            .action(title: backupTitle, icon: .history, iconColor: .systemCyan) { [weak self] in
+            .action(title: backupTitle, icon: .history, iconColor: .systemCyan, isEnabled: isLocal) { [weak self] in
                 self?.showBackups(at: row)
-            },
+            }
+        ]
+        if CloudConfigStore.shared.isConfigured {
+            items.append(.separator)
+            if isLocal {
+                items.append(.action(title: "Carica su Cloud", icon: .share, iconColor: .systemCyan) { [weak self] in
+                    self?.manualUploadProject(id: p.id)
+                })
+            }
+            if hasRemote {
+                items.append(.action(title: "Scarica ultima versione Cloud", icon: .download, iconColor: .systemCyan) { [weak self] in
+                    self?.manualDownloadProject(id: p.id, openAfter: false)
+                })
+            }
+        }
+        items.append(contentsOf: [
             .separator,
-            .action(title: "Rinomina", icon: .pencil) { [weak self] in
+            .action(title: "Rinomina", icon: .pencil, isEnabled: isLocal) { [weak self] in
                 self?.renameProject(at: row)
             },
-            .action(title: "Duplica", icon: .copy) { [weak self] in
+            .action(title: "Duplica", icon: .copy, isEnabled: isLocal) { [weak self] in
                 self?.duplicateProject(at: row)
             },
-            .action(title: "Esporta Progetto (.visionproj)...", icon: .share, iconColor: .systemCyan) { [weak self] in
+            .action(title: "Esporta Progetto (.visionproj)...", icon: .share, iconColor: .systemCyan, isEnabled: isLocal) { [weak self] in
                 self?.exportProject(at: row)
             },
             .separator,
@@ -427,7 +593,7 @@ public final class ProjectManagerWindowController: NSWindowController, NSTableVi
             ) { [weak self] in
                 self?.deleteProject(at: row)
             }
-        ]
+        ])
         VisionMenu(items: items).show(for: event, in: tableView)
     }
 
@@ -474,10 +640,119 @@ public final class ProjectManagerWindowController: NSWindowController, NSTableVi
     private func openProject(at row: Int) {
         guard row >= 0 && row < filteredProjects.count else { return }
         let targetRecord = filteredProjects[row]
+        let state = cloudStateById[targetRecord.id] ?? .localOnly
+
+        switch state {
+        case .cloudOnly, .remoteNewer:
+            manualDownloadProject(id: targetRecord.id, openAfter: true)
+            return
+        case .conflict(let remoteRev, let remoteDevice):
+            promptConflictResolution(projectId: targetRecord.id, projectName: targetRecord.name, remoteRev: remoteRev, remoteDevice: remoteDevice)
+            return
+        default:
+            break
+        }
 
         if let doc = ProjectDatabase.shared.loadProjectDocument(id: targetRecord.id) {
             onOpenProject?(doc)
             closeModal(didOpenProject: true)
+        }
+    }
+
+    private func manualUploadProject(id: UUID) {
+        cloudStatusLabel.stringValue = "Caricamento su Cloud..."
+        cloudStatusLabel.textColor = .systemCyan
+        Task.detached(priority: .userInitiated) { [weak self] in
+            do {
+                _ = try await CloudSyncManager.shared.uploadProject(id: id, forceOverwrite: false)
+                await MainActor.run {
+                    self?.refreshMergedProjectList()
+                }
+            } catch CloudSyncError.conflict(let info) {
+                await MainActor.run {
+                    self?.promptConflictResolution(
+                        projectId: info.projectId,
+                        projectName: info.projectName,
+                        remoteRev: info.remoteRevision,
+                        remoteDevice: info.remoteDevice
+                    )
+                }
+            } catch {
+                await MainActor.run {
+                    self?.cloudStatusLabel.stringValue = "✕ Upload fallito: \(error.localizedDescription)"
+                    self?.cloudStatusLabel.textColor = .systemRed
+                }
+            }
+        }
+    }
+
+    private func manualDownloadProject(id: UUID, openAfter: Bool) {
+        openBtn.isEnabled = false
+        cloudStatusLabel.stringValue = "Download progetto da Cloud..."
+        cloudStatusLabel.textColor = .systemCyan
+        Task.detached(priority: .userInitiated) { [weak self] in
+            do {
+                let doc = try await CloudSyncManager.shared.downloadProject(id: id)
+                await MainActor.run {
+                    self?.openBtn.isEnabled = true
+                    self?.refreshMergedProjectList()
+                    if openAfter {
+                        self?.onOpenProject?(doc)
+                        self?.closeModal(didOpenProject: true)
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    self?.openBtn.isEnabled = true
+                    self?.cloudStatusLabel.stringValue = "✕ Download fallito: \(error.localizedDescription)"
+                    self?.cloudStatusLabel.textColor = .systemRed
+                }
+            }
+        }
+    }
+
+    private func promptConflictResolution(projectId: UUID, projectName: String, remoteRev: Int, remoteDevice: String) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Conflitto Cloud su '\(projectName)'"
+        alert.informativeText = "Esiste una versione più recente sul Cloud (rev \(remoteRev), salvata da '\(remoteDevice.isEmpty ? "Altro Mac" : remoteDevice)').\nCome vuoi procedere?"
+        alert.addButton(withTitle: "Scarica versione Cloud")
+        alert.addButton(withTitle: "Tieni la mia (sovrascrivi Cloud)")
+        alert.addButton(withTitle: "Salva copia conflitto")
+
+        let handle: (NSApplication.ModalResponse) -> Void = { [weak self] resp in
+            guard let self = self else { return }
+            switch resp {
+            case .alertFirstButtonReturn:
+                self.manualDownloadProject(id: projectId, openAfter: true)
+            case .alertSecondButtonReturn:
+                Task.detached(priority: .userInitiated) { [weak self] in
+                    _ = try? await CloudSyncManager.shared.uploadProject(id: projectId, forceOverwrite: true)
+                    await MainActor.run {
+                        self?.refreshMergedProjectList()
+                        if let doc = ProjectDatabase.shared.loadProjectDocument(id: projectId) {
+                            self?.onOpenProject?(doc)
+                            self?.closeModal(didOpenProject: true)
+                        }
+                    }
+                }
+            case .alertThirdButtonReturn:
+                if var localDoc = ProjectDatabase.shared.loadProjectDocument(id: projectId) {
+                    localDoc.id = UUID()
+                    localDoc.name = "\(localDoc.name) (Conflitto locale)"
+                    localDoc.updatedAt = Date()
+                    ProjectDatabase.shared.saveDocumentImmediately(localDoc)
+                }
+                self.manualDownloadProject(id: projectId, openAfter: true)
+            default:
+                break
+            }
+        }
+
+        if let win = window {
+            alert.beginSheetModal(for: win, completionHandler: handle)
+        } else {
+            handle(alert.runModal())
         }
     }
 
@@ -624,12 +899,22 @@ public final class ProjectManagerWindowController: NSWindowController, NSTableVi
                 guard let self = self else { return }
                 if response == .alertFirstButtonReturn {
                     ProjectDatabase.shared.deleteProject(id: p.id)
+                    if CloudConfigStore.shared.isConfigured {
+                        Task.detached(priority: .utility) {
+                            await CloudSyncManager.shared.deleteRemoteProject(id: p.id)
+                        }
+                    }
                     self.reloadProjects()
                 }
             }
         } else {
             if alert.runModal() == .alertFirstButtonReturn {
                 ProjectDatabase.shared.deleteProject(id: p.id)
+                if CloudConfigStore.shared.isConfigured {
+                    Task.detached(priority: .utility) {
+                        await CloudSyncManager.shared.deleteRemoteProject(id: p.id)
+                    }
+                }
                 reloadProjects()
             }
         }
@@ -745,6 +1030,35 @@ public final class ProjectManagerWindowController: NSWindowController, NSTableVi
             cell?.textField?.stringValue = p.formattedDate
             cell?.textField?.textColor = NSColor.tertiaryLabelColor
             cell?.textField?.font = NSFont.systemFont(ofSize: 11)
+
+        case "Cloud":
+            let state = cloudStateById[p.id] ?? .localOnly
+            let remoteDev = CloudSyncManager.shared.remoteIndexById[p.id]?.last_device ?? ""
+            let shortDev = remoteDev.isEmpty ? "" : " (\(remoteDev))"
+            switch state {
+            case .synced:
+                cell?.textField?.stringValue = "☁ Sincronizzato"
+                cell?.textField?.textColor = .systemGreen
+            case .localChanges:
+                cell?.textField?.stringValue = "↑ Modifiche locali"
+                cell?.textField?.textColor = .systemCyan
+            case .localOnly:
+                cell?.textField?.stringValue = "Solo locale"
+                cell?.textField?.textColor = NSColor.tertiaryLabelColor
+            case .cloudOnly:
+                cell?.textField?.stringValue = "↓ Da scaricare\(shortDev)"
+                cell?.textField?.textColor = .systemCyan
+            case .remoteNewer:
+                cell?.textField?.stringValue = "↓ Nuova ver.\(shortDev)"
+                cell?.textField?.textColor = .systemYellow
+            case .conflict:
+                cell?.textField?.stringValue = "⚠ Conflitto\(shortDev)"
+                cell?.textField?.textColor = .systemOrange
+            case .syncing:
+                cell?.textField?.stringValue = "Sincronizzo..."
+                cell?.textField?.textColor = .systemCyan
+            }
+            cell?.textField?.font = NSFont.systemFont(ofSize: 11, weight: .medium)
 
         default:
             break
