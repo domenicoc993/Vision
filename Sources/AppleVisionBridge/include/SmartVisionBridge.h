@@ -36,7 +36,17 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) double faceH;
 @end
 
+@interface VisionBridgeOrientationResult : NSObject
+@property (nonatomic, assign) double vote0;
+@property (nonatomic, assign) double vote90;
+@property (nonatomic, assign) double vote180;
+@property (nonatomic, assign) double vote270;
+@property (nonatomic, assign) NSInteger faceCount;
+@property (nonatomic, assign) NSInteger poseCount;
+@end
+
 BOOL VisionBridgeSupportsAestheticsAPI(void);
+VisionBridgeOrientationResult *VisionBridgeDetectFrameOrientation(CVPixelBufferRef pixelBuffer);
 VisionBridgePrimaryResult *VisionBridgeAnalyzePrimary(CVPixelBufferRef pixelBuffer);
 VisionBridgeFaceResult *VisionBridgeDetectFaces(CVPixelBufferRef pixelBuffer);
 BOOL VisionBridgeFeaturePrintDistance(id a, id b, double *outDistance);

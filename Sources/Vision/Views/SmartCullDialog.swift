@@ -4,37 +4,15 @@ import Foundation
 import UniformTypeIdentifiers
 
 public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
-    public enum InitialMode: Int {
-        case generate = 0
-        case compare = 1
-    }
-
     private static var activeDialogs: [ObjectIdentifier: SmartCullDialog] = [:]
 
     private let inputs: [SmartCullInputClip]
     private let sourceLabel: String
     private let sourceFormat: TimelineFormat?
-    private let onSelectionCreated: ((TimelineModel, TimelineModel?, SmartCullReport) -> Void)?
+    private let onSelectionCreated: ((TimelineModel, TimelineModel?, SmartCullReport, [UUID: ClipOrientation]) -> Void)?
 
     private var runTask: Task<Void, Never>?
     private var lastReport: SmartCullReport?
-    private var lastCreatedTimelineId: UUID?
-    private var loadedExternalReport: SmartCullReport?
-    private var lastComparison: SmartCullComparisonResult?
-    private var compareTimelineOptions: [TimelineModel] = []
-    private var preselectedCompareAIId: UUID?
-
-    // Header
-    private let modeSegment = NSSegmentedControl(
-        labels: ["Genera Selezione AI", "Confronta AI vs Manuale"],
-        trackingMode: .selectOne,
-        target: nil,
-        action: nil
-    )
-
-    // Mode Containers
-    private let generateContainer = NSView()
-    private let compareContainer = NSView()
 
     // Generate Controls
     private let sourceSummaryLabel = NSTextField(wrappingLabelWithString: "")
@@ -47,8 +25,9 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
     private let dedupPopUp = VisionDropdownButton()
     private let lutModePopUp = VisionDropdownButton()
     private let rejectedScopePopUp = VisionDropdownButton()
+    private let autoOrientCheckbox = NSButton(checkboxWithTitle: "Rileva e correggi orientamento (clip e spezzoni)", target: nil, action: nil)
     private let useProxyCheckbox = NSButton(checkboxWithTitle: "Usa Proxy se disponibili (molto più veloce)", target: nil, action: nil)
-    private let bestMomentCheckbox = NSButton(checkboxWithTitle: "Assegna priorità Best Moment (P1 / P2 / P3)", target: nil, action: nil)
+    private let bestMomentCheckbox = NSButton(checkboxWithTitle: "Assegna priorità Best Moment (1 OK / 2 Buona / 3 Eccellente)", target: nil, action: nil)
     private let markersCheckbox = NSButton(checkboxWithTitle: "Aggiungi marcatori picco AI (M)", target: nil, action: nil)
     private let audioCheckbox = NSButton(checkboxWithTitle: "Conserva audio collegato (A1)", target: nil, action: nil)
     private let progressBar = NSProgressIndicator()
@@ -57,19 +36,7 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
     private let generateSummaryText = NSTextView()
     private let cancelBtn = FlatButton(title: "Chiudi")
     private let exportReportBtn = FlatButton(title: "Esporta Report JSON...")
-    private let openCompareBtn = FlatButton(title: "Confronta con Manuale")
     private let startBtn = FlatButton(title: "Avvia Selezione AI")
-
-    // Compare Controls
-    private let aiTimelinePopUp = VisionDropdownButton()
-    private let manualTimelinePopUp = VisionDropdownButton()
-    private let reportStatusLabel = NSTextField(labelWithString: "")
-    private let loadReportBtn = FlatButton(title: "Carica Report JSON...")
-    private let compareScroll = NSScrollView()
-    private let compareText = NSTextView()
-    private let compareCloseBtn = FlatButton(title: "Chiudi")
-    private let exportComparisonBtn = FlatButton(title: "Esporta Confronto JSON...")
-    private let refreshComparisonBtn = FlatButton(title: "Aggiorna Confronto")
 
     private var totalRawInputSeconds: Double {
         inputs.reduce(0.0) { $0 + $1.durationSeconds }
@@ -84,18 +51,15 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
         sourceLabel: String,
         sourceFormat: TimelineFormat? = nil,
         defaultOutputName: String? = nil,
-        initialMode: InitialMode = .generate,
-        preselectedCompareAITimelineId: UUID? = nil,
-        onSelectionCreated: ((TimelineModel, TimelineModel?, SmartCullReport) -> Void)? = nil
+        onSelectionCreated: ((TimelineModel, TimelineModel?, SmartCullReport, [UUID: ClipOrientation]) -> Void)? = nil
     ) {
         self.inputs = inputs
         self.sourceLabel = sourceLabel
         self.sourceFormat = sourceFormat
-        self.preselectedCompareAIId = preselectedCompareAITimelineId
         self.onSelectionCreated = onSelectionCreated
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 640, height: 720),
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 700),
             styleMask: [.titled, .closable, .resizable],
             backing: .buffered,
             defer: false
@@ -112,9 +76,6 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
 
         setupUI()
         onCullModeChanged()
-        modeSegment.selectedSegment = initialMode.rawValue
-        updateVisibleMode()
-        reloadCompareTimelines()
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -135,45 +96,10 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
 
     private func setupUI() {
         guard let window = self.window else { return }
-        let root = NSView(frame: window.contentView!.bounds)
-        root.wantsLayer = true
-        root.layer?.backgroundColor = NSColor(calibratedWhite: 0.085, alpha: 1.0).cgColor
-        window.contentView = root
-
-        modeSegment.translatesAutoresizingMaskIntoConstraints = false
-        modeSegment.segmentStyle = .rounded
-        modeSegment.controlSize = .regular
-        modeSegment.target = self
-        modeSegment.action = #selector(onModeChanged)
-        root.addSubview(modeSegment)
-
-        generateContainer.translatesAutoresizingMaskIntoConstraints = false
-        compareContainer.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(generateContainer)
-        root.addSubview(compareContainer)
-
-        NSLayoutConstraint.activate([
-            modeSegment.topAnchor.constraint(equalTo: root.topAnchor, constant: 14),
-            modeSegment.centerXAnchor.constraint(equalTo: root.centerXAnchor),
-            modeSegment.widthAnchor.constraint(greaterThanOrEqualToConstant: 360),
-
-            generateContainer.topAnchor.constraint(equalTo: modeSegment.bottomAnchor, constant: 12),
-            generateContainer.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            generateContainer.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            generateContainer.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-
-            compareContainer.topAnchor.constraint(equalTo: modeSegment.bottomAnchor, constant: 12),
-            compareContainer.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            compareContainer.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            compareContainer.bottomAnchor.constraint(equalTo: root.bottomAnchor)
-        ])
-
-        setupGenerateUI()
-        setupCompareUI()
-    }
-
-    private func setupGenerateUI() {
-        let v = generateContainer
+        let v = NSView(frame: window.contentView!.bounds)
+        v.wantsLayer = true
+        v.layer?.backgroundColor = NSColor(calibratedWhite: 0.085, alpha: 1.0).cgColor
+        window.contentView = v
 
         // Source Info Card
         let card = NSView()
@@ -248,7 +174,7 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
         for mode in SmartCullMaxClipDuration.allCases {
             maxDurationPopUp.addItem(withTitle: mode.rawValue)
         }
-        maxDurationPopUp.selectItem(at: 3) // Intera porzione buona (default for Pulizia Tecnica)
+        maxDurationPopUp.selectItem(at: 3) // Intera porzione buona
         v.addSubview(maxDurationPopUp)
 
         let motionLbl = makeRowLabel("Movimento/Zoom:")
@@ -283,19 +209,19 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
         rejectedScopePopUp.selectItem(at: 2) // Tutti gli scarti (default)
         v.addSubview(rejectedScopePopUp)
 
-        let checkStack = NSStackView(views: [useProxyCheckbox, bestMomentCheckbox, markersCheckbox, audioCheckbox])
+        let checkStack = NSStackView(views: [autoOrientCheckbox, useProxyCheckbox, bestMomentCheckbox, markersCheckbox, audioCheckbox])
         checkStack.orientation = .vertical
         checkStack.alignment = .leading
         checkStack.spacing = 5
         checkStack.translatesAutoresizingMaskIntoConstraints = false
+        autoOrientCheckbox.state = .on
         useProxyCheckbox.state = .on
         bestMomentCheckbox.state = .on
         markersCheckbox.state = .on
         audioCheckbox.state = .on
-        useProxyCheckbox.font = NSFont.systemFont(ofSize: 11.5)
-        bestMomentCheckbox.font = NSFont.systemFont(ofSize: 11.5)
-        markersCheckbox.font = NSFont.systemFont(ofSize: 11.5)
-        audioCheckbox.font = NSFont.systemFont(ofSize: 11.5)
+        for cb in [autoOrientCheckbox, useProxyCheckbox, bestMomentCheckbox, markersCheckbox, audioCheckbox] {
+            cb.font = NSFont.systemFont(ofSize: 11.5)
+        }
         v.addSubview(checkStack)
 
         progressBar.translatesAutoresizingMaskIntoConstraints = false
@@ -314,7 +240,6 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
         v.addSubview(statusLabel)
 
         configureMonospacedTextView(scroll: generateSummaryScroll, textView: generateSummaryText)
-        generateSummaryText.string = "Al termine verrà creata una nuova Selezione con priorità P1 / P2 / P3 e salvato automaticamente il report diagnostico completo in:\n\(SmartCullReportStore.reportsDirectoryURL.path)"
         v.addSubview(generateSummaryScroll)
 
         cancelBtn.translatesAutoresizingMaskIntoConstraints = false
@@ -328,12 +253,6 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
         exportReportBtn.isEnabled = false
         v.addSubview(exportReportBtn)
 
-        openCompareBtn.translatesAutoresizingMaskIntoConstraints = false
-        openCompareBtn.target = self
-        openCompareBtn.action = #selector(onOpenCompareFromGenerateClicked)
-        openCompareBtn.isEnabled = false
-        v.addSubview(openCompareBtn)
-
         startBtn.translatesAutoresizingMaskIntoConstraints = false
         startBtn.isAccentActive = true
         startBtn.activeTintColor = .systemCyan
@@ -343,7 +262,7 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
         v.addSubview(startBtn)
 
         NSLayoutConstraint.activate([
-            card.topAnchor.constraint(equalTo: v.topAnchor, constant: 4),
+            card.topAnchor.constraint(equalTo: v.topAnchor, constant: 14),
             card.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: 18),
             card.trailingAnchor.constraint(equalTo: v.trailingAnchor, constant: -18),
 
@@ -448,114 +367,7 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
 
             startBtn.bottomAnchor.constraint(equalTo: v.bottomAnchor, constant: -14),
             startBtn.trailingAnchor.constraint(equalTo: v.trailingAnchor, constant: -18),
-            startBtn.heightAnchor.constraint(equalToConstant: 28),
-
-            openCompareBtn.bottomAnchor.constraint(equalTo: v.bottomAnchor, constant: -14),
-            openCompareBtn.trailingAnchor.constraint(equalTo: startBtn.leadingAnchor, constant: -8),
-            openCompareBtn.heightAnchor.constraint(equalToConstant: 28)
-        ])
-    }
-
-    private func setupCompareUI() {
-        let v = compareContainer
-
-        func makeLabel(_ text: String) -> NSTextField {
-            let l = NSTextField(labelWithString: text)
-            l.font = NSFont.systemFont(ofSize: 12, weight: .medium)
-            l.textColor = NSColor(calibratedWhite: 0.86, alpha: 1.0)
-            l.translatesAutoresizingMaskIntoConstraints = false
-            v.addSubview(l)
-            return l
-        }
-
-        let aiLbl = makeLabel("Selezione AI:")
-        aiTimelinePopUp.translatesAutoresizingMaskIntoConstraints = false
-        aiTimelinePopUp.onSelectionChanged = { [weak self] _, _ in
-            self?.loadedExternalReport = nil
-            self?.refreshComparison()
-        }
-        v.addSubview(aiTimelinePopUp)
-
-        let manualLbl = makeLabel("Selezione Manuale:")
-        manualTimelinePopUp.translatesAutoresizingMaskIntoConstraints = false
-        manualTimelinePopUp.onSelectionChanged = { [weak self] _, _ in
-            self?.refreshComparison()
-        }
-        v.addSubview(manualTimelinePopUp)
-
-        reportStatusLabel.translatesAutoresizingMaskIntoConstraints = false
-        reportStatusLabel.font = NSFont.systemFont(ofSize: 11, weight: .medium)
-        reportStatusLabel.textColor = NSColor(calibratedWhite: 0.72, alpha: 1.0)
-        reportStatusLabel.lineBreakMode = .byTruncatingMiddle
-        v.addSubview(reportStatusLabel)
-
-        loadReportBtn.translatesAutoresizingMaskIntoConstraints = false
-        loadReportBtn.target = self
-        loadReportBtn.action = #selector(onLoadExternalReportClicked)
-        v.addSubview(loadReportBtn)
-
-        configureMonospacedTextView(scroll: compareScroll, textView: compareText)
-        v.addSubview(compareScroll)
-
-        compareCloseBtn.translatesAutoresizingMaskIntoConstraints = false
-        compareCloseBtn.target = self
-        compareCloseBtn.action = #selector(onCancelOrCloseClicked)
-        v.addSubview(compareCloseBtn)
-
-        exportComparisonBtn.translatesAutoresizingMaskIntoConstraints = false
-        exportComparisonBtn.target = self
-        exportComparisonBtn.action = #selector(onExportComparisonClicked)
-        exportComparisonBtn.isEnabled = false
-        v.addSubview(exportComparisonBtn)
-
-        refreshComparisonBtn.translatesAutoresizingMaskIntoConstraints = false
-        refreshComparisonBtn.isAccentActive = true
-        refreshComparisonBtn.activeTintColor = .systemCyan
-        refreshComparisonBtn.target = self
-        refreshComparisonBtn.action = #selector(onRefreshComparisonClicked)
-        v.addSubview(refreshComparisonBtn)
-
-        NSLayoutConstraint.activate([
-            aiLbl.topAnchor.constraint(equalTo: v.topAnchor, constant: 10),
-            aiLbl.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: 20),
-            aiLbl.widthAnchor.constraint(equalToConstant: 128),
-
-            aiTimelinePopUp.centerYAnchor.constraint(equalTo: aiLbl.centerYAnchor),
-            aiTimelinePopUp.leadingAnchor.constraint(equalTo: aiLbl.trailingAnchor, constant: 10),
-            aiTimelinePopUp.trailingAnchor.constraint(equalTo: v.trailingAnchor, constant: -20),
-
-            manualLbl.topAnchor.constraint(equalTo: aiLbl.bottomAnchor, constant: 12),
-            manualLbl.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: 20),
-            manualLbl.widthAnchor.constraint(equalToConstant: 128),
-
-            manualTimelinePopUp.centerYAnchor.constraint(equalTo: manualLbl.centerYAnchor),
-            manualTimelinePopUp.leadingAnchor.constraint(equalTo: manualLbl.trailingAnchor, constant: 10),
-            manualTimelinePopUp.trailingAnchor.constraint(equalTo: v.trailingAnchor, constant: -20),
-
-            reportStatusLabel.topAnchor.constraint(equalTo: manualLbl.bottomAnchor, constant: 14),
-            reportStatusLabel.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: 20),
-            reportStatusLabel.trailingAnchor.constraint(equalTo: loadReportBtn.leadingAnchor, constant: -10),
-
-            loadReportBtn.centerYAnchor.constraint(equalTo: reportStatusLabel.centerYAnchor),
-            loadReportBtn.trailingAnchor.constraint(equalTo: v.trailingAnchor, constant: -20),
-            loadReportBtn.heightAnchor.constraint(equalToConstant: 24),
-
-            compareScroll.topAnchor.constraint(equalTo: reportStatusLabel.bottomAnchor, constant: 10),
-            compareScroll.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: 18),
-            compareScroll.trailingAnchor.constraint(equalTo: v.trailingAnchor, constant: -18),
-            compareScroll.bottomAnchor.constraint(equalTo: refreshComparisonBtn.topAnchor, constant: -12),
-
-            compareCloseBtn.bottomAnchor.constraint(equalTo: v.bottomAnchor, constant: -14),
-            compareCloseBtn.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: 18),
-            compareCloseBtn.heightAnchor.constraint(equalToConstant: 28),
-
-            refreshComparisonBtn.bottomAnchor.constraint(equalTo: v.bottomAnchor, constant: -14),
-            refreshComparisonBtn.trailingAnchor.constraint(equalTo: v.trailingAnchor, constant: -18),
-            refreshComparisonBtn.heightAnchor.constraint(equalToConstant: 28),
-
-            exportComparisonBtn.bottomAnchor.constraint(equalTo: v.bottomAnchor, constant: -14),
-            exportComparisonBtn.trailingAnchor.constraint(equalTo: refreshComparisonBtn.leadingAnchor, constant: -8),
-            exportComparisonBtn.heightAnchor.constraint(equalToConstant: 28)
+            startBtn.heightAnchor.constraint(equalToConstant: 28)
         ])
     }
 
@@ -586,13 +398,7 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
         scroll.documentView = textView
     }
 
-    // MARK: - Mode Switching & Helpers
-
-    private func updateVisibleMode() {
-        let isCompare = (modeSegment.selectedSegment == 1)
-        generateContainer.isHidden = isCompare
-        compareContainer.isHidden = !isCompare
-    }
+    // MARK: - Helpers
 
     private func selectedCullMode() -> SmartCullMode {
         let idx = max(0, min(SmartCullMode.allCases.count - 1, cullModePopUp.selectedIndex))
@@ -621,9 +427,9 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
         updateTargetRatioLabel()
         if !isRunning {
             if isTech {
-                generateSummaryText.string = "Modalità PULIZIA TECNICA: mantiene tutto il girato tecnicamente valido (rimuove teste/code sporche, strappi camera, riposizionamenti e clip fuori fuoco). Nessun taglio a durata fissa e nessuna deduplica.\n\nReport diagnostico salvato in:\n\(SmartCullReportStore.reportsDirectoryURL.path)"
+                generateSummaryText.string = "Modalità PULIZIA TECNICA: rileva prima l'orientamento di clip e spezzoni, poi mantiene tutto il girato tecnicamente valido (rimuove teste/code sporche, strappi camera, riposizionamenti e clip fuori fuoco) proteggendo volti e sorrisi.\n\nPriorità Best Moment: 1 = Clip OK, 2 = Clip Buona, 3 = Clip Eccellente, 4 = Da mantenere totale."
             } else {
-                generateSummaryText.string = "Modalità HIGHLIGHTS: applica prima il filtro tecnico calibrato, poi rimuove i doppioni visivi e seleziona i momenti migliori con priorità P1 / P2 / P3 fino alla durata obiettivo.\n\nReport diagnostico salvato in:\n\(SmartCullReportStore.reportsDirectoryURL.path)"
+                generateSummaryText.string = "Modalità HIGHLIGHTS: corregge orientamento e applica il filtro tecnico calibrato, poi rimuove i doppioni visivi e seleziona i momenti migliori (1 OK / 2 Buona / 3 Eccellente) fino alla durata obiettivo."
             }
         }
     }
@@ -656,6 +462,7 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
         dedupPopUp.isEnabled = enabled && !isTech
         lutModePopUp.isEnabled = enabled
         rejectedScopePopUp.isEnabled = enabled
+        autoOrientCheckbox.isEnabled = enabled
         useProxyCheckbox.isEnabled = enabled
         bestMomentCheckbox.isEnabled = enabled
         markersCheckbox.isEnabled = enabled
@@ -663,14 +470,7 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
         startBtn.isEnabled = enabled && !inputs.isEmpty
     }
 
-    // MARK: - Actions (Generate)
-
-    @objc private func onModeChanged() {
-        updateVisibleMode()
-        if modeSegment.selectedSegment == 1 {
-            reloadCompareTimelines()
-        }
-    }
+    // MARK: - Actions
 
     @objc private func onTargetRatioChanged() {
         updateTargetRatioLabel()
@@ -687,6 +487,7 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
             motionFilterStrength: SmartCullMotionFilterStrength.allCases[max(0, motionFilterPopUp.selectedIndex)],
             rejectedSelectionScope: SmartCullRejectedSelectionScope.allCases[max(0, rejectedScopePopUp.selectedIndex)],
             assignBestMomentPriorities: bestMomentCheckbox.state == .on,
+            autoDetectOrientation: autoOrientCheckbox.state == .on,
             outputSelectionName: finalName,
             targetNetRatio: targetRatioSlider.doubleValue,
             maxSubClipDuration: SmartCullMaxClipDuration.allCases[max(0, maxDurationPopUp.selectedIndex)],
@@ -697,20 +498,19 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
             includeLinkedAudio: audioCheckbox.state == .on
         )
 
-        let mediaById = Dictionary(inputs.map { ($0.mediaItem.id, $0.mediaItem) }, uniquingKeysWith: { first, _ in first })
+        var mediaById = Dictionary(inputs.map { ($0.mediaItem.id, $0.mediaItem) }, uniquingKeysWith: { first, _ in first })
         let runInputs = self.inputs
         let srcLabel = self.sourceLabel
         let srcFmt = self.sourceFormat
 
         setControlsEnabled(false)
         exportReportBtn.isEnabled = false
-        openCompareBtn.isEnabled = false
         cancelBtn.title = "Interrompi"
         progressBar.isHidden = false
         progressBar.doubleValue = 0.0
         statusLabel.textColor = .systemCyan
         statusLabel.stringValue = "Avvio analisi locale..."
-        generateSummaryText.string = "Analisi in corso sul Neural Engine locale...\n"
+        generateSummaryText.string = "Analisi orientamento, volti/sorrisi e qualità in corso sul Neural Engine locale...\n"
 
         runTask = Task.detached(priority: .userInitiated) { [weak self] in
             do {
@@ -735,6 +535,18 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
                 await MainActor.run {
                     guard let self = self else { return }
                     self.runTask = nil
+
+                    // Apply clip-wise auto-detected orientations for consistently rotated clips
+                    var appliedClipOrientations: [UUID: ClipOrientation] = [:]
+                    if options.autoDetectOrientation {
+                        for (mId, orient) in result.detectedClipOrientations {
+                            if var item = mediaById[mId], item.orientation == .normal {
+                                item.orientation = orient
+                                mediaById[mId] = item
+                                appliedClipOrientations[mId] = orient
+                            }
+                        }
+                    }
 
                     let newSel = SmartCullEngine.buildSelectionTimeline(
                         name: finalName,
@@ -767,15 +579,11 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
                     _ = SmartCullReportStore.save(finalReport)
 
                     self.lastReport = finalReport
-                    self.lastCreatedTimelineId = newSel.id
-                    self.preselectedCompareAIId = newSel.id
-
-                    self.onSelectionCreated?(newSel, rejectedSel, finalReport)
+                    self.onSelectionCreated?(newSel, rejectedSel, finalReport, appliedClipOrientations)
 
                     self.setControlsEnabled(true)
                     self.cancelBtn.title = "Chiudi"
                     self.exportReportBtn.isEnabled = true
-                    self.openCompareBtn.isEnabled = true
                     self.progressBar.doubleValue = 1.0
                     self.statusLabel.textColor = .systemGreen
                     if let rejSel = rejectedSel {
@@ -837,120 +645,6 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
         }
     }
 
-    @objc private func onOpenCompareFromGenerateClicked() {
-        modeSegment.selectedSegment = 1
-        updateVisibleMode()
-        reloadCompareTimelines()
-    }
-
-    // MARK: - Actions (Compare)
-
-    private func reloadCompareTimelines() {
-        let selections = EditorProject.shared.timelines.filter { $0.isSelection }
-        let regulars = EditorProject.shared.timelines.filter { !$0.isSelection }
-        compareTimelineOptions = selections + regulars
-
-        let prevAIId = preselectedCompareAIId ?? (aiTimelinePopUp.selectedIndex >= 0 && aiTimelinePopUp.selectedIndex < compareTimelineOptions.count ? compareTimelineOptions[aiTimelinePopUp.selectedIndex].id : nil)
-        let prevManualId = (manualTimelinePopUp.selectedIndex >= 0 && manualTimelinePopUp.selectedIndex < compareTimelineOptions.count) ? compareTimelineOptions[manualTimelinePopUp.selectedIndex].id : nil
-
-        aiTimelinePopUp.removeAllItems()
-        manualTimelinePopUp.removeAllItems()
-        for tl in compareTimelineOptions {
-            let suffix = tl.isSelection ? " (Selezione)" : " (Timeline)"
-            let label = "\(tl.name)\(suffix)"
-            aiTimelinePopUp.addItem(withTitle: label)
-            manualTimelinePopUp.addItem(withTitle: label)
-        }
-
-        if let aiId = prevAIId, let idx = compareTimelineOptions.firstIndex(where: { $0.id == aiId }) {
-            aiTimelinePopUp.selectItem(at: idx)
-        } else if let autoAIIdx = compareTimelineOptions.firstIndex(where: { $0.name.localizedCaseInsensitiveContains("AI") }) {
-            aiTimelinePopUp.selectItem(at: autoAIIdx)
-        } else if !compareTimelineOptions.isEmpty {
-            aiTimelinePopUp.selectItem(at: 0)
-        }
-
-        if let manId = prevManualId, let idx = compareTimelineOptions.firstIndex(where: { $0.id == manId }) {
-            manualTimelinePopUp.selectItem(at: idx)
-        } else if compareTimelineOptions.count >= 2 {
-            let selectedAI = aiTimelinePopUp.selectedIndex
-            let manualCandidate = compareTimelineOptions.indices.first(where: {
-                $0 != selectedAI && compareTimelineOptions[$0].isSelection
-            }) ?? (selectedAI == 0 ? 1 : 0)
-            manualTimelinePopUp.selectItem(at: manualCandidate)
-        }
-
-        refreshComparison()
-    }
-
-    @objc private func onRefreshComparisonClicked() {
-        reloadCompareTimelines()
-    }
-
-    @objc private func onLoadExternalReportClicked() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowedContentTypes = [.json]
-        panel.message = "Seleziona un file report JSON generato dal Selettore AI:"
-        if panel.runModal() == .OK, let url = panel.url {
-            if let rep = SmartCullReportStore.loadReport(at: url) {
-                loadedExternalReport = rep
-                refreshComparison()
-            } else {
-                reportStatusLabel.stringValue = "File JSON non valido come SmartCullReport."
-                reportStatusLabel.textColor = .systemRed
-            }
-        }
-    }
-
-    private func refreshComparison() {
-        guard compareTimelineOptions.count >= 2,
-              aiTimelinePopUp.selectedIndex >= 0,
-              manualTimelinePopUp.selectedIndex >= 0,
-              aiTimelinePopUp.selectedIndex < compareTimelineOptions.count,
-              manualTimelinePopUp.selectedIndex < compareTimelineOptions.count else {
-            compareText.string = "Crea almeno due Selezioni (una AI e una Manuale) per avviare il confronto."
-            reportStatusLabel.stringValue = ""
-            exportComparisonBtn.isEnabled = false
-            lastComparison = nil
-            return
-        }
-
-        let aiTL = compareTimelineOptions[aiTimelinePopUp.selectedIndex]
-        let manualTL = compareTimelineOptions[manualTimelinePopUp.selectedIndex]
-        let report = loadedExternalReport
-            ?? ((lastReport?.generatedTimelineId == aiTL.id) ? lastReport : nil)
-            ?? SmartCullReportStore.loadReport(forTimelineId: aiTL.id)
-
-        if let rep = report {
-            reportStatusLabel.stringValue = "✓ Report diagnostico collegato (\(rep.totalClips) clip, \(rep.options.outputSelectionName))"
-            reportStatusLabel.textColor = .systemGreen
-        } else {
-            reportStatusLabel.stringValue = "Nessun report salvato per '\(aiTL.name)' — confronto solo temporale."
-            reportStatusLabel.textColor = .systemOrange
-        }
-
-        let comp = SmartCullComparator.compare(aiTimeline: aiTL, manualTimeline: manualTL, report: report)
-        lastComparison = comp
-        compareText.string = comp.formattedItalianSummary()
-        exportComparisonBtn.isEnabled = true
-    }
-
-    @objc private func onExportComparisonClicked() {
-        guard let comp = lastComparison else { return }
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [.json]
-        panel.nameFieldStringValue = "confronto_AI_vs_manuale.json"
-        if panel.runModal() == .OK, let url = panel.url {
-            let enc = JSONEncoder()
-            enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-            if let data = try? enc.encode(comp) {
-                try? data.write(to: url, options: .atomic)
-            }
-        }
-    }
-
     private static func formatRunSummary(report: SmartCullReport, selectedCount: Int) -> String {
         var lines: [String] = []
         lines.append("RIEPILOGO SELEZIONE AI")
@@ -961,18 +655,21 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
                             report.totalRawDurationSec / 60.0, report.totalClips, report.proxyClipsCount, report.failedClips))
         lines.append(String(format: "Netto:    %.1f min (%.1f%%) — %d sub-clip in '%@'",
                             report.totalNetDurationSec / 60.0, report.netPercentOfRaw, selectedCount, report.generatedTimelineName))
+        if let rClips = report.autoRotatedClipsCount, let rSegs = report.autoRotatedSegmentsCount, (rClips > 0 || rSegs > 0) {
+            lines.append("Orientamento auto: \(rClips) clip intere, \(rSegs) spezzoni ruotati automaticamente")
+        }
         if let rejName = report.generatedRejectedTimelineName,
            let rejCount = report.discardedSegmentCount,
            let rejDur = report.discardedDurationSec,
            rejCount > 0 {
-            lines.append(String(format: "Scarti:   %.1f min — %d spezzoni in '%@' (aprila nella Timeline Grid per recuperare)",
+            lines.append(String(format: "Scarti:   %.1f min — %d spezzoni in '%@' (usa ⇧R per ripristinare con Smart Merge)",
                                 rejDur / 60.0, rejCount, rejName))
         }
         lines.append("")
         if report.p1Count + report.p2Count + report.p3Count > 0 {
-            lines.append(String(format: "P1 Hero:     %3d clip  (%.1f min)", report.p1Count, report.p1DurationSec / 60.0))
-            lines.append(String(format: "P2 Buone:    %3d clip  (%.1f min)", report.p2Count, report.p2DurationSec / 60.0))
-            lines.append(String(format: "P3 Riserva:  %3d clip  (%.1f min)", report.p3Count, report.p3DurationSec / 60.0))
+            lines.append(String(format: "3 — Clip Eccellente:  %3d clip  (%.1f min)", report.p3Count, report.p3DurationSec / 60.0))
+            lines.append(String(format: "2 — Clip Buona:       %3d clip  (%.1f min)", report.p2Count, report.p2DurationSec / 60.0))
+            lines.append(String(format: "1 — Clip OK:          %3d clip  (%.1f min)", report.p1Count, report.p1DurationSec / 60.0))
             lines.append("")
         }
         if report.options.mode == .highlights {
@@ -993,8 +690,6 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
                 lines.append("  • \(k): \(v)")
             }
         }
-        lines.append("")
-        lines.append("Report diagnostico salvato automaticamente per il confronto futuro.")
         return lines.joined(separator: "\n")
     }
 }
@@ -1002,8 +697,8 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
 private enum SmartVisionAnalyzerLabel {
     static var current: String {
         if #available(macOS 15.0, *) {
-            return "Apple Vision ANE (Estetica + Saliency + Classificazione + Volti + FeaturePrint)"
+            return "Apple Vision ANE (Orientamento + Volti/Sorrisi + Estetica + Saliency + FeaturePrint)"
         }
-        return "Apple Vision macOS 14 (Saliency + Classificazione + Volti + FeaturePrint — senza Aesthetics)"
+        return "Apple Vision macOS 14 (Orientamento + Volti/Sorrisi + Saliency + FeaturePrint)"
     }
 }

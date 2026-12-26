@@ -27,6 +27,7 @@ public struct SmartCullRunResult: Sendable {
     public let report: SmartCullReport
     public let selected: [SmartCullSubClipRecord]
     public let discarded: [SmartCullSubClipRecord]
+    public let detectedClipOrientations: [UUID: ClipOrientation]
     public let savedReportURL: URL?
 }
 
@@ -102,6 +103,7 @@ private struct SmartCullFrameSample {
     var motionDetail: SmartCullMotionSample = .zero
     var motionFlag: SmartCullMotionFlag = .clean
     var motionSeverity: SmartCullMotionSeverity = .none
+    var frameOrientation: ClipOrientation = .normal
 }
 
 private struct SmartCullClipAnalysis {
@@ -232,6 +234,32 @@ public enum SmartCullEngine {
             gen.requestedTimeToleranceBefore = CMTime(seconds: 0.08, preferredTimescale: 600)
             gen.requestedTimeToleranceAfter = CMTime(seconds: 0.08, preferredTimescale: 600)
 
+            // Stage 0: Fast clip-level base orientation pre-check (only when clip is currently .normal)
+            var baseOrient: ClipOrientation = input.orientation
+            var rawOrientVotes: [ClipOrientation: Double] = [.normal: 0, .rotate90: 0, .rotate180: 0, .rotate270: 0]
+            if options.autoDetectOrientation && input.orientation == .normal {
+                let sampleFracs = [0.25, 0.50, 0.75]
+                for frac in sampleFracs {
+                    let probeT = segStart + segDur * frac
+                    autoreleasepool {
+                        guard let rawCG = try? gen.copyCGImage(at: CMTime(seconds: probeT, preferredTimescale: 600), actualTime: nil),
+                              let rawPB = makePixelBuffer(from: rawCG) else { return }
+                        let oRes = VisionBridgeDetectFrameOrientation(rawPB)
+                        rawOrientVotes[.normal, default: 0] += oRes.vote0
+                        rawOrientVotes[.rotate90, default: 0] += oRes.vote90
+                        rawOrientVotes[.rotate180, default: 0] += oRes.vote180
+                        rawOrientVotes[.rotate270, default: 0] += oRes.vote270
+                    }
+                }
+                let totV = rawOrientVotes.values.reduce(0, +)
+                if totV >= 1.2, let winner = rawOrientVotes.max(by: { $0.value < $1.value }) {
+                    if winner.value >= totV * 0.55 {
+                        baseOrient = winner.key
+                    }
+                }
+            }
+
+            var currentActiveOrient: ClipOrientation = baseOrient
             var samples: [SmartCullFrameSample] = []
             var motionSteps: [SmartCullMotionStep] = []
             var prevGrid: SmartCullLumaGrid? = nil
@@ -249,13 +277,48 @@ public enum SmartCullEngine {
             while t <= tEndSample {
                 try Task.checkCancellation()
 
-                var preparedCG: CGImage? = nil
+                var rawFrameCG: CGImage? = nil
                 autoreleasepool {
                     let cm = CMTime(seconds: t, preferredTimescale: 600)
-                    guard let rawCG = try? gen.copyCGImage(at: cm, actualTime: nil) else { return }
+                    rawFrameCG = try? gen.copyCGImage(at: cm, actualTime: nil)
+                }
+                guard let rawCG = rawFrameCG else {
+                    t += 0.5
+                    stepIdx += 1
+                    continue
+                }
+
+                // Per-frame orientation check (at 1fps) so mid-clip camera rotations get rotated BEFORE AI analysis!
+                var frameOrientForStep = currentActiveOrient
+                if options.autoDetectOrientation && input.orientation == .normal && stepIdx % 2 == 0 {
+                    autoreleasepool {
+                        if let rawPB = makePixelBuffer(from: rawCG) {
+                            let oRes = VisionBridgeDetectFrameOrientation(rawPB)
+                            let pairs: [(ClipOrientation, Double)] = [
+                                (.normal, oRes.vote0),
+                                (.rotate90, oRes.vote90),
+                                (.rotate180, oRes.vote180),
+                                (.rotate270, oRes.vote270)
+                            ]
+                            let totW = pairs.reduce(0.0) { $0 + $1.1 }
+                            if totW >= 1.2, let win = pairs.max(by: { $0.1 < $1.1 }) {
+                                let curW = pairs.first(where: { $0.0 == currentActiveOrient })?.1 ?? 0.0
+                                if win.0 != currentActiveOrient && win.1 >= max(1.2, curW * 1.6) {
+                                    frameOrientForStep = win.0
+                                    currentActiveOrient = win.0
+                                } else if win.0 == currentActiveOrient {
+                                    frameOrientForStep = win.0
+                                }
+                            }
+                        }
+                    }
+                }
+
+                var preparedCG: CGImage? = nil
+                autoreleasepool {
                     preparedCG = prepareFrame(
                         rawCG: rawCG,
-                        orientation: input.orientation,
+                        orientation: frameOrientForStep,
                         lutParams: lutParams,
                         context: ciContext
                     )
@@ -389,7 +452,8 @@ public enum SmartCullEngine {
                         humanEmotionScore: emotionScore,
                         faceSharpness: faceSharp,
                         hasPeople: hasPeopleFrame,
-                        featurePrint: primary.featurePrintToken.map { SmartFeaturePrint($0) }
+                        featurePrint: primary.featurePrintToken.map { SmartFeaturePrint($0) },
+                        frameOrientation: frameOrientForStep
                     ))
                 }
 
@@ -732,11 +796,28 @@ public enum SmartCullEngine {
                 config: filterConfig
             )
 
+            // Split long runs AND split cleanly whenever detected orientation changes mid-run
+            // (so each output segment always has one exact, uniform ClipOrientation!)
             let maxSubDur = options.maxSubClipDuration.seconds
-            // Split long runs: in technicalFilter mode only split if user explicitly capped maxSubClipDuration;
-            // in highlights mode always split runs >16s at FeaturePrint scene cuts or >=14s.
-            var finalRuns: [(Int, Int)] = []
+            var orientSplitRuns: [(Int, Int)] = []
             for (a, b) in runs {
+                var segStart = a
+                var segOrient = ca.frames[a].frameOrientation
+                if a < b {
+                    for k in (a + 1)...b {
+                        let o = ca.frames[k].frameOrientation
+                        if o != segOrient {
+                            orientSplitRuns.append((segStart, k - 1))
+                            segStart = k
+                            segOrient = o
+                        }
+                    }
+                }
+                orientSplitRuns.append((segStart, b))
+            }
+
+            var finalRuns: [(Int, Int)] = []
+            for (a, b) in orientSplitRuns {
                 let durRun = ca.frames[b].timeSeconds - ca.frames[a].timeSeconds + (filterConfig.padStartSec + filterConfig.padEndSec)
                 let shouldSplit: Bool
                 if options.mode == .technicalFilter {
@@ -810,11 +891,13 @@ public enum SmartCullEngine {
                 }
 
                 var catCounts: [String: Int] = [:]
+                var orientCounts: [ClipOrientation: Int] = [:]
                 var sumS = 0.0, sumAR = 0.0, sumA = 0.0, sumSh = 0.0, sumSt = 0.0, sumE = 0.0, sumKP = 0.0, sumEm = 0.0
                 var maxFaces = 0, maxFaceQ = 0.0, maxSmiles = 0, peakEmotion = 0.0
                 for k in a...b {
                     let f = ca.frames[k]
                     catCounts[f.category, default: 0] += 1
+                    orientCounts[f.frameOrientation, default: 0] += 1
                     sumS += f.rawFrameScore
                     sumAR += f.aesOverall
                     sumA += f.aesNorm
@@ -828,6 +911,7 @@ public enum SmartCullEngine {
                     if f.smilingFaceCount > maxSmiles { maxSmiles = f.smilingFaceCount }
                     if f.humanEmotionScore > peakEmotion { peakEmotion = f.humanEmotionScore }
                 }
+                let domOrient = orientCounts.max(by: { $0.value < $1.value })?.key ?? ca.input.orientation
                 let cnt = Double(max(1, b - a + 1))
                 let meanAes = sumA / cnt
                 let meanSharp = sumSh / cnt
@@ -859,7 +943,7 @@ public enum SmartCullEngine {
                     sourceOut: srcOut,
                     duration: srcOut - srcIn,
                     peakTimeSeconds: min(max(srcIn + 0.1, peakFrame.timeSeconds), srcOut - 0.1),
-                    orientationRaw: ca.input.orientation.rawValue,
+                    orientationRaw: domOrient.rawValue,
                     category: domCat,
                     topLabel: peakFrame.topLabel,
                     meanScore: sumS / cnt,
@@ -945,24 +1029,27 @@ public enum SmartCullEngine {
 
         if options.mode == .technicalFilter {
             // Stage 1: Keep ALL clean segments chronologically — NO deduplication, NO duration cap.
-            // Optionally assign Best Moment priorities (P1 ~24%, P2 ~48%, P3 ~28%) with mild per-file diversity.
+            // Optionally assign Best Moment priorities:
+            //   3 = Clip Eccellente (top ~24%, with mild per-file diversity)
+            //   2 = Clip Buona (next ~48%)
+            //   1 = Clip OK (rest ~28%)
             if options.assignBestMomentPriorities && !allSubClips.isEmpty {
                 var remaining = Array(0..<allSubClips.count)
-                var fileP1Count: [UUID: Int] = [:]
+                var fileP3Count: [UUID: Int] = [:]
                 let totalCount = remaining.count
-                let p1Target = max(1, Int((Double(totalCount) * 0.24).rounded()))
-                let p2Target = max(p1Target, Int((Double(totalCount) * 0.72).rounded()))
+                let p3Target = max(1, Int((Double(totalCount) * 0.24).rounded()))
+                let p2Target = max(p3Target, Int((Double(totalCount) * 0.72).rounded()))
 
                 var rankedIndices: [Int] = []
                 rankedIndices.reserveCapacity(totalCount)
                 while !remaining.isEmpty {
-                    let isSelectingP1 = rankedIndices.count < p1Target
+                    let isSelectingBest = rankedIndices.count < p3Target
                     var bestPos = 0
                     var bestVal = -10.0
                     for (pos, idx) in remaining.enumerated() {
                         let c = allSubClips[idx]
                         let base = c.bestMomentScore ?? c.meanScore
-                        let divPenalty = isSelectingP1 ? (Double(fileP1Count[c.mediaItemId, default: 0]) * 0.025) : 0.0
+                        let divPenalty = isSelectingBest ? (Double(fileP3Count[c.mediaItemId, default: 0]) * 0.025) : 0.0
                         let eff = base - divPenalty
                         if eff > bestVal {
                             bestVal = eff
@@ -971,27 +1058,27 @@ public enum SmartCullEngine {
                     }
                     let pickedIdx = remaining.remove(at: bestPos)
                     rankedIndices.append(pickedIdx)
-                    if isSelectingP1 {
-                        fileP1Count[allSubClips[pickedIdx].mediaItemId, default: 0] += 1
+                    if isSelectingBest {
+                        fileP3Count[allSubClips[pickedIdx].mediaItemId, default: 0] += 1
                     }
                 }
 
                 for (rank, idx) in rankedIndices.enumerated() {
-                    if rank < p1Target {
-                        allSubClips[idx].priority = 1
-                        allSubClips[idx].status = "P1"
-                        p1Cnt += 1
-                        p1Dur += allSubClips[idx].duration
+                    if rank < p3Target {
+                        allSubClips[idx].priority = 3
+                        allSubClips[idx].status = "P3"
+                        p3Cnt += 1
+                        p3Dur += allSubClips[idx].duration
                     } else if rank < p2Target {
                         allSubClips[idx].priority = 2
                         allSubClips[idx].status = "P2"
                         p2Cnt += 1
                         p2Dur += allSubClips[idx].duration
                     } else {
-                        allSubClips[idx].priority = 3
-                        allSubClips[idx].status = "P3"
-                        p3Cnt += 1
-                        p3Dur += allSubClips[idx].duration
+                        allSubClips[idx].priority = 1
+                        allSubClips[idx].status = "P1"
+                        p1Cnt += 1
+                        p1Dur += allSubClips[idx].duration
                     }
                 }
             } else {
@@ -1103,24 +1190,24 @@ public enum SmartCullEngine {
             rejectedLowScoreCount = pool.count
 
             let selCount = selectedIndices.count
-            let p1End = selCount > 0 ? max(1, Int((Double(selCount) * 0.28).rounded())) : 0
-            let p2End = selCount > 0 ? max(p1End, Int((Double(selCount) * 0.75).rounded())) : 0
+            let p3End = selCount > 0 ? max(1, Int((Double(selCount) * 0.28).rounded())) : 0
+            let p2End = selCount > 0 ? max(p3End, Int((Double(selCount) * 0.75).rounded())) : 0
             for (rank, idx) in selectedIndices.enumerated() {
-                if rank < p1End {
-                    allSubClips[idx].priority = 1
-                    allSubClips[idx].status = "P1"
-                    p1Cnt += 1
-                    p1Dur += allSubClips[idx].duration
+                if rank < p3End {
+                    allSubClips[idx].priority = 3
+                    allSubClips[idx].status = "P3"
+                    p3Cnt += 1
+                    p3Dur += allSubClips[idx].duration
                 } else if rank < p2End {
                     allSubClips[idx].priority = 2
                     allSubClips[idx].status = "P2"
                     p2Cnt += 1
                     p2Dur += allSubClips[idx].duration
                 } else {
-                    allSubClips[idx].priority = 3
-                    allSubClips[idx].status = "P3"
-                    p3Cnt += 1
-                    p3Dur += allSubClips[idx].duration
+                    allSubClips[idx].priority = 1
+                    allSubClips[idx].status = "P1"
+                    p1Cnt += 1
+                    p1Dur += allSubClips[idx].duration
                 }
             }
 
@@ -1143,6 +1230,26 @@ public enum SmartCullEngine {
         }
         let discardedDurationSec = discarded.reduce(0.0) { $0 + $1.duration }
 
+        // Compute clip-wise auto-detected orientations (only when >= 80% of frames share one non-normal orientation)
+        var detectedClipOrientations: [UUID: ClipOrientation] = [:]
+        if options.autoDetectOrientation {
+            for ca in clipAnalyses where ca.input.orientation == .normal && !ca.frames.isEmpty {
+                var counts: [ClipOrientation: Int] = [:]
+                for f in ca.frames {
+                    counts[f.frameOrientation, default: 0] += 1
+                }
+                if let win = counts.max(by: { $0.value < $1.value }),
+                   win.key != .normal,
+                   Double(win.value) / Double(ca.frames.count) >= 0.80 {
+                    detectedClipOrientations[ca.input.mediaItem.id] = win.key
+                }
+            }
+        }
+        let autoRotatedSegmentsCount = finalSelected.filter { rec in
+            guard let orig = clipAnalyses.first(where: { $0.inputIndex == rec.inputIndex })?.input.orientation else { return false }
+            return (ClipOrientation(rawValue: rec.orientationRaw) ?? .normal) != orig
+        }.count
+
         var rejByReason: [String: Int] = [:]
         for rc in rejectedClips { rejByReason[rc.reason, default: 0] += 1 }
         var selByCat: [String: Int] = [:]
@@ -1162,6 +1269,8 @@ public enum SmartCullEngine {
             generatedRejectedTimelineName: nil,
             discardedSegmentCount: options.rejectedSelectionScope == .off ? nil : discarded.count,
             discardedDurationSec: options.rejectedSelectionScope == .off ? nil : discardedDurationSec,
+            autoRotatedClipsCount: detectedClipOrientations.count,
+            autoRotatedSegmentsCount: autoRotatedSegmentsCount,
             options: options,
             usedAestheticsAPI: usesAesthetics,
             proxyClipsCount: proxyClipsCount,
@@ -1201,7 +1310,13 @@ public enum SmartCullEngine {
             estimatedRemainingSeconds: 0.0
         ))
 
-        return SmartCullRunResult(report: report, selected: finalSelected, discarded: discarded, savedReportURL: savedURL)
+        return SmartCullRunResult(
+            report: report,
+            selected: finalSelected,
+            discarded: discarded,
+            detectedClipOrientations: detectedClipOrientations,
+            savedReportURL: savedURL
+        )
     }
 
     // MARK: - Build Discarded Segments (for "[Nome] - Scarti")
@@ -1303,6 +1418,9 @@ public enum SmartCullEngine {
             }
 
             let domCat = catCounts.max(by: { $0.value < $1.value })?.key ?? peakF?.category ?? "Scarto"
+            var oCounts: [ClipOrientation: Int] = [:]
+            for f in chosenFrames { oCounts[f.frameOrientation, default: 0] += 1 }
+            let domOrient = oCounts.max(by: { $0.value < $1.value })?.key ?? ca.input.orientation
             let rawPeakT = peakF?.timeSeconds ?? mid
             let clampedPeakT = min(max(segIn + 0.05, rawPeakT), max(segIn + 0.05, segOut - 0.05))
 
@@ -1318,7 +1436,7 @@ public enum SmartCullEngine {
                 sourceOut: segOut,
                 duration: max(0.0, segOut - segIn),
                 peakTimeSeconds: clampedPeakT,
-                orientationRaw: ca.input.orientation.rawValue,
+                orientationRaw: domOrient.rawValue,
                 category: domCat,
                 topLabel: peakF?.topLabel ?? "discarded",
                 meanScore: chosenFrames.isEmpty ? 0.0 : sumS / cnt,

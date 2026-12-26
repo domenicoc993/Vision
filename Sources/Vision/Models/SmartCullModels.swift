@@ -180,6 +180,7 @@ public struct SmartCullOptions: Codable, Sendable {
     public var motionFilterStrength: SmartCullMotionFilterStrength
     public var rejectedSelectionScope: SmartCullRejectedSelectionScope
     public var assignBestMomentPriorities: Bool
+    public var autoDetectOrientation: Bool
     public var outputSelectionName: String
     public var targetNetRatio: Double
     public var maxSubClipDuration: SmartCullMaxClipDuration
@@ -194,6 +195,7 @@ public struct SmartCullOptions: Codable, Sendable {
         case motionFilterStrength
         case rejectedSelectionScope
         case assignBestMomentPriorities
+        case autoDetectOrientation
         case outputSelectionName
         case targetNetRatio
         case maxSubClipDuration
@@ -209,6 +211,7 @@ public struct SmartCullOptions: Codable, Sendable {
         motionFilterStrength: SmartCullMotionFilterStrength = .balanced,
         rejectedSelectionScope: SmartCullRejectedSelectionScope = .allDiscardedSegments,
         assignBestMomentPriorities: Bool = true,
+        autoDetectOrientation: Bool = true,
         outputSelectionName: String = "Selezione AI",
         targetNetRatio: Double = 0.28,
         maxSubClipDuration: SmartCullMaxClipDuration = .unlimited,
@@ -222,6 +225,7 @@ public struct SmartCullOptions: Codable, Sendable {
         self.motionFilterStrength = motionFilterStrength
         self.rejectedSelectionScope = rejectedSelectionScope
         self.assignBestMomentPriorities = assignBestMomentPriorities
+        self.autoDetectOrientation = autoDetectOrientation
         self.outputSelectionName = outputSelectionName
         self.targetNetRatio = max(0.10, min(0.80, targetNetRatio))
         self.maxSubClipDuration = maxSubClipDuration
@@ -238,6 +242,7 @@ public struct SmartCullOptions: Codable, Sendable {
         self.motionFilterStrength = try c.decodeIfPresent(SmartCullMotionFilterStrength.self, forKey: .motionFilterStrength) ?? .balanced
         self.rejectedSelectionScope = try c.decodeIfPresent(SmartCullRejectedSelectionScope.self, forKey: .rejectedSelectionScope) ?? .off
         self.assignBestMomentPriorities = try c.decodeIfPresent(Bool.self, forKey: .assignBestMomentPriorities) ?? true
+        self.autoDetectOrientation = try c.decodeIfPresent(Bool.self, forKey: .autoDetectOrientation) ?? true
         self.outputSelectionName = try c.decode(String.self, forKey: .outputSelectionName)
         self.targetNetRatio = try c.decode(Double.self, forKey: .targetNetRatio)
         self.maxSubClipDuration = try c.decode(SmartCullMaxClipDuration.self, forKey: .maxSubClipDuration)
@@ -436,6 +441,8 @@ public struct SmartCullReport: Codable, Sendable {
     public var generatedRejectedTimelineName: String?
     public let discardedSegmentCount: Int?
     public let discardedDurationSec: Double?
+    public let autoRotatedClipsCount: Int?
+    public let autoRotatedSegmentsCount: Int?
     public let options: SmartCullOptions
     public let usedAestheticsAPI: Bool
     public let proxyClipsCount: Int

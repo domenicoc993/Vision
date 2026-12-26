@@ -68,7 +68,7 @@ public struct TimelineClip: Identifiable, Hashable {
     public var beatMarkers: [Double] // Beat / tagli ritmici legati al brano (secondi sorgente)
     public var beatBPM: Double? // BPM rilevato sul brano
     public var markers: [Double] // Marcatori manuali dell'utente (secondi sorgente, audio e video)
-    public var priority: Int? // Priorità in Selezione: 4 = Dialogo/Intera, 1 = Hero, 2 = Buona, 3 = Filler, nil = nessuna
+    public var priority: Int? // Priorità in Selezione: 1 = Clip OK, 2 = Clip Buona, 3 = Clip Eccellente, 4 = Da mantenere totale, nil = nessuna
     public var isLocked: Bool // Lock manuale della clip in timeline (preservata in Auto-Fill e cancellazione)
     public var isApproved: Bool // Approvata ("OK"): verde, immutabile come locked ma sbloccabile solo con '\'
     public var isEnabled: Bool // Abilitata/Disabilitata in playback ed export (shortcut D)

@@ -1117,9 +1117,9 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
             fillScope: currentFillScope
         )
         var parts: [String] = []
-        if forecast.p4Count > 0 { parts.append("P4:\(forecast.p4Count)") }
+        if forecast.p4Count > 0 { parts.append("4 Tot:\(forecast.p4Count)") }
         if forecast.p1Count > 0 || forecast.p2Count > 0 || forecast.p3Count > 0 {
-            parts.append("P1:\(forecast.p1Count) • P2:\(forecast.p2Count) • P3:\(forecast.p3Count)")
+            parts.append("3 Ecc:\(forecast.p3Count) • 2 Buona:\(forecast.p2Count) • 1 OK:\(forecast.p1Count)")
         }
         let prioInfo = parts.isEmpty ? "" : " [\(parts.joined(separator: " • "))]"
         let startTag = activeStartPlayhead != nil ? " (da gabbia #\(forecast.startingCageNumber))" : ""

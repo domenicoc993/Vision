@@ -1642,9 +1642,6 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
         gridView.onSmartCullTimeline = { [weak self] tl in
             self?.openSmartCullForTimeline(tl)
         }
-        gridView.onCompareSelectionAI = { [weak self] tl in
-            self?.openSmartCullComparison(aiTimeline: tl)
-        }
         gridView.onSmartCullMedia = { [weak self] items in
             let label = items.count == 1 ? items[0].name : "\(items.count) clip selezionate"
             self?.openSmartCullForMedia(items: items, sourceLabel: label)
@@ -2643,15 +2640,6 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
             ) { [weak self] in
                 self?.openSmartCullForTimeline(timeline)
             })
-            if timeline.isSelection {
-                items.append(.action(
-                    title: "Confronta AI vs Manuale...",
-                    icon: .scale,
-                    iconColor: .systemCyan
-                ) { [weak self] in
-                    self?.openSmartCullComparison(aiTimeline: timeline)
-                })
-            }
             items.append(.separator)
             if timeline.isSelection {
                 items.append(.action(title: "Converti in Timeline normale", icon: .arrowLeftRight, iconColor: .systemCyan) { [weak self] in
@@ -2867,9 +2855,7 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
             inputs: inputs,
             sourceLabel: sourceLabel,
             sourceFormat: timelineModel?.format,
-            defaultOutputName: "Selezione AI - \(sourceLabel)",
-            initialMode: .generate,
-            preselectedCompareAIId: nil
+            defaultOutputName: "Selezione AI - \(sourceLabel)"
         )
     }
 
@@ -2885,20 +2871,7 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
             inputs: inputs,
             sourceLabel: timeline.name,
             sourceFormat: timeline.format,
-            defaultOutputName: "Selezione AI - \(timeline.name)",
-            initialMode: .generate,
-            preselectedCompareAIId: nil
-        )
-    }
-
-    private func openSmartCullComparison(aiTimeline: TimelineModel?) {
-        presentSmartCullDialog(
-            inputs: aiTimeline.map { SmartCullInputClip.fromTimeline($0) } ?? [],
-            sourceLabel: aiTimeline?.name ?? "Progetto",
-            sourceFormat: aiTimeline?.format ?? timelineModel?.format,
-            defaultOutputName: "Selezione AI",
-            initialMode: .compare,
-            preselectedCompareAIId: aiTimeline?.id
+            defaultOutputName: "Selezione AI - \(timeline.name)"
         )
     }
 
@@ -2906,18 +2879,17 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
         inputs: [SmartCullInputClip],
         sourceLabel: String,
         sourceFormat: TimelineFormat?,
-        defaultOutputName: String,
-        initialMode: SmartCullDialog.InitialMode,
-        preselectedCompareAIId: UUID?
+        defaultOutputName: String
     ) {
         let dialog = SmartCullDialog(
             inputs: inputs,
             sourceLabel: sourceLabel,
             sourceFormat: sourceFormat,
-            defaultOutputName: defaultOutputName,
-            initialMode: initialMode,
-            preselectedCompareAITimelineId: preselectedCompareAIId
-        ) { [weak self] newSelection, rejectedSelection, report in
+            defaultOutputName: defaultOutputName
+        ) { [weak self] newSelection, rejectedSelection, report, appliedOrientations in
+            if !appliedOrientations.isEmpty {
+                self?.applyAutoDetectedMediaOrientations(appliedOrientations)
+            }
             EditorProject.shared.timelines.append(newSelection)
             let activeIdx = EditorProject.shared.timelines.count - 1
             if let rejSel = rejectedSelection {
@@ -2928,8 +2900,8 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
             self?.refreshMediaPoolDisplay()
             self?.delegate?.didSwitchActiveTimeline(to: newSelection)
             DebugLogger.shared.log(
-                String(format: "Selezione AI '%@' creata (%.1f min, P1=%d P2=%d P3=%d, %d doppioni uniti, %d scarti in parallelo).",
-                       newSelection.name, report.totalNetDurationSec / 60.0, report.p1Count, report.p2Count, report.p3Count, report.duplicateCount, report.discardedSegmentCount ?? 0),
+                String(format: "Selezione AI '%@' creata (%.1f min, 3=%d 2=%d 1=%d, %d clip auto-ruotate, %d scarti in parallelo).",
+                       newSelection.name, report.totalNetDurationSec / 60.0, report.p3Count, report.p2Count, report.p1Count, report.autoRotatedClipsCount ?? 0, report.discardedSegmentCount ?? 0),
                 level: .info
             )
         }
@@ -3784,6 +3756,20 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
     private func setClipOrientation(at row: Int, orientation: ClipOrientation) {
         guard row >= 0 && row < mediaItems.count else { return }
         setClipOrientations(for: [mediaItems[row].id], orientation: orientation)
+    }
+
+    public func applyAutoDetectedMediaOrientations(_ orientationsById: [UUID: ClipOrientation]) {
+        guard !orientationsById.isEmpty else { return }
+        var changed = false
+        for idx in mediaItems.indices {
+            if let newOrient = orientationsById[mediaItems[idx].id], mediaItems[idx].orientation == .normal {
+                mediaItems[idx].orientation = newOrient
+                changed = true
+            }
+        }
+        if changed {
+            refreshMediaPoolDisplay()
+        }
     }
 
     public func setClipOrientations(for itemIds: [UUID], orientation: ClipOrientation) {

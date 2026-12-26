@@ -220,7 +220,6 @@ public final class MediaThumbnailCardView: NSView, NSDraggingSource {
     public var onSmartCullFolder: ((MediaFolder) -> Void)?
     public var onDeleteFolder: ((MediaFolder) -> Void)?
     public var onSmartCullTimeline: ((TimelineModel) -> Void)?
-    public var onCompareSelectionAI: ((TimelineModel) -> Void)?
     public var onSmartCullMedia: (([MediaItem]) -> Void)?
     public var onRenameMedia: ((MediaItem) -> Void)?
     public var onRelinkMedia: (([MediaItem]) -> Void)?
@@ -794,15 +793,6 @@ public final class MediaThumbnailCardView: NSView, NSDraggingSource {
             ) { [weak self] in
                 self?.onSmartCullTimeline?(tl)
             })
-            if tl.isSelection {
-                items.append(.action(
-                    title: "Confronta AI vs Manuale...",
-                    icon: .scale,
-                    iconColor: .systemCyan
-                ) { [weak self] in
-                    self?.onCompareSelectionAI?(tl)
-                })
-            }
             items.append(.separator)
             if tl.isSelection {
                 items.append(.action(title: "Converti in Timeline normale", icon: .arrowLeftRight, iconColor: .systemCyan) { [weak self] in
@@ -1028,7 +1018,6 @@ public final class MediaThumbnailGridView: NSView {
     public var onSmartCullFolder: ((MediaFolder) -> Void)?
     public var onDeleteFolder: ((MediaFolder) -> Void)?
     public var onSmartCullTimeline: ((TimelineModel) -> Void)?
-    public var onCompareSelectionAI: ((TimelineModel) -> Void)?
     public var onSmartCullMedia: (([MediaItem]) -> Void)?
     public var onRenameMedia: ((MediaItem) -> Void)?
     public var onRelinkMedia: (([MediaItem]) -> Void)?
@@ -1386,9 +1375,6 @@ public final class MediaThumbnailGridView: NSView {
             }
             card.onSmartCullTimeline = { [weak self] tl in
                 self?.onSmartCullTimeline?(tl)
-            }
-            card.onCompareSelectionAI = { [weak self] tl in
-                self?.onCompareSelectionAI?(tl)
             }
             card.onSmartCullMedia = { [weak self] items in
                 self?.onSmartCullMedia?(items)

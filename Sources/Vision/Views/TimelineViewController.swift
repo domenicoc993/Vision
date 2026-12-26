@@ -1799,10 +1799,10 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner, NSDraggingSou
 
     private func priorityColor(for priority: Int) -> NSColor? {
         switch priority {
-        case 1: return NSColor(calibratedRed: 0.36, green: 0.72, blue: 0.98, alpha: 1.0) // 1 — Blu chiaro
-        case 2: return NSColor(calibratedRed: 0.16, green: 0.45, blue: 0.85, alpha: 1.0) // 2 — Blu medio
-        case 3: return NSColor(calibratedRed: 0.08, green: 0.22, blue: 0.48, alpha: 1.0) // 3 — Blu scuro
-        case 4: return NSColor(calibratedRed: 0.56, green: 0.24, blue: 0.74, alpha: 1.0) // 4 — Dialogo / Intera (Viola)
+        case 1: return NSColor(calibratedRed: 0.14, green: 0.28, blue: 0.52, alpha: 1.0) // 1 — Clip OK (Blu scuro)
+        case 2: return NSColor(calibratedRed: 0.16, green: 0.48, blue: 0.86, alpha: 1.0) // 2 — Clip Buona (Blu medio)
+        case 3: return NSColor(calibratedRed: 0.34, green: 0.78, blue: 0.99, alpha: 1.0) // 3 — Clip Eccellente (Azzurro brillante)
+        case 4: return NSColor(calibratedRed: 0.56, green: 0.24, blue: 0.74, alpha: 1.0) // 4 — Da mantenere totale (Viola)
         default: return nil
         }
     }
@@ -4643,41 +4643,41 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner, NSDraggingSou
         }
         let priorityChildren: [VisionMenuItem] = [
             .action(
-                title: "4 — Dialogo / Intera (Massima)",
+                title: "4 — Da mantenere totale (Massima)",
                 icon: .flag,
                 iconColor: priorityColor(for: 4),
                 shortcut: "4",
                 isSelected: clip.priority == 4
             ) {
-                applyPriority(4, "Priorità 4 — Dialogo / Intera")
+                applyPriority(4, "Priorità 4 — Da mantenere totale")
             },
             .separator,
             .action(
-                title: "1 — Hero (Priorità alta)",
-                icon: .flag,
-                iconColor: priorityColor(for: 1),
-                shortcut: "1",
-                isSelected: clip.priority == 1
-            ) {
-                applyPriority(1, "Priorità Clip (Hero)")
-            },
-            .action(
-                title: "2 — Buona",
-                icon: .flag,
-                iconColor: priorityColor(for: 2),
-                shortcut: "2",
-                isSelected: clip.priority == 2
-            ) {
-                applyPriority(2, "Priorità Clip (Buona)")
-            },
-            .action(
-                title: "3 — Secondaria / Filler",
+                title: "3 — Clip Eccellente",
                 icon: .flag,
                 iconColor: priorityColor(for: 3),
                 shortcut: "3",
                 isSelected: clip.priority == 3
             ) {
-                applyPriority(3, "Priorità Clip (Filler)")
+                applyPriority(3, "Priorità 3 — Clip Eccellente")
+            },
+            .action(
+                title: "2 — Clip Buona",
+                icon: .flag,
+                iconColor: priorityColor(for: 2),
+                shortcut: "2",
+                isSelected: clip.priority == 2
+            ) {
+                applyPriority(2, "Priorità 2 — Clip Buona")
+            },
+            .action(
+                title: "1 — Clip OK",
+                icon: .flag,
+                iconColor: priorityColor(for: 1),
+                shortcut: "1",
+                isSelected: clip.priority == 1
+            ) {
+                applyPriority(1, "Priorità 1 — Clip OK")
             },
             .separator,
             .action(
@@ -5524,6 +5524,7 @@ public final class TimelineViewController: NSViewController {
     public var onClipDoubleClicked: ((TimelineClip) -> Void)?
     public var onRelinkMediaItemRequested: ((MediaItem) -> Void)?
     public var onRevealInMediaPoolRequested: ((MediaItem) -> Void)?
+    public var onApplyAutoDetectedOrientations: (([UUID: ClipOrientation]) -> Void)?
     public var onRestoreDiscardedClips: ((Set<UUID>) -> Void)?
     public var onSelectionChanged: (() -> Void)?
     public var canStartCrossTimelineDragOutAtScreenPoint: ((NSPoint) -> Bool)?
@@ -5551,7 +5552,7 @@ public final class TimelineViewController: NSViewController {
     private let fpsWarningButton = FlatButton(title: "⚠ FPS")
     private let filterButton = IconActionButton(toolTip: "Filtro Smart Selezione", isToggleMode: true)
     private let restoreDiscardedButton = FlatButton(title: "↩ Ripristina in AI")
-    private let smartCullButton = IconActionButton(toolTip: "Selettore AI — Genera Selezione AI o Confronta", isToggleMode: false)
+    private let smartCullButton = IconActionButton(toolTip: "Selettore AI — Genera Selezione AI", isToggleMode: false)
     private var activeSmartCullDialog: SmartCullDialog?
     private var filterPopover: NSPopover?
     private var comparePopover: NSPopover?
@@ -6608,10 +6609,11 @@ public final class TimelineViewController: NSViewController {
             inputs: inputs,
             sourceLabel: model.name,
             sourceFormat: model.format,
-            defaultOutputName: "Selezione AI - \(model.name)",
-            initialMode: .generate,
-            preselectedCompareAITimelineId: model.id
-        ) { [weak self] newSelection, rejectedSelection, report in
+            defaultOutputName: "Selezione AI - \(model.name)"
+        ) { [weak self] newSelection, rejectedSelection, report, appliedOrientations in
+            if !appliedOrientations.isEmpty {
+                self?.onApplyAutoDetectedOrientations?(appliedOrientations)
+            }
             EditorProject.shared.timelines.append(newSelection)
             let activeIdx = EditorProject.shared.timelines.count - 1
             if let rejSel = rejectedSelection {
@@ -6621,8 +6623,8 @@ public final class TimelineViewController: NSViewController {
             EditorProject.shared.onProjectChanged?()
             self?.onSwitchTimeline?(newSelection)
             DebugLogger.shared.log(
-                String(format: "Selezione AI '%@' creata (%.1f min, P1=%d P2=%d P3=%d, %d doppioni uniti, %d scarti in parallelo).",
-                       newSelection.name, report.totalNetDurationSec / 60.0, report.p1Count, report.p2Count, report.p3Count, report.duplicateCount, report.discardedSegmentCount ?? 0),
+                String(format: "Selezione AI '%@' creata (%.1f min, 3=%d 2=%d 1=%d, %d clip auto-ruotate, %d scarti in parallelo).",
+                       newSelection.name, report.totalNetDurationSec / 60.0, report.p3Count, report.p2Count, report.p1Count, report.autoRotatedClipsCount ?? 0, report.discardedSegmentCount ?? 0),
                 level: .info
             )
         }
@@ -6904,10 +6906,10 @@ private final class SelectionFilterPopoverController: NSViewController {
     private var filter: SelectionSmartFilter
     private let onFilterChanged: (SelectionSmartFilter) -> Void
 
-    private let p4Check = NSButton(checkboxWithTitle: "4 — Dialogo / Intera", target: nil, action: nil)
-    private let p1Check = NSButton(checkboxWithTitle: "1 — Blu chiaro", target: nil, action: nil)
-    private let p2Check = NSButton(checkboxWithTitle: "2 — Blu medio", target: nil, action: nil)
-    private let p3Check = NSButton(checkboxWithTitle: "3 — Blu scuro", target: nil, action: nil)
+    private let p4Check = NSButton(checkboxWithTitle: "4 — Da mantenere totale", target: nil, action: nil)
+    private let p3Check = NSButton(checkboxWithTitle: "3 — Clip Eccellente", target: nil, action: nil)
+    private let p2Check = NSButton(checkboxWithTitle: "2 — Clip Buona", target: nil, action: nil)
+    private let p1Check = NSButton(checkboxWithTitle: "1 — Clip OK", target: nil, action: nil)
     private let noPrioCheck = NSButton(checkboxWithTitle: "Senza priorità", target: nil, action: nil)
     private let withMarkersCheck = NSButton(checkboxWithTitle: "Con marcatori", target: nil, action: nil)
     private let withoutMarkersCheck = NSButton(checkboxWithTitle: "Senza marcatori", target: nil, action: nil)
@@ -6979,9 +6981,9 @@ private final class SelectionFilterPopoverController: NSViewController {
         }
 
         stack.addArrangedSubview(makeColorRow(check: p4Check, dotColor: NSColor(calibratedRed: 0.56, green: 0.24, blue: 0.74, alpha: 1.0)))
-        stack.addArrangedSubview(makeColorRow(check: p1Check, dotColor: NSColor(calibratedRed: 0.36, green: 0.72, blue: 0.98, alpha: 1.0)))
-        stack.addArrangedSubview(makeColorRow(check: p2Check, dotColor: NSColor(calibratedRed: 0.16, green: 0.45, blue: 0.85, alpha: 1.0)))
-        stack.addArrangedSubview(makeColorRow(check: p3Check, dotColor: NSColor(calibratedRed: 0.08, green: 0.22, blue: 0.48, alpha: 1.0)))
+        stack.addArrangedSubview(makeColorRow(check: p3Check, dotColor: NSColor(calibratedRed: 0.34, green: 0.78, blue: 0.99, alpha: 1.0)))
+        stack.addArrangedSubview(makeColorRow(check: p2Check, dotColor: NSColor(calibratedRed: 0.16, green: 0.48, blue: 0.86, alpha: 1.0)))
+        stack.addArrangedSubview(makeColorRow(check: p1Check, dotColor: NSColor(calibratedRed: 0.14, green: 0.28, blue: 0.52, alpha: 1.0)))
         stack.addArrangedSubview(makeColorRow(check: noPrioCheck, dotColor: nil))
 
         let divider = NSBox()

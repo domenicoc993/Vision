@@ -234,6 +234,9 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         timelineVC.onRevealInMediaPoolRequested = { [weak self] item in
             self?.mediaPoolVC.revealMediaItemInPool(item)
         }
+        timelineVC.onApplyAutoDetectedOrientations = { [weak self] orientationsById in
+            self?.mediaPoolVC.applyAutoDetectedMediaOrientations(orientationsById)
+        }
         timelineVC.onSelectionChanged = { [weak self] in
             self?.audioInspectorVC.refreshFromModel()
         }

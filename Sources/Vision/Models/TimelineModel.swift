@@ -6028,7 +6028,10 @@ public final class TimelineModel {
         }
         let label: String
         switch priority {
-        case 4?: label = "Priorità 4 — Dialogo / Intera"
+        case 4?: label = "Priorità 4 — Da mantenere totale"
+        case 3?: label = "Priorità 3 — Clip Eccellente"
+        case 2?: label = "Priorità 2 — Clip Buona"
+        case 1?: label = "Priorità 1 — Clip OK"
         case let p?: label = "Priorità \(p)"
         case nil: label = "Priorità rimossa"
         }
@@ -6813,10 +6816,10 @@ public final class TimelineModel {
             workingOrder = Array(0..<pool.count)
         case (.random, false):
             let p4 = (0..<pool.count).filter { pool[$0].effectivePriority == 4 }.shuffled()
-            let p1 = (0..<pool.count).filter { pool[$0].effectivePriority == 1 }.shuffled()
-            let p2 = (0..<pool.count).filter { pool[$0].effectivePriority == 2 }.shuffled()
             let p3 = (0..<pool.count).filter { pool[$0].effectivePriority == 3 }.shuffled()
-            workingOrder = p4 + p1 + p2 + p3
+            let p2 = (0..<pool.count).filter { pool[$0].effectivePriority == 2 }.shuffled()
+            let p1 = (0..<pool.count).filter { pool[$0].effectivePriority == 1 }.shuffled()
+            workingOrder = p4 + p3 + p2 + p1
         }
 
         var assignedPerCage: [Int: (entryIdx: Int, effIn: Double, effOut: Double, span: Int)] = [:]
@@ -6838,7 +6841,7 @@ public final class TimelineModel {
             entry.freeRanges.map { $0.end - $0.start }.max() ?? 0.0
         }
 
-        // PASS 0 (Priorità 4 — Dialogo / Intera): inserita intera dall'inizio della prima gabbia libera che la contiene senza tagli e senza colpire clip bloccate; eventuale coda dell'ultima gabbia resta vuota.
+        // PASS 0 (Priorità 4 — Da mantenere totale): inserita intera dall'inizio della prima gabbia libera che la contiene senza tagli e senza colpire clip bloccate; eventuale coda dell'ultima gabbia resta vuota.
         // In modalità cronologiche (.chronological / .chronologicalRandom), rispetta la posizione proporzionale della clip nella Selezione invece di spostarla in testa.
         let lastTargetEndSec = targetCages.last?.endSeconds ?? 0.0
         var placedTier4Anchors: [(poolIdx: Int, startSlot: Int, endSlot: Int)] = []
@@ -7059,7 +7062,7 @@ public final class TimelineModel {
                 }
 
                 var needed = remainingCount - chosenSet.count
-                for tier in 1...3 where needed > 0 {
+                for tier in [3, 2, 1] where needed > 0 {
                     for requireMarker in [true, false] where needed > 0 {
                         let bucket = eligible.filter { idx in
                             guard !chosenSet.contains(idx), pool[idx].effectivePriority == tier else { return false }
@@ -7175,7 +7178,7 @@ public final class TimelineModel {
                         }
                     }
                 } else {
-                    for tier in 1...3 {
+                    for tier in [3, 2, 1] {
                         for requireMarker in [true, false] {
                             for idx in orderedForSlot {
                                 guard pool[idx].effectivePriority == tier, !pool[idx].pass1Used else { continue }
@@ -7210,7 +7213,7 @@ public final class TimelineModel {
                 let neededDur = cage.durationSeconds
                 var matched = false
 
-                let tierBatches: [Int] = (orderMode == .inclusive) ? [0] : [1, 2, 3]
+                let tierBatches: [Int] = (orderMode == .inclusive) ? [0] : [3, 2, 1]
                 for tier in tierBatches {
                     let candidates = workingOrder
                         .filter { idx in
@@ -9923,7 +9926,7 @@ public final class TimelineModel {
                     case (nil, let x): return x
                     case (let x, nil): return x
                     case (4?, _), (_, 4?): return 4
-                    case (let x?, let y?): return min(x, y)
+                    case (let x?, let y?): return max(x, y)
                     }
                 }
                 func appendUniqueMarkers(_ dst: inout [Double], _ src: [Double]) {

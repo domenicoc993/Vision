@@ -112,7 +112,7 @@ public final class KeyboardShortcutsDialog: NSViewController, NSSearchFieldDeleg
                 ShortcutEntry(keys: "Tab + Trascina", description: "Slip contenuto clip con anteprima IN/OUT (Classico, Selezione, Gabbie)"),
                 ShortcutEntry(keys: "U", description: "Alterna sorgente come Selezione / Clip originale"),
                 ShortcutEntry(keys: "S / B", description: "Spezza clip alla testina (Blade)"),
-                ShortcutEntry(keys: "1 / 2 / 3 / 4", description: "Assegna priorità clip (1 Hero, 2 Buona, 3 Filler, 4 Dialogo/Intera)"),
+                ShortcutEntry(keys: "1 / 2 / 3 / 4", description: "Assegna priorità clip (1 OK, 2 Buona, 3 Eccellente, 4 Da mantenere totale)"),
                 ShortcutEntry(keys: "0", description: "Rimuovi priorità dalla clip"),
                 ShortcutEntry(keys: "M", description: "Aggiungi / rimuovi marcatore (o sbarra su traccia audio)"),
                 ShortcutEntry(keys: "Trascina Pin / ⌫", description: "Sposta o elimina marcatore / beat marker su audio e video"),

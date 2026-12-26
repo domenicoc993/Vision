@@ -11,11 +11,81 @@
 @implementation VisionBridgeFaceResult
 @end
 
+@implementation VisionBridgeOrientationResult
+@end
+
 BOOL VisionBridgeSupportsAestheticsAPI(void) {
     if (@available(macOS 15.0, *)) {
         return YES;
     }
     return NO;
+}
+
+VisionBridgeOrientationResult *VisionBridgeDetectFrameOrientation(CVPixelBufferRef pixelBuffer) {
+    VisionBridgeOrientationResult *result = [[VisionBridgeOrientationResult alloc] init];
+    result.vote0 = 0.0;
+    result.vote90 = 0.0;
+    result.vote180 = 0.0;
+    result.vote270 = 0.0;
+    result.faceCount = 0;
+    result.poseCount = 0;
+
+    @autoreleasepool {
+        VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCVPixelBuffer:pixelBuffer orientation:kCGImagePropertyOrientationUp options:@{}];
+        VNDetectFaceRectanglesRequest *faceReq = [[VNDetectFaceRectanglesRequest alloc] init];
+        VNDetectHumanBodyPoseRequest *poseReq = [[VNDetectHumanBodyPoseRequest alloc] init];
+        NSError *err = nil;
+        if (![handler performRequests:@[faceReq, poseReq] error:&err]) {
+            return result;
+        }
+
+        // 1. Face roll voting (area-weighted, empirically verified 16/16 on Vozza rotated + normal clips)
+        NSArray<VNFaceObservation *> *faces = faceReq.results;
+        result.faceCount = (NSInteger)faces.count;
+        for (VNFaceObservation *f in faces) {
+            if (f.roll == nil) { continue; }
+            double deg = f.roll.doubleValue * 180.0 / M_PI;
+            double norm = fmod(fmod(deg, 360.0) + 540.0, 360.0) - 180.0;
+            double area = (double)(f.boundingBox.size.width * f.boundingBox.size.height);
+            double w = fmin(3.0, fmax(0.6, sqrt(fmax(0.0, area)) * 12.0));
+            if (fabs(norm) <= 35.0) {
+                result.vote0 += w;
+            } else if (fabs(norm - 90.0) <= 35.0) {
+                result.vote90 += w;
+            } else if (fabs(norm + 90.0) <= 35.0) {
+                result.vote270 += w;
+            } else if (fabs(fabs(norm) - 180.0) <= 35.0) {
+                result.vote180 += w;
+            }
+        }
+
+        // 2. Human body pose voting (hip/root -> nose/neck vector indicates true "UP")
+        NSArray<VNHumanBodyPoseObservation *> *poses = poseReq.results;
+        result.poseCount = (NSInteger)poses.count;
+        for (VNHumanBodyPoseObservation *p in poses) {
+            NSError *pErr = nil;
+            NSDictionary<VNHumanBodyPoseObservationJointName, VNRecognizedPoint *> *pts = [p recognizedPointsForJointsGroupName:VNHumanBodyPoseObservationJointsGroupNameAll error:&pErr];
+            if (!pts) { continue; }
+            VNRecognizedPoint *top = pts[VNHumanBodyPoseObservationJointNameNose] ?: pts[VNHumanBodyPoseObservationJointNameNeck];
+            VNRecognizedPoint *bot = pts[VNHumanBodyPoseObservationJointNameRoot] ?: pts[VNHumanBodyPoseObservationJointNameLeftHip] ?: pts[VNHumanBodyPoseObservationJointNameRightHip];
+            if (!top || !bot || top.confidence <= 0.35f || bot.confidence <= 0.35f) { continue; }
+            double dx = (double)(top.location.x - bot.location.x);
+            double dy = (double)(top.location.y - bot.location.y);
+            if (hypot(dx, dy) < 0.08) { continue; }
+            double angDeg = atan2(dx, dy) * 180.0 / M_PI;
+            if (fabs(angDeg) <= 35.0) {
+                result.vote0 += 1.2;
+            } else if (fabs(angDeg + 90.0) <= 35.0) {
+                result.vote90 += 1.2;
+            } else if (fabs(angDeg - 90.0) <= 35.0) {
+                result.vote270 += 1.2;
+            } else if (fabs(fabs(angDeg) - 180.0) <= 35.0) {
+                result.vote180 += 1.2;
+            }
+        }
+    }
+
+    return result;
 }
 
 VisionBridgePrimaryResult *VisionBridgeAnalyzePrimary(CVPixelBufferRef pixelBuffer) {
