@@ -151,13 +151,13 @@ public final class AppUpdateManager: @unchecked Sendable {
             throw NSError(domain: "VisionUpdate", code: -2, userInfo: [NSLocalizedDescriptionKey: "Download aggiornamento fallito."])
         }
 
-        let zipURL = cachesRoot.appendingPathComponent(manifest.filename)
-        try fm.moveItem(at: tempDownloadURL, to: zipURL)
+        let archiveURL = cachesRoot.appendingPathComponent(manifest.filename)
+        try fm.moveItem(at: tempDownloadURL, to: archiveURL)
 
         // Verify SHA-256 streaming in chunks
-        let computedHash = try Self.sha256File(at: zipURL)
+        let computedHash = try Self.sha256File(at: archiveURL)
         guard computedHash.lowercased() == manifest.sha256.lowercased() else {
-            try? fm.removeItem(at: zipURL)
+            try? fm.removeItem(at: archiveURL)
             throw NSError(
                 domain: "VisionUpdate",
                 code: -3,
@@ -167,17 +167,53 @@ public final class AppUpdateManager: @unchecked Sendable {
 
         let stagingDir = cachesRoot.appendingPathComponent("staging", isDirectory: true)
         try fm.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+        let appURL = stagingDir.appendingPathComponent("Vision.app", isDirectory: true)
 
-        let unzipProc = Process()
-        unzipProc.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
-        unzipProc.arguments = ["-xk", zipURL.path, stagingDir.path]
-        try unzipProc.run()
-        unzipProc.waitUntilExit()
-        guard unzipProc.terminationStatus == 0 else {
-            throw NSError(domain: "VisionUpdate", code: -4, userInfo: [NSLocalizedDescriptionKey: "Decompressione dell'aggiornamento fallita."])
+        if manifest.filename.lowercased().hasSuffix(".dmg") {
+            let mntDir = cachesRoot.appendingPathComponent("mnt", isDirectory: true)
+            try fm.createDirectory(at: mntDir, withIntermediateDirectories: true)
+
+            let mountProc = Process()
+            mountProc.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
+            mountProc.arguments = ["attach", "-nobrowse", "-readonly", "-noverify", "-mountpoint", mntDir.path, archiveURL.path]
+            try mountProc.run()
+            mountProc.waitUntilExit()
+            guard mountProc.terminationStatus == 0 else {
+                throw NSError(domain: "VisionUpdate", code: -4, userInfo: [NSLocalizedDescriptionKey: "Montaggio del pacchetto DMG fallito."])
+            }
+            defer {
+                let detachProc = Process()
+                detachProc.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
+                detachProc.arguments = ["detach", mntDir.path, "-force"]
+                try? detachProc.run()
+                detachProc.waitUntilExit()
+            }
+
+            let sourceAppURL = mntDir.appendingPathComponent("Vision.app", isDirectory: true)
+            guard fm.fileExists(atPath: sourceAppURL.path) else {
+                throw NSError(domain: "VisionUpdate", code: -5, userInfo: [NSLocalizedDescriptionKey: "Il DMG scaricato non contiene Vision.app."])
+            }
+
+            let copyProc = Process()
+            copyProc.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+            copyProc.arguments = [sourceAppURL.path, appURL.path]
+            try copyProc.run()
+            copyProc.waitUntilExit()
+            guard copyProc.terminationStatus == 0 else {
+                throw NSError(domain: "VisionUpdate", code: -6, userInfo: [NSLocalizedDescriptionKey: "Copia di Vision.app dal DMG fallita."])
+            }
+        } else {
+            // Legacy .zip fallback
+            let unzipProc = Process()
+            unzipProc.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+            unzipProc.arguments = ["-xk", archiveURL.path, stagingDir.path]
+            try unzipProc.run()
+            unzipProc.waitUntilExit()
+            guard unzipProc.terminationStatus == 0 else {
+                throw NSError(domain: "VisionUpdate", code: -4, userInfo: [NSLocalizedDescriptionKey: "Decompressione dell'aggiornamento fallita."])
+            }
         }
 
-        let appURL = stagingDir.appendingPathComponent("Vision.app", isDirectory: true)
         let binaryURL = appURL.appendingPathComponent("Contents/MacOS/Vision")
         guard fm.fileExists(atPath: binaryURL.path) else {
             throw NSError(domain: "VisionUpdate", code: -5, userInfo: [NSLocalizedDescriptionKey: "Il pacchetto scaricato non contiene un Vision.app valido."])

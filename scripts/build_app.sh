@@ -44,7 +44,6 @@ while [[ $# -gt 0 ]]; do
             ;;
         --publish|-p)
             DO_PUBLISH=true
-            MAKE_ZIP=true
             MAKE_DMG=true
             ;;
         --notes)
@@ -55,15 +54,15 @@ while [[ $# -gt 0 ]]; do
             echo "Uso: ./build_app.sh [OPZIONI]"
             echo ""
             echo "Opzioni:"
-            echo "  --release        Compila in modalità Release (default, ottimizzata, genera zip + dmg)"
+            echo "  --release        Compila in modalità Release (default, ottimizzata, genera Vision-macOS.dmg)"
             echo "  --debug, -d      Compila in modalità Debug"
             echo "  --run, -r        Avvia l'app al termine della compilazione"
             echo "  --install, -i    Installa Vision.app nella cartella /Applications"
-            echo "  --zip, -z        Genera comunque Vision-macOS.zip (default in --release)"
-            echo "  --no-zip         Salta la generazione di Vision-macOS.zip"
             echo "  --dmg            Genera l'installer drag-and-drop Vision-macOS.dmg (default in --release)"
             echo "  --no-dmg         Salta la generazione di Vision-macOS.dmg"
-            echo "  --publish, -p    Incrementa CFBundleVersion e pubblica zip + dmg su Cloudflare R2"
+            echo "  --zip, -z        Genera anche l'archivio opzionale Vision-macOS.zip"
+            echo "  --no-zip         Salta la generazione di Vision-macOS.zip"
+            echo "  --publish, -p    Incrementa CFBundleVersion e pubblica Vision-<build>.dmg su Cloudflare R2"
             echo "  --notes TEXT     Note di rilascio incluse nel manifest auto-update"
             echo "  --help, -h       Mostra questo messaggio di aiuto"
             exit 0
@@ -89,11 +88,7 @@ if $DO_PUBLISH && [[ -f "$INFO_PLIST" ]]; then
 fi
 
 if [[ "$MAKE_ZIP" == "auto" ]]; then
-    if [[ "$CONFIG" == "release" ]]; then
-        MAKE_ZIP=true
-    else
-        MAKE_ZIP=false
-    fi
+    MAKE_ZIP=false
 fi
 
 if [[ "$MAKE_DMG" == "auto" ]]; then
@@ -228,7 +223,7 @@ fi
 if $DO_PUBLISH; then
     APP_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$INFO_PLIST" 2>/dev/null || echo 1.0.0)"
     APP_BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$INFO_PLIST" 2>/dev/null || date +%Y%m%d%H%M)"
-    "$PROJECT_DIR/scripts/publish_release.sh" "$ZIP_PATH" "$APP_VERSION" "$APP_BUILD" "$RELEASE_NOTES" "$DMG_PATH"
+    "$PROJECT_DIR/scripts/publish_release.sh" "$DMG_PATH" "$APP_VERSION" "$APP_BUILD" "$RELEASE_NOTES"
 fi
 
 if $DO_RUN; then
