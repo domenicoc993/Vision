@@ -269,6 +269,7 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
             DispatchQueue.main.async {
                 self.mediaPoolVC.updateTimelinePopUp()
                 self.mediaPoolVC.updateFolderPopUp()
+                self.mediaPoolVC.refreshMediaPoolDisplay()
                 self.mediaPoolVC.refreshTimelineGrid()
                 self.timelineVC.updateTimelineIndicator()
                 self.playerVC.updateProxyUI()

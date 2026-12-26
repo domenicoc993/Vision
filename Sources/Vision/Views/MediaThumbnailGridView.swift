@@ -217,7 +217,11 @@ public final class MediaThumbnailCardView: NSView, NSDraggingSource {
     public var onOpenFolder: ((MediaFolder) -> Void)?
     public var onRenameFolder: ((MediaFolder) -> Void)?
     public var onRelinkFolder: ((MediaFolder) -> Void)?
+    public var onSmartCullFolder: ((MediaFolder) -> Void)?
     public var onDeleteFolder: ((MediaFolder) -> Void)?
+    public var onSmartCullTimeline: ((TimelineModel) -> Void)?
+    public var onCompareSelectionAI: ((TimelineModel) -> Void)?
+    public var onSmartCullMedia: (([MediaItem]) -> Void)?
     public var onRenameMedia: ((MediaItem) -> Void)?
     public var onRelinkMedia: (([MediaItem]) -> Void)?
     public var onReplaceMediaSource: ((MediaItem) -> Void)?
@@ -783,6 +787,23 @@ public final class MediaThumbnailCardView: NSView, NSDraggingSource {
                 self?.onExportTimeline?(tl, idx)
             })
             items.append(.separator)
+            items.append(.action(
+                title: tl.isSelection ? "Selezione AI da questa Selezione..." : "Selezione AI da questa Timeline...",
+                icon: .wandSparkles,
+                iconColor: .systemPurple
+            ) { [weak self] in
+                self?.onSmartCullTimeline?(tl)
+            })
+            if tl.isSelection {
+                items.append(.action(
+                    title: "Confronta AI vs Manuale...",
+                    icon: .scale,
+                    iconColor: .systemCyan
+                ) { [weak self] in
+                    self?.onCompareSelectionAI?(tl)
+                })
+            }
+            items.append(.separator)
             if tl.isSelection {
                 items.append(.action(title: "Converti in Timeline normale", icon: .arrowLeftRight, iconColor: .systemCyan) { [weak self] in
                     self?.onConvertToTimeline?(idx)
@@ -821,6 +842,9 @@ public final class MediaThumbnailCardView: NSView, NSDraggingSource {
             })
             items.append(.action(title: "Ricollega clip...", icon: .link, iconColor: .systemCyan) { [weak self] in
                 self?.onRelinkFolder?(f)
+            })
+            items.append(.action(title: "Selezione AI cartella...", icon: .wandSparkles, iconColor: .systemPurple) { [weak self] in
+                self?.onSmartCullFolder?(f)
             })
             items.append(.separator)
             if multiCount > 1 {
@@ -888,6 +912,12 @@ public final class MediaThumbnailCardView: NSView, NSDraggingSource {
             }
 
             items.append(.separator)
+            if targetItems.contains(where: { $0.hasVideo }) {
+                items.append(.action(title: "Selezione AI...", icon: .wandSparkles, iconColor: .systemPurple) { [weak self] in
+                    self?.onSmartCullMedia?(targetItems)
+                })
+                items.append(.separator)
+            }
             let deleteTitle = multiCount > 1
                 ? "Elimina \(multiCount) elementi dal Media Pool..."
                 : (targetItems.count > 1
@@ -995,7 +1025,11 @@ public final class MediaThumbnailGridView: NSView {
     public var onOpenFolder: ((MediaFolder) -> Void)?
     public var onRenameFolder: ((MediaFolder) -> Void)?
     public var onRelinkFolder: ((MediaFolder) -> Void)?
+    public var onSmartCullFolder: ((MediaFolder) -> Void)?
     public var onDeleteFolder: ((MediaFolder) -> Void)?
+    public var onSmartCullTimeline: ((TimelineModel) -> Void)?
+    public var onCompareSelectionAI: ((TimelineModel) -> Void)?
+    public var onSmartCullMedia: (([MediaItem]) -> Void)?
     public var onRenameMedia: ((MediaItem) -> Void)?
     public var onRelinkMedia: (([MediaItem]) -> Void)?
     public var onReplaceMediaSource: ((MediaItem) -> Void)?
@@ -1346,6 +1380,18 @@ public final class MediaThumbnailGridView: NSView {
             }
             card.onRelinkFolder = { [weak self] f in
                 self?.onRelinkFolder?(f)
+            }
+            card.onSmartCullFolder = { [weak self] f in
+                self?.onSmartCullFolder?(f)
+            }
+            card.onSmartCullTimeline = { [weak self] tl in
+                self?.onSmartCullTimeline?(tl)
+            }
+            card.onCompareSelectionAI = { [weak self] tl in
+                self?.onCompareSelectionAI?(tl)
+            }
+            card.onSmartCullMedia = { [weak self] items in
+                self?.onSmartCullMedia?(items)
             }
             card.onDeleteFolder = { [weak self] f in
                 self?.onDeleteFolder?(f)

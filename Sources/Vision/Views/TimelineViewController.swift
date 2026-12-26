@@ -5535,6 +5535,8 @@ public final class TimelineViewController: NSViewController {
     private let zoomSlider = VisionSlider(value: 0.5, minValue: 0.0, maxValue: 1.0, defaultValue: 0.5)
     private let fpsWarningButton = FlatButton(title: "⚠ FPS")
     private let filterButton = IconActionButton(toolTip: "Filtro Smart Selezione", isToggleMode: true)
+    private let smartCullButton = IconActionButton(toolTip: "Selettore AI — Genera Selezione AI o Confronta", isToggleMode: false)
+    private var activeSmartCullDialog: SmartCullDialog?
     private var filterPopover: NSPopover?
     private var comparePopover: NSPopover?
     private let warningToastBox = NSView()
@@ -6090,12 +6092,23 @@ public final class TimelineViewController: NSViewController {
         updateGhostGapsButtonTitle()
         centerStack.addArrangedSubview(ghostGapsButton)
 
-        // RIGHT (lato opposto al selettore timeline): Filtro Selezione + Zoom Slider
+        // RIGHT (lato opposto al selettore timeline): Selettore AI + Filtro Selezione + Zoom Slider
+        smartCullButton.translatesAutoresizingMaskIntoConstraints = false
+        smartCullButton.image = Lucide.template(.wandSparkles, size: 16)
+        smartCullButton.activeTintColor = .systemPurple
+        smartCullButton.target = self
+        smartCullButton.action = #selector(onSmartCullButtonClicked)
+        smartCullButton.isHidden = !model.isSelection
+        smartCullButton.widthAnchor.constraint(equalToConstant: 24).isActive = true
+        smartCullButton.heightAnchor.constraint(equalToConstant: 24).isActive = true
+        rightStack.addArrangedSubview(smartCullButton)
+
         filterButton.translatesAutoresizingMaskIntoConstraints = false
         filterButton.image = Lucide.template(.filter, size: 16)
         filterButton.activeTintColor = .systemPurple
         filterButton.target = self
         filterButton.action = #selector(onFilterButtonClicked)
+        smartCullButton.isHidden = !model.isSelection
         filterButton.isHidden = !model.isSelection
         filterButton.isToggleActive = model.isSmartFilterActive
         filterButton.widthAnchor.constraint(equalToConstant: 24).isActive = true
@@ -6198,6 +6211,7 @@ public final class TimelineViewController: NSViewController {
             isCompare: model.isTemporaryCompare,
             showDropdownIndicator: EditorProject.shared.timelines.count > 1
         )
+        smartCullButton.isHidden = !model.isSelection
         filterButton.isHidden = !model.isSelection
         filterButton.isToggleActive = model.isSmartFilterActive
         compareButton.isToggleActive = model.isTemporaryCompare
@@ -6518,6 +6532,30 @@ public final class TimelineViewController: NSViewController {
         popover.contentSize = NSSize(width: 245, height: 225)
         popover.show(relativeTo: filterButton.bounds, of: filterButton, preferredEdge: .maxY)
         self.filterPopover = popover
+    }
+
+    @objc private func onSmartCullButtonClicked() {
+        let inputs = SmartCullInputClip.fromTimeline(model)
+        let dialog = SmartCullDialog(
+            inputs: inputs,
+            sourceLabel: model.name,
+            sourceFormat: model.format,
+            defaultOutputName: "Selezione AI - \(model.name)",
+            initialMode: .generate,
+            preselectedCompareAITimelineId: model.id
+        ) { [weak self] newSelection, report in
+            EditorProject.shared.timelines.append(newSelection)
+            EditorProject.shared.activeTimelineIndex = EditorProject.shared.timelines.count - 1
+            EditorProject.shared.onProjectChanged?()
+            self?.onSwitchTimeline?(newSelection)
+            DebugLogger.shared.log(
+                String(format: "Selezione AI '%@' creata (%.1f min, P1=%d P2=%d P3=%d, %d doppioni uniti).",
+                       newSelection.name, report.totalNetDurationSec / 60.0, report.p1Count, report.p2Count, report.p3Count, report.duplicateCount),
+                level: .info
+            )
+        }
+        self.activeSmartCullDialog = dialog
+        dialog.showWindow(nil)
     }
 
     @objc private func onCompareClicked() {

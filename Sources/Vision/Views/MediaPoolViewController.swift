@@ -222,6 +222,7 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
     private var isApplyingSortDescriptors: Bool = false
     private var folderSortPreferences: [String: (key: ContentSortKey, ascending: Bool)] = [:]
     private var activeProxyDialog: ProxyGenerationDialog?
+    private var activeSmartCullDialog: SmartCullDialog?
     private var cachedMediaUsage: [UUID: (current: Int, total: Int)] = [:]
 
     public var isTimelineGridVisible: Bool {
@@ -1635,6 +1636,19 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
         gridView.onRelinkFolder = { [weak self] f in
             self?.relinkMediaInFolder(f)
         }
+        gridView.onSmartCullFolder = { [weak self] f in
+            self?.openSmartCullForFolder(f)
+        }
+        gridView.onSmartCullTimeline = { [weak self] tl in
+            self?.openSmartCullForTimeline(tl)
+        }
+        gridView.onCompareSelectionAI = { [weak self] tl in
+            self?.openSmartCullComparison(aiTimeline: tl)
+        }
+        gridView.onSmartCullMedia = { [weak self] items in
+            let label = items.count == 1 ? items[0].name : "\(items.count) clip selezionate"
+            self?.openSmartCullForMedia(items: items, sourceLabel: label)
+        }
         gridView.onRelinkMedia = { [weak self] items in
             self?.relinkOrReplaceMediaItems(items, allowSingleFile: items.count == 1, forceManualReplace: false)
         }
@@ -2517,6 +2531,9 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
                     .action(title: "Ricollega clip...", icon: .link, iconColor: .systemCyan) { [weak self] in
                         self?.relinkMediaInFolder(folder)
                     },
+                    .action(title: "Selezione AI cartella...", icon: .wandSparkles, iconColor: .systemPurple) { [weak self] in
+                        self?.openSmartCullForFolder(folder)
+                    },
                     .separator,
                     .action(title: "Elimina cartella", icon: .trash, isDestructive: true) { [weak self] in
                         self?.deleteFolder(id: folder.id)
@@ -2619,6 +2636,23 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
                 self?.delegate?.didRequestExportTimelineToFCPXML(timeline)
             })
             items.append(.separator)
+            items.append(.action(
+                title: timeline.isSelection ? "Selezione AI da questa Selezione..." : "Selezione AI da questa Timeline...",
+                icon: .wandSparkles,
+                iconColor: .systemPurple
+            ) { [weak self] in
+                self?.openSmartCullForTimeline(timeline)
+            })
+            if timeline.isSelection {
+                items.append(.action(
+                    title: "Confronta AI vs Manuale...",
+                    icon: .scale,
+                    iconColor: .systemCyan
+                ) { [weak self] in
+                    self?.openSmartCullComparison(aiTimeline: timeline)
+                })
+            }
+            items.append(.separator)
             if timeline.isSelection {
                 items.append(.action(title: "Converti in Timeline normale", icon: .arrowLeftRight, iconColor: .systemCyan) { [weak self] in
                     self?.convertSelectionToTimeline(index: index)
@@ -2659,6 +2693,9 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
             })
             items.append(.action(title: "Ricollega clip...", icon: .link, iconColor: .systemCyan) { [weak self] in
                 self?.relinkMediaInFolder(folder)
+            })
+            items.append(.action(title: "Selezione AI cartella...", icon: .wandSparkles, iconColor: .systemPurple) { [weak self] in
+                self?.openSmartCullForFolder(folder)
             })
             items.append(.separator)
             if isPartOfMultiSelection {
@@ -2734,6 +2771,12 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
             items.append(.action(title: "Crea Nuova Selezione...", icon: .sparkles, iconColor: .systemPurple) { [weak self] in
                 self?.createSelectionFromMedia(fallback: media)
             })
+            if targetItems.contains(where: { $0.hasVideo }) {
+                items.append(.action(title: "Selezione AI...", icon: .wandSparkles, iconColor: .systemPurple) { [weak self] in
+                    let label = targetItems.count == 1 ? targetItems[0].name : "\(targetItems.count) clip selezionate"
+                    self?.openSmartCullForMedia(items: targetItems, sourceLabel: label)
+                })
+            }
             items.append(.action(title: "Crea Proxy Video...", icon: .zap, iconColor: .systemTeal) { [weak self] in
                 self?.generateProxyForMedia(fallback: media)
             })
@@ -2815,6 +2858,78 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
             }
         }
         self.activeProxyDialog = dialog
+        dialog.showWindow(nil)
+    }
+
+    private func openSmartCullForMedia(items: [MediaItem], sourceLabel: String) {
+        let inputs = SmartCullInputClip.fromMediaItems(items)
+        presentSmartCullDialog(
+            inputs: inputs,
+            sourceLabel: sourceLabel,
+            sourceFormat: timelineModel?.format,
+            defaultOutputName: "Selezione AI - \(sourceLabel)",
+            initialMode: .generate,
+            preselectedCompareAIId: nil
+        )
+    }
+
+    private func openSmartCullForFolder(_ folder: MediaFolder) {
+        let scopedIds = descendantMediaItemIds(inFolder: folder.id)
+        let scopedItems = mediaItems.filter { scopedIds.contains($0.id) }
+        openSmartCullForMedia(items: scopedItems, sourceLabel: folder.name)
+    }
+
+    private func openSmartCullForTimeline(_ timeline: TimelineModel) {
+        let inputs = SmartCullInputClip.fromTimeline(timeline)
+        presentSmartCullDialog(
+            inputs: inputs,
+            sourceLabel: timeline.name,
+            sourceFormat: timeline.format,
+            defaultOutputName: "Selezione AI - \(timeline.name)",
+            initialMode: .generate,
+            preselectedCompareAIId: nil
+        )
+    }
+
+    private func openSmartCullComparison(aiTimeline: TimelineModel?) {
+        presentSmartCullDialog(
+            inputs: aiTimeline.map { SmartCullInputClip.fromTimeline($0) } ?? [],
+            sourceLabel: aiTimeline?.name ?? "Progetto",
+            sourceFormat: aiTimeline?.format ?? timelineModel?.format,
+            defaultOutputName: "Selezione AI",
+            initialMode: .compare,
+            preselectedCompareAIId: aiTimeline?.id
+        )
+    }
+
+    private func presentSmartCullDialog(
+        inputs: [SmartCullInputClip],
+        sourceLabel: String,
+        sourceFormat: TimelineFormat?,
+        defaultOutputName: String,
+        initialMode: SmartCullDialog.InitialMode,
+        preselectedCompareAIId: UUID?
+    ) {
+        let dialog = SmartCullDialog(
+            inputs: inputs,
+            sourceLabel: sourceLabel,
+            sourceFormat: sourceFormat,
+            defaultOutputName: defaultOutputName,
+            initialMode: initialMode,
+            preselectedCompareAITimelineId: preselectedCompareAIId
+        ) { [weak self] newSelection, report in
+            EditorProject.shared.timelines.append(newSelection)
+            EditorProject.shared.activeTimelineIndex = EditorProject.shared.timelines.count - 1
+            EditorProject.shared.onProjectChanged?()
+            self?.refreshMediaPoolDisplay()
+            self?.delegate?.didSwitchActiveTimeline(to: newSelection)
+            DebugLogger.shared.log(
+                String(format: "Selezione AI '%@' creata (%.1f min, P1=%d P2=%d P3=%d, %d doppioni uniti).",
+                       newSelection.name, report.totalNetDurationSec / 60.0, report.p1Count, report.p2Count, report.p3Count, report.duplicateCount),
+                level: .info
+            )
+        }
+        self.activeSmartCullDialog = dialog
         dialog.showWindow(nil)
     }
 

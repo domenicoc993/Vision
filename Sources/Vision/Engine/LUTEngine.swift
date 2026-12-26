@@ -757,6 +757,14 @@ public final class LUTEngine: @unchecked Sendable {
         return resolveLUTParametersLocked()
     }
 
+    /// Restituisce i parametri della LUT integrata `Panasonic V-Log -> Rec.709` (`65³` se presente nel bundle).
+    public static func panasonicVLogCubeParameters() -> LUTParameters {
+        if let cube = cachedPanasonicVLogCube {
+            return .cube(dimension: cube.dimension, data: cube.data)
+        }
+        return .colorControls(saturation: 1.35, contrast: 1.15, brightness: 0.02)
+    }
+
     /// Restituisce i parametri della LUT selezionata ignorando lo stato ON/OFF del viewer (usato dall'export "Applica LUT").
     public func configuredLUTParameters() -> LUTParameters {
         stateLock.lock()
