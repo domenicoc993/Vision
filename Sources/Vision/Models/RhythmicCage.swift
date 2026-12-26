@@ -8,6 +8,10 @@ public enum BeatIntervalMode: String, CaseIterable, Codable {
     case fourBeats = "4 Battiti (1 Battuta / Disteso)"
     case dynamicTransients = "Momenti Forti (Picchi & Esplosioni)"
     case adaptiveDirector = "Regia Adattiva (Ritmo + Picchi)"
+    case styleReelSocial = "Stile AI: Reel Social"
+    case styleSpotRecap = "Stile AI: Spot & Recap"
+    case styleTrailerEventi = "Stile AI: Trailer Eventi"
+    case styleFilmEventi = "Stile AI: Film Eventi"
 
     public var shortTitle: String {
         switch self {
@@ -16,7 +20,25 @@ public enum BeatIntervalMode: String, CaseIterable, Codable {
         case .fourBeats: return "4 Beat"
         case .dynamicTransients: return "Momenti Forti"
         case .adaptiveDirector: return "Regia Adattiva"
+        case .styleReelSocial: return "AI Reel"
+        case .styleSpotRecap: return "AI Spot"
+        case .styleTrailerEventi: return "AI Trailer"
+        case .styleFilmEventi: return "AI Film"
         }
+    }
+
+    public var styleProfile: StyleProfile? {
+        switch self {
+        case .styleReelSocial: return .reelSocial
+        case .styleSpotRecap: return .spotRecap
+        case .styleTrailerEventi: return .trailerEventi
+        case .styleFilmEventi: return .filmEventi
+        default: return nil
+        }
+    }
+
+    public var isLearnedStyle: Bool {
+        styleProfile != nil
     }
 }
 

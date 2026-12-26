@@ -42,6 +42,142 @@ public struct AdaptiveGridSlot: Sendable, Hashable, Codable {
     }
 }
 
+public struct MusicSegment: Codable, Sendable, Hashable {
+    public let startSeconds: Double
+    public let endSeconds: Double
+    public let meanMusicConfidence: Double
+    public let meanRmsNorm: Double
+
+    public init(
+        startSeconds: Double,
+        endSeconds: Double,
+        meanMusicConfidence: Double,
+        meanRmsNorm: Double
+    ) {
+        self.startSeconds = startSeconds
+        self.endSeconds = endSeconds
+        self.meanMusicConfidence = meanMusicConfidence
+        self.meanRmsNorm = meanRmsNorm
+    }
+
+    public var durationSeconds: Double {
+        max(0.0, endSeconds - startSeconds)
+    }
+}
+
+public struct RichGridSlot: Codable, Sendable, Hashable {
+    public let timeSeconds: Double
+    public let isBeat: Bool
+    public let isDownbeat: Bool
+    public let beatIndexInBar: Int
+    public let barIndex: Int
+    public let phrase4Pos: Int
+    public let phrase8Pos: Int
+    public let globalStrength: Double
+    public let envJump: Double
+    public let localRatio: Double
+    public let localRmsNorm: Double
+    public let beatProb: Double
+    public let downbeatProb: Double
+    public let lowEnergy: Double
+    public let midEnergy: Double
+    public let highEnergy: Double
+    public let lowFlux: Double
+    public let midFlux: Double
+    public let highFlux: Double
+    public let spectralNovelty: Double
+    public let rmsLift: Double
+    public let musicConfidence: Double
+    public let isMusicSection: Bool
+    public let relativePosition: Double
+
+    public init(
+        timeSeconds: Double,
+        isBeat: Bool,
+        isDownbeat: Bool,
+        beatIndexInBar: Int,
+        barIndex: Int,
+        phrase4Pos: Int,
+        phrase8Pos: Int,
+        globalStrength: Double,
+        envJump: Double,
+        localRatio: Double,
+        localRmsNorm: Double,
+        beatProb: Double,
+        downbeatProb: Double,
+        lowEnergy: Double,
+        midEnergy: Double,
+        highEnergy: Double,
+        lowFlux: Double,
+        midFlux: Double,
+        highFlux: Double,
+        spectralNovelty: Double,
+        rmsLift: Double,
+        musicConfidence: Double,
+        isMusicSection: Bool,
+        relativePosition: Double
+    ) {
+        self.timeSeconds = timeSeconds
+        self.isBeat = isBeat
+        self.isDownbeat = isDownbeat
+        self.beatIndexInBar = beatIndexInBar
+        self.barIndex = barIndex
+        self.phrase4Pos = phrase4Pos
+        self.phrase8Pos = phrase8Pos
+        self.globalStrength = globalStrength
+        self.envJump = envJump
+        self.localRatio = localRatio
+        self.localRmsNorm = localRmsNorm
+        self.beatProb = beatProb
+        self.downbeatProb = downbeatProb
+        self.lowEnergy = lowEnergy
+        self.midEnergy = midEnergy
+        self.highEnergy = highEnergy
+        self.lowFlux = lowFlux
+        self.midFlux = midFlux
+        self.highFlux = highFlux
+        self.spectralNovelty = spectralNovelty
+        self.rmsLift = rmsLift
+        self.musicConfidence = musicConfidence
+        self.isMusicSection = isMusicSection
+        self.relativePosition = relativePosition
+    }
+}
+
+public struct RichAudioFeatureSet: Codable, Sendable {
+    public let bpm: Double
+    public let durationSeconds: Double
+    public let beatSeconds: [Double]
+    public let downbeatSeconds: [Double]
+    public let strongPeaks: [StrongPeakCandidate]
+    public let richSlots: [RichGridSlot]
+    public let musicSegments: [MusicSegment]
+    public let musicRatio: Double
+    public let usedBeatThisModel: Bool
+
+    public init(
+        bpm: Double,
+        durationSeconds: Double,
+        beatSeconds: [Double],
+        downbeatSeconds: [Double],
+        strongPeaks: [StrongPeakCandidate],
+        richSlots: [RichGridSlot],
+        musicSegments: [MusicSegment],
+        musicRatio: Double,
+        usedBeatThisModel: Bool
+    ) {
+        self.bpm = bpm
+        self.durationSeconds = durationSeconds
+        self.beatSeconds = beatSeconds
+        self.downbeatSeconds = downbeatSeconds
+        self.strongPeaks = strongPeaks
+        self.richSlots = richSlots
+        self.musicSegments = musicSegments
+        self.musicRatio = musicRatio
+        self.usedBeatThisModel = usedBeatThisModel
+    }
+}
+
 /// Dati persistenti dell'analisi neurale Beat This! salvati sulla clip del progetto.
 public struct SavedBeatAnalysis: Codable, Hashable, Sendable {
     public let bpm: Double
@@ -50,6 +186,7 @@ public struct SavedBeatAnalysis: Codable, Hashable, Sendable {
     public let transientSeconds: [Double]
     public let strongPeaks: [StrongPeakCandidate]
     public let adaptiveGrid: [AdaptiveGridSlot]
+    public let richSlots: [RichGridSlot]?
     public let durationSeconds: Double
     public let analyzedAt: Date
 
@@ -60,6 +197,7 @@ public struct SavedBeatAnalysis: Codable, Hashable, Sendable {
         transientSeconds: [Double],
         strongPeaks: [StrongPeakCandidate],
         adaptiveGrid: [AdaptiveGridSlot],
+        richSlots: [RichGridSlot]? = nil,
         durationSeconds: Double,
         analyzedAt: Date = Date()
     ) {
@@ -69,6 +207,7 @@ public struct SavedBeatAnalysis: Codable, Hashable, Sendable {
         self.transientSeconds = transientSeconds
         self.strongPeaks = strongPeaks
         self.adaptiveGrid = adaptiveGrid
+        self.richSlots = richSlots
         self.durationSeconds = durationSeconds
         self.analyzedAt = analyzedAt
     }
@@ -114,6 +253,38 @@ public struct SavedBeatAnalysis: Codable, Hashable, Sendable {
                 )
             }
 
+        let slicedRichSlots: [RichGridSlot] = (richSlots ?? [])
+            .filter { $0.timeSeconds >= start - eps && $0.timeSeconds <= end + eps }
+            .map { sl in
+                let relT = max(0.0, sl.timeSeconds - start)
+                return RichGridSlot(
+                    timeSeconds: relT,
+                    isBeat: sl.isBeat,
+                    isDownbeat: sl.isDownbeat,
+                    beatIndexInBar: sl.beatIndexInBar,
+                    barIndex: sl.barIndex,
+                    phrase4Pos: sl.phrase4Pos,
+                    phrase8Pos: sl.phrase8Pos,
+                    globalStrength: sl.globalStrength,
+                    envJump: sl.envJump,
+                    localRatio: sl.localRatio,
+                    localRmsNorm: sl.localRmsNorm,
+                    beatProb: sl.beatProb,
+                    downbeatProb: sl.downbeatProb,
+                    lowEnergy: sl.lowEnergy,
+                    midEnergy: sl.midEnergy,
+                    highEnergy: sl.highEnergy,
+                    lowFlux: sl.lowFlux,
+                    midFlux: sl.midFlux,
+                    highFlux: sl.highFlux,
+                    spectralNovelty: sl.spectralNovelty,
+                    rmsLift: sl.rmsLift,
+                    musicConfidence: sl.musicConfidence,
+                    isMusicSection: sl.isMusicSection,
+                    relativePosition: max(0.0, min(1.0, relT / max(1.0, dur)))
+                )
+            }
+
         return BeatAnalysisResult(
             bpm: bpm,
             beatTimes: slicedBeats,
@@ -121,6 +292,7 @@ public struct SavedBeatAnalysis: Codable, Hashable, Sendable {
             transientTimes: slicedTransients,
             strongPeaks: slicedPeaks,
             adaptiveGrid: slicedGrid,
+            richSlots: slicedRichSlots,
             duration: CMTime(seconds: dur, preferredTimescale: 600),
             audioURL: audioURL
         )
@@ -134,6 +306,7 @@ public struct BeatAnalysisResult {
     public let transientTimes: [CMTime]
     public let strongPeaks: [StrongPeakCandidate]
     public let adaptiveGrid: [AdaptiveGridSlot]
+    public let richSlots: [RichGridSlot]
     public let duration: CMTime
     public let audioURL: URL
 
@@ -144,6 +317,7 @@ public struct BeatAnalysisResult {
         transientTimes: [CMTime],
         strongPeaks: [StrongPeakCandidate] = [],
         adaptiveGrid: [AdaptiveGridSlot] = [],
+        richSlots: [RichGridSlot] = [],
         duration: CMTime,
         audioURL: URL
     ) {
@@ -153,6 +327,7 @@ public struct BeatAnalysisResult {
         self.transientTimes = transientTimes
         self.strongPeaks = strongPeaks
         self.adaptiveGrid = adaptiveGrid
+        self.richSlots = richSlots
         self.duration = duration
         self.audioURL = audioURL
     }
@@ -165,6 +340,7 @@ public struct BeatAnalysisResult {
             transientSeconds: transientTimes.map { CMTimeGetSeconds($0) },
             strongPeaks: strongPeaks,
             adaptiveGrid: adaptiveGrid,
+            richSlots: richSlots.isEmpty ? nil : richSlots,
             durationSeconds: CMTimeGetSeconds(duration)
         )
     }
@@ -389,6 +565,45 @@ public final class AudioBeatDetector {
         url: URL,
         timeRange: CMTimeRange? = nil
     ) async throws -> BeatAnalysisResult {
+        let rich = try await extractRichAudioFeatures(url: url, timeRange: timeRange)
+        let defaultStrongTimes = BeatAnalysisResult.selectStrongPeaks(from: rich.strongPeaks, sensitivity: 0.45)
+        let adaptiveGridSlots = rich.richSlots.map { sl in
+            AdaptiveGridSlot(
+                timeSeconds: sl.timeSeconds,
+                isBeat: sl.isBeat,
+                isDownbeat: sl.isDownbeat,
+                globalStrength: sl.globalStrength,
+                envJump: sl.envJump,
+                localRatio: sl.localRatio,
+                localRmsNorm: sl.localRmsNorm
+            )
+        }
+
+        if rich.usedBeatThisModel {
+            DebugLogger.shared.log(
+                "BeatThis CoreML: \(rich.beatSeconds.count) beat, \(rich.downbeatSeconds.count) downbeat, \(rich.richSlots.count) rich slot.",
+                level: .info
+            )
+        }
+
+        return BeatAnalysisResult(
+            bpm: rich.bpm,
+            beatTimes: rich.beatSeconds.map { CMTime(seconds: $0, preferredTimescale: 600) },
+            downbeatTimes: rich.downbeatSeconds.map { CMTime(seconds: $0, preferredTimescale: 600) },
+            transientTimes: defaultStrongTimes.map { CMTime(seconds: $0, preferredTimescale: 600) },
+            strongPeaks: rich.strongPeaks,
+            adaptiveGrid: adaptiveGridSlots,
+            richSlots: rich.richSlots,
+            duration: CMTime(seconds: rich.durationSeconds, preferredTimescale: 600),
+            audioURL: url
+        )
+    }
+
+    /// Estrae feature audio estese e segmentazione musicale sullo stesso pipeline di `analyze(url:timeRange:)`.
+    public func extractRichAudioFeatures(
+        url: URL,
+        timeRange: CMTimeRange? = nil
+    ) async throws -> RichAudioFeatureSet {
         let asset = AVURLAsset(url: url)
         let tracks = try await asset.loadTracks(withMediaType: .audio)
         guard let audioTrack = tracks.first else {
@@ -401,6 +616,7 @@ public final class AudioBeatDetector {
 
         let assetDuration = try await asset.load(.duration)
         let actualRange = timeRange ?? CMTimeRange(start: .zero, duration: assetDuration)
+        let durationSeconds = max(0.05, CMTimeGetSeconds(actualRange.duration))
         let pcmSamples = try readMonoFloatSamples(asset: asset, track: audioTrack, timeRange: actualRange)
 
         guard !pcmSamples.isEmpty else {
@@ -415,6 +631,9 @@ public final class AudioBeatDetector {
 
         var beatSeconds: [Double] = []
         var downbeatSeconds: [Double] = []
+        var beatProbs = [Double](repeating: 0.0, count: nFrames)
+        var downbeatProbs = [Double](repeating: 0.0, count: nFrames)
+        var usedBeatThisModel = false
 
         if let model = loadBeatThisModel(), nFrames > 0 {
             do {
@@ -427,18 +646,17 @@ public final class AudioBeatDetector {
                     beatLogits: beatLogits,
                     downbeatLogits: downbeatLogits
                 )
-                DebugLogger.shared.log(
-                    "BeatThis CoreML: \(beatSeconds.count) beat, \(downbeatSeconds.count) downbeat su \(nFrames) frame.",
-                    level: .info
-                )
+                beatProbs = beatLogits.map { 1.0 / (1.0 + exp(-Double(max(-20.0, min(20.0, $0))))) }
+                downbeatProbs = downbeatLogits.map { 1.0 / (1.0 + exp(-Double(max(-20.0, min(20.0, $0))))) }
+                usedBeatThisModel = true
             } catch {
                 DebugLogger.shared.log(
-                    "BeatThis CoreML errore (\(error.localizedDescription)); uso fallback spettrale.",
+                    "BeatThis CoreML errore in extractRichAudioFeatures (\(error.localizedDescription)); uso fallback spettrale.",
                     level: .warning
                 )
             }
         } else {
-            DebugLogger.shared.log("Modello CoreML BeatThis_final0 non trovato; uso analisi spettrale fallback.", level: .warning)
+            DebugLogger.shared.log("Modello CoreML BeatThis_final0 non trovato in extractRichAudioFeatures; uso analisi spettrale fallback.", level: .warning)
         }
 
         let frameRMS = computeFrameRMS(samples: pcmSamples, nFrames: nFrames)
@@ -461,15 +679,14 @@ public final class AudioBeatDetector {
                 let interval = 60.0 / max(40.0, fallbackBPM)
                 var t = defaultStrongTimes.first ?? 0.0
                 while t - interval >= 0 { t -= interval }
-                let dur = CMTimeGetSeconds(actualRange.duration)
-                while t <= dur {
+                while t <= durationSeconds {
                     beatSeconds.append(t)
                     t += interval
                 }
             }
         }
 
-        let adaptiveGridSlots = buildAdaptiveGrid(
+        let baseSlots = buildAdaptiveGrid(
             frameRMS: frameRMS,
             beatSeconds: beatSeconds,
             downbeatSeconds: downbeatSeconds,
@@ -477,19 +694,340 @@ public final class AudioBeatDetector {
             bpm: detectedBPM
         )
 
-        let beatTimes = beatSeconds.map { CMTime(seconds: $0, preferredTimescale: 600) }
-        let downbeatTimes = downbeatSeconds.map { CMTime(seconds: $0, preferredTimescale: 600) }
-        let transientTimes = defaultStrongTimes.map { CMTime(seconds: $0, preferredTimescale: 600) }
+        guard nFrames > 0, !frameRMS.isEmpty else {
+            return RichAudioFeatureSet(
+                bpm: detectedBPM,
+                durationSeconds: durationSeconds,
+                beatSeconds: beatSeconds,
+                downbeatSeconds: downbeatSeconds,
+                strongPeaks: strongPeakCandidates,
+                richSlots: [],
+                musicSegments: [],
+                musicRatio: 0.0,
+                usedBeatThisModel: usedBeatThisModel
+            )
+        }
 
-        return BeatAnalysisResult(
+        // Per-frame multi-band log-mel energy profiles (low: 0..<26, mid: 26..<82, high: 82..<128)
+        var lowBand = [Double](repeating: 0.0, count: nFrames)
+        var midBand = [Double](repeating: 0.0, count: nFrames)
+        var highBand = [Double](repeating: 0.0, count: nFrames)
+        for f in 0..<nFrames {
+            let base = f * nMels
+            var lo = 0.0, mi = 0.0, hi = 0.0
+            for m in 0..<26 { lo += Double(logMel[base + m]) }
+            for m in 26..<82 { mi += Double(logMel[base + m]) }
+            for m in 82..<nMels { hi += Double(logMel[base + m]) }
+            lowBand[f] = lo / 26.0
+            midBand[f] = mi / 56.0
+            highBand[f] = hi / Double(nMels - 82)
+        }
+
+        let sortedRms = frameRMS.sorted()
+        let p90Rms = max(1e-5, sortedRms[min(sortedRms.count - 1, Int(Double(sortedRms.count) * 0.90))])
+        let silenceFloor = max(1e-4, p90Rms * 0.05)
+        let normRms = frameRMS.map { min(1.8, $0 / p90Rms) }
+
+        let sortedLow = lowBand.sorted()
+        let lowP25 = sortedLow[min(sortedLow.count - 1, Int(Double(sortedLow.count) * 0.25))]
+        let lowP85 = max(lowP25 + 1e-4, sortedLow[min(sortedLow.count - 1, Int(Double(sortedLow.count) * 0.85))])
+        let lowActiveThresh = lowP25 + 0.30 * (lowP85 - lowP25)
+
+        // Prefix sums for macro context features (novelty, RMS lift)
+        var pRms = [Double](repeating: 0.0, count: nFrames + 1)
+        var pLo = [Double](repeating: 0.0, count: nFrames + 1)
+        var pMid = [Double](repeating: 0.0, count: nFrames + 1)
+        var pHi = [Double](repeating: 0.0, count: nFrames + 1)
+        for i in 0..<nFrames {
+            pRms[i + 1] = pRms[i] + normRms[i]
+            pLo[i + 1] = pLo[i] + lowBand[i]
+            pMid[i + 1] = pMid[i] + midBand[i]
+            pHi[i + 1] = pHi[i] + highBand[i]
+        }
+
+        // Precompute sliding-window musicConfidence every 0.5s (window ±3.0s)
+        let stepSec = 0.5
+        let halfWinFrames = Int(3.0 * fps) // 150 frames
+        let sampleCount = max(1, Int((durationSeconds / stepSec).rounded(.up)) + 1)
+        var musicConfSamples = [Double](repeating: 0.0, count: sampleCount)
+        var rmsSamples = [Double](repeating: 0.0, count: sampleCount)
+
+        // Collect local beat-prob peaks (>= 0.25) across the track
+        var peakFrames: [(frame: Int, prob: Double)] = []
+        if usedBeatThisModel && nFrames >= 3 {
+            for f in 1..<(nFrames - 1) {
+                let p = beatProbs[f]
+                if p >= 0.25 && p >= beatProbs[f - 1] && p >= beatProbs[f + 1] {
+                    peakFrames.append((f, p))
+                }
+            }
+        }
+        var peakLeft = 0
+
+        for idx in 0..<sampleCount {
+            let centerT = min(durationSeconds, Double(idx) * stepSec)
+            let centerF = max(0, min(nFrames - 1, Int((centerT * fps).rounded())))
+            let w0 = max(0, centerF - halfWinFrames)
+            let w1 = min(nFrames - 1, centerF + halfWinFrames)
+            let winLen = max(1, w1 - w0 + 1)
+            let winDurSec = Double(winLen) / fps
+
+            // Bass/RMS energy continuity
+            var activeLow = 0
+            var sumRms = 0.0
+            for f in w0...w1 {
+                if lowBand[f] >= lowActiveThresh && frameRMS[f] > silenceFloor {
+                    activeLow += 1
+                }
+                sumRms += normRms[f]
+            }
+            let meanRmsW = sumRms / Double(winLen)
+            rmsSamples[idx] = meanRmsW
+            let bassActiveFrac = Double(activeLow) / Double(winLen)
+            let bassEnergyScore = min(1.0, max(0.0, 0.70 * bassActiveFrac + 0.30 * min(1.0, meanRmsW / 0.55)))
+
+            // BeatThis peak score & beat interval regularity inside the window
+            while peakLeft < peakFrames.count && peakFrames[peakLeft].frame < w0 {
+                peakLeft += 1
+            }
+            var winPeaks: [(frame: Int, prob: Double)] = []
+            var scan = peakLeft
+            while scan < peakFrames.count && peakFrames[scan].frame <= w1 {
+                winPeaks.append(peakFrames[scan])
+                scan += 1
+            }
+
+            let beatPeakScore: Double
+            let beatDensityScore: Double
+            if usedBeatThisModel {
+                if !winPeaks.isEmpty {
+                    let probsDesc = winPeaks.map(\.prob).sorted(by: >)
+                    let topK = max(1, Int(ceil(Double(probsDesc.count) * 0.25)))
+                    let topMean = probsDesc.prefix(topK).reduce(0.0, +) / Double(topK)
+                    beatPeakScore = min(1.0, max(0.0, (topMean - 0.20) / 0.65))
+                } else {
+                    beatPeakScore = 0.0
+                }
+
+                // Regularity & density: expected ~4..14 beats per 6s window
+                let minExpected = max(2.0, winDurSec * 0.85)
+                let density = min(1.0, Double(winPeaks.count) / minExpected)
+                var regularPairs = 0
+                var totalPairs = 0
+                if winPeaks.count >= 2 {
+                    for pIdx in 1..<winPeaks.count {
+                        let dt = Double(winPeaks[pIdx].frame - winPeaks[pIdx - 1].frame) / fps
+                        totalPairs += 1
+                        if dt >= 0.25 && dt <= 1.10 {
+                            regularPairs += 1
+                        }
+                    }
+                }
+                let regularity = totalPairs > 0 ? Double(regularPairs) / Double(totalPairs) : 0.0
+                beatDensityScore = min(1.0, 0.55 * density + 0.45 * regularity)
+            } else {
+                // Fallback without CoreML: rely purely on bass continuity & RMS
+                beatPeakScore = bassEnergyScore
+                beatDensityScore = meanRmsW > 0.25 ? 0.5 : 0.15
+            }
+
+            let rawConf = 0.55 * beatPeakScore + 0.25 * beatDensityScore + 0.20 * bassEnergyScore
+            musicConfSamples[idx] = min(1.0, max(0.0, rawConf))
+        }
+
+        // Hysteresis + morphological smoothing -> musicSegments
+        var isMusicSample = [Bool](repeating: false, count: sampleCount)
+        var inMusic = false
+        for i in 0..<sampleCount {
+            let c = musicConfSamples[i]
+            if !inMusic && c >= 0.42 {
+                inMusic = true
+            } else if inMusic && c < 0.28 {
+                inMusic = false
+            }
+            isMusicSample[i] = inMusic
+        }
+
+        var rawSegs: [(Int, Int)] = []
+        var segStart: Int? = nil
+        for i in 0..<sampleCount {
+            if isMusicSample[i] && segStart == nil {
+                segStart = i
+            } else if !isMusicSample[i], let st = segStart {
+                rawSegs.append((st, i - 1))
+                segStart = nil
+            }
+        }
+        if let st = segStart {
+            rawSegs.append((st, sampleCount - 1))
+        }
+
+        // Bridge short non-music gaps < 3.5s
+        let bridgeGapSamples = Int((3.5 / stepSec).rounded())
+        var bridgedSegs: [(Int, Int)] = []
+        for seg in rawSegs {
+            if let last = bridgedSegs.last, (seg.0 - last.1) <= bridgeGapSamples {
+                bridgedSegs[bridgedSegs.count - 1] = (last.0, seg.1)
+            } else {
+                bridgedSegs.append(seg)
+            }
+        }
+
+        // Drop tiny music blips < 4.0s
+        let minSegDur = 4.0
+        var musicSegments: [MusicSegment] = []
+        var totalMusicSec = 0.0
+        for seg in bridgedSegs {
+            let t0 = max(0.0, Double(seg.0) * stepSec)
+            let t1 = min(durationSeconds, Double(seg.1 + 1) * stepSec)
+            let dur = t1 - t0
+            guard dur >= minSegDur else { continue }
+            let count = max(1, seg.1 - seg.0 + 1)
+            var sumC = 0.0
+            var sumR = 0.0
+            for i in seg.0...seg.1 {
+                sumC += musicConfSamples[i]
+                sumR += rmsSamples[i]
+            }
+            musicSegments.append(MusicSegment(
+                startSeconds: t0,
+                endSeconds: t1,
+                meanMusicConfidence: sumC / Double(count),
+                meanRmsNorm: sumR / Double(count)
+            ))
+            totalMusicSec += dur
+        }
+        let musicRatio = min(1.0, max(0.0, totalMusicSec / max(0.05, durationSeconds)))
+
+        func sampleMusicConfidence(at t: Double) -> Double {
+            guard sampleCount > 1 else { return musicConfSamples[0] }
+            let pos = max(0.0, min(Double(sampleCount - 1), t / stepSec))
+            let i0 = Int(pos.rounded(.down))
+            let i1 = min(sampleCount - 1, i0 + 1)
+            let frac = pos - Double(i0)
+            return musicConfSamples[i0] * (1.0 - frac) + musicConfSamples[i1] * frac
+        }
+
+        func isTimeInMusicSegment(_ t: Double) -> Bool {
+            for seg in musicSegments {
+                if t >= seg.startSeconds && t <= seg.endSeconds {
+                    return true
+                }
+            }
+            return false
+        }
+
+        func localMaxProb(_ probs: [Double], at frame: Int) -> Double {
+            guard !probs.isEmpty else { return 0.0 }
+            let lo = max(0, frame - 1)
+            let hi = min(probs.count - 1, frame + 1)
+            var m = 0.0
+            for i in lo...hi where probs[i] > m { m = probs[i] }
+            return m
+        }
+
+        func bandFlux(_ band: [Double], at frame: Int) -> Double {
+            let pre0 = max(0, frame - 6)   // -0.12s
+            let pre1 = max(pre0, frame - 2) // -0.04s
+            let cur0 = max(0, frame - 1)
+            let cur1 = min(nFrames - 1, frame + 3) // +0.06s
+            var preSum = 0.0
+            let preCnt = max(1, pre1 - pre0 + 1)
+            for i in pre0...pre1 { preSum += band[i] }
+            let preMean = preSum / Double(preCnt)
+            var curMax = band[frame]
+            for i in cur0...cur1 where band[i] > curMax { curMax = band[i] }
+            return max(0.0, curMax - preMean)
+        }
+
+        // Build barIndex / beatIndexInBar tracking from beats & downbeats
+        var curBarIndex = 0
+        var curBeatInBar = -1
+        var seenFirstDownbeat = false
+        let novWin = 75   // ±1.5s
+        let preWin = 150  // -3.0s
+        let postWin = 60  // +1.2s
+
+        var richSlots: [RichGridSlot] = []
+        richSlots.reserveCapacity(baseSlots.count)
+
+        for slot in baseSlots {
+            let f = max(0, min(nFrames - 1, Int((slot.timeSeconds * fps).rounded())))
+            let slotBeatIdx: Int
+            if slot.isBeat {
+                if slot.isDownbeat {
+                    if seenFirstDownbeat {
+                        curBarIndex += 1
+                    } else {
+                        seenFirstDownbeat = true
+                    }
+                    curBeatInBar = 0
+                } else {
+                    curBeatInBar = (curBeatInBar < 0) ? 0 : ((curBeatInBar + 1) % 4)
+                }
+                slotBeatIdx = curBeatInBar
+            } else {
+                slotBeatIdx = -1
+            }
+
+            // Macro spectral novelty across ±1.5s
+            let n0 = max(0, f - novWin)
+            let n1 = min(nFrames, f + novWin)
+            let cBefore = Double(max(1, f - n0))
+            let cAfter = Double(max(1, n1 - f))
+            let dLo = ((pLo[n1] - pLo[f]) / cAfter) - ((pLo[f] - pLo[n0]) / cBefore)
+            let dMid = ((pMid[n1] - pMid[f]) / cAfter) - ((pMid[f] - pMid[n0]) / cBefore)
+            let dHi = ((pHi[n1] - pHi[f]) / cAfter) - ((pHi[f] - pHi[n0]) / cBefore)
+            let novelty = max(0.0, 0.45 * max(0.0, dLo) + 0.35 * max(0.0, dHi) + 0.20 * abs(dMid))
+
+            // Macro loudness lift (3.0s lookback vs 1.2s lookahead)
+            let p0 = max(0, f - preWin)
+            let p1 = max(p0 + 1, f - 4)
+            let q1 = min(nFrames, f + postWin)
+            let instEnd = min(nFrames, f + 4)
+            let preRms = (pRms[p1] - pRms[p0]) / Double(max(1, p1 - p0))
+            let postRms = (pRms[q1] - pRms[f]) / Double(max(1, q1 - f))
+            let instRms = (pRms[instEnd] - pRms[f]) / Double(max(1, instEnd - f))
+            let lift = max(0.0, min(postRms, instRms * 1.15) - preRms) / max(0.18, preRms + 0.12)
+
+            richSlots.append(RichGridSlot(
+                timeSeconds: slot.timeSeconds,
+                isBeat: slot.isBeat,
+                isDownbeat: slot.isDownbeat,
+                beatIndexInBar: slotBeatIdx,
+                barIndex: curBarIndex,
+                phrase4Pos: curBarIndex % 4,
+                phrase8Pos: curBarIndex % 8,
+                globalStrength: slot.globalStrength,
+                envJump: slot.envJump,
+                localRatio: slot.localRatio,
+                localRmsNorm: slot.localRmsNorm,
+                beatProb: localMaxProb(beatProbs, at: f),
+                downbeatProb: localMaxProb(downbeatProbs, at: f),
+                lowEnergy: lowBand[f],
+                midEnergy: midBand[f],
+                highEnergy: highBand[f],
+                lowFlux: bandFlux(lowBand, at: f),
+                midFlux: bandFlux(midBand, at: f),
+                highFlux: bandFlux(highBand, at: f),
+                spectralNovelty: novelty,
+                rmsLift: lift,
+                musicConfidence: sampleMusicConfidence(at: slot.timeSeconds),
+                isMusicSection: isTimeInMusicSegment(slot.timeSeconds),
+                relativePosition: max(0.0, min(1.0, slot.timeSeconds / max(1.0, durationSeconds)))
+            ))
+        }
+
+        return RichAudioFeatureSet(
             bpm: detectedBPM,
-            beatTimes: beatTimes,
-            downbeatTimes: downbeatTimes,
-            transientTimes: transientTimes,
+            durationSeconds: durationSeconds,
+            beatSeconds: beatSeconds,
+            downbeatSeconds: downbeatSeconds,
             strongPeaks: strongPeakCandidates,
-            adaptiveGrid: adaptiveGridSlots,
-            duration: actualRange.duration,
-            audioURL: url
+            richSlots: richSlots,
+            musicSegments: musicSegments,
+            musicRatio: musicRatio,
+            usedBeatThisModel: usedBeatThisModel
         )
     }
 
@@ -1396,6 +1934,17 @@ public final class AudioBeatDetector {
         case .adaptiveDirector:
             if !result.adaptiveGrid.isEmpty {
                 cutPoints = result.selectAdaptiveCuts(sensitivity: peakSensitivity).map { offsetSec + $0 }
+            } else {
+                cutPoints = peakTimes
+            }
+
+        case .styleReelSocial, .styleSpotRecap, .styleTrailerEventi, .styleFilmEventi:
+            if let profile = mode.styleProfile {
+                cutPoints = StyleCutterEngine.shared.selectStyleCuts(
+                    profile: profile,
+                    from: result,
+                    sensitivity: peakSensitivity
+                ).map { offsetSec + $0 }
             } else {
                 cutPoints = peakTimes
             }

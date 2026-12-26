@@ -96,6 +96,7 @@ public final class FlatButton: NSButton {
     public var customBackgroundColor: NSColor? { didSet { updateColors() } }
     public var customBorderColor: NSColor? { didSet { updateColors() } }
     public var customTextColor: NSColor? { didSet { updateColors() } }
+    public var activeTintColor: NSColor? { didSet { updateColors() } }
 
     public override var isEnabled: Bool {
         didSet {
@@ -223,7 +224,7 @@ public final class FlatButton: NSButton {
             if !isEnabled {
                 contentTintColor = NSColor(calibratedWhite: 0.50, alpha: 1.0)
             } else if isAccentActive {
-                contentTintColor = .systemCyan
+                contentTintColor = activeTintColor ?? .systemCyan
             } else if isPressed || isHovered {
                 contentTintColor = .white
             } else {
@@ -244,10 +245,11 @@ public final class FlatButton: NSButton {
             layer?.borderWidth = 1.0
             contentTintColor = NSColor(calibratedWhite: 0.55, alpha: 1.0)
         } else if isAccentActive {
-            layer?.backgroundColor = NSColor(calibratedRed: 0.16, green: 0.32, blue: 0.46, alpha: 1.0).cgColor
-            layer?.borderColor = NSColor.systemCyan.cgColor
+            let accent = activeTintColor ?? .systemCyan
+            layer?.backgroundColor = accent.withAlphaComponent(0.22).cgColor
+            layer?.borderColor = accent.cgColor
             layer?.borderWidth = 1.2
-            contentTintColor = .systemCyan
+            contentTintColor = accent
         } else if isPressed {
             layer?.backgroundColor = NSColor(calibratedWhite: 0.32, alpha: 1.0).cgColor
             layer?.borderColor = NSColor(calibratedWhite: 0.45, alpha: 1.0).cgColor

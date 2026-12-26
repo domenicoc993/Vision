@@ -1,0 +1,190 @@
+{
+  "profiles" : {
+    "film_eventi" : {
+      "baseCutRate" : 0.05719110610751477,
+      "beatCutRate" : 0.05177535719337954,
+      "burstContinueRate" : 0.6346153846153846,
+      "downbeatCutRate" : 0.12531120331950207,
+      "highTier" : {
+        "logDurMean" : 1.572753887641392,
+        "logDurStd" : 0.85,
+        "medianBeats" : 5.696399999999872,
+        "p15Beats" : 1.4697333333333698,
+        "p85Beats" : 12.079466666666656,
+        "targetCutsPerMinute" : 20.57709862639338
+      },
+      "maxBurstStreak" : 10,
+      "maxGapBeats" : 27.694133333333333,
+      "maxGapSeconds" : 14.850000000000005,
+      "medianSignedOffsetMs" : 0,
+      "midTier" : {
+        "logDurMean" : 1.7659598982604603,
+        "logDurStd" : 0.7399774515945887,
+        "medianBeats" : 5.913599999999969,
+        "p15Beats" : 2.8399999999999994,
+        "p85Beats" : 12.950600000000215,
+        "targetCutsPerMinute" : 19.821324508824613
+      },
+      "minGapBeats" : 1.4294666666667397,
+      "minGapSeconds" : 0.7199999999999136,
+      "profile" : "film_eventi",
+      "quietTier" : {
+        "logDurMean" : 1.8485359901219556,
+        "logDurStd" : 0.718846213071168,
+        "medianBeats" : 6.361200000000017,
+        "p15Beats" : 2.6664000000000008,
+        "p85Beats" : 14.135999999999866,
+        "targetCutsPerMinute" : 18.426615200808698
+      },
+      "subbeatCutRate" : 0.041998551774076756,
+      "totalCuts" : 1016,
+      "totalSlots" : 17765,
+      "valCutRateErrorPct" : 25.698582711240935,
+      "valF1" : 0.1292517006802721,
+      "valPrecision" : 0.07364341085271318,
+      "valRecall" : 0.5277777777777778,
+      "valRocAuc" : 0.5958288065843621,
+      "videoCount" : 13
+    },
+    "reel_social" : {
+      "baseCutRate" : 0.15368421052631578,
+      "beatCutRate" : 0.18696883852691218,
+      "burstContinueRate" : 0.697841726618705,
+      "downbeatCutRate" : 0.26907630522088355,
+      "highTier" : {
+        "logDurMean" : 0.9470038985856886,
+        "logDurStd" : 0.6275581539470743,
+        "medianBeats" : 2.0089333333333337,
+        "p15Beats" : 1.506699999999999,
+        "p85Beats" : 6.964116666666663,
+        "targetCutsPerMinute" : 58.406857969885046
+      },
+      "maxBurstStreak" : 10,
+      "maxGapBeats" : 6.964116666666663,
+      "maxGapSeconds" : 3.2,
+      "medianSignedOffsetMs" : 0,
+      "midTier" : {
+        "logDurMean" : 0.772089729195194,
+        "logDurStd" : 0.5642207130622883,
+        "medianBeats" : 2.0117999999999996,
+        "p15Beats" : 1.026666666666666,
+        "p85Beats" : 3.5136,
+        "targetCutsPerMinute" : 58.323632503711984
+      },
+      "minGapBeats" : 0.9899999999999985,
+      "minGapSeconds" : 0.5199999999999996,
+      "profile" : "reel_social",
+      "quietTier" : {
+        "logDurMean" : 0.8615599507008543,
+        "logDurStd" : 0.41664879660249166,
+        "medianBeats" : 2.9550999999999976,
+        "p15Beats" : 1.495800000000001,
+        "p85Beats" : 4,
+        "targetCutsPerMinute" : 39.70609585833571
+      },
+      "subbeatCutRate" : 0.09841269841269841,
+      "totalCuts" : 292,
+      "totalSlots" : 1900,
+      "valCutRateErrorPct" : 39.56807081807082,
+      "valF1" : 0.28985507246376807,
+      "valPrecision" : 0.17467248908296942,
+      "valRecall" : 0.851063829787234,
+      "valRocAuc" : 0.6799595863544514,
+      "videoCount" : 31
+    },
+    "spot_recap" : {
+      "baseCutRate" : 0.13267940113577698,
+      "beatCutRate" : 0.13262964662689308,
+      "burstContinueRate" : 0.5579710144927537,
+      "downbeatCutRate" : 0.21815889029003782,
+      "highTier" : {
+        "logDurMean" : 1.4332670060830222,
+        "logDurStd" : 0.46836995270873,
+        "medianBeats" : 4.020699999999999,
+        "p15Beats" : 2.983999999999996,
+        "p85Beats" : 7.478650000000003,
+        "targetCutsPerMinute" : 29.272621327487403
+      },
+      "maxBurstStreak" : 10,
+      "maxGapBeats" : 8.002183333333326,
+      "maxGapSeconds" : 4.349999999999994,
+      "medianSignedOffsetMs" : 0,
+      "midTier" : {
+        "logDurMean" : 1.0184387991401176,
+        "logDurStd" : 0.6124561451566682,
+        "medianBeats" : 2.519999999999996,
+        "p15Beats" : 1.5030500000000104,
+        "p85Beats" : 5.031000000000002,
+        "targetCutsPerMinute" : 46.70493197278919
+      },
+      "minGapBeats" : 1.0341666666666667,
+      "minGapSeconds" : 0.6699999999999982,
+      "profile" : "spot_recap",
+      "quietTier" : {
+        "logDurMean" : 0.9912324012375373,
+        "logDurStd" : 0.5443964206886174,
+        "medianBeats" : 2.513016666666666,
+        "p15Beats" : 1.5248333333333395,
+        "p85Beats" : 4.92,
+        "targetCutsPerMinute" : 46.834718660081286
+      },
+      "subbeatCutRate" : 0.10884114124691793,
+      "totalCuts" : 771,
+      "totalSlots" : 5811,
+      "valCutRateErrorPct" : 18.653804016321114,
+      "valF1" : 0.2829268292682927,
+      "valPrecision" : 0.19594594594594594,
+      "valRecall" : 0.5087719298245614,
+      "valRocAuc" : 0.5865185429613742,
+      "videoCount" : 28
+    },
+    "trailer_eventi" : {
+      "baseCutRate" : 0.11617987946221604,
+      "beatCutRate" : 0.0994110718492344,
+      "burstContinueRate" : 0.5416666666666666,
+      "downbeatCutRate" : 0.2842809364548495,
+      "highTier" : {
+        "logDurMean" : 1.1319068396497287,
+        "logDurStd" : 0.6650659299619993,
+        "medianBeats" : 3.025,
+        "p15Beats" : 1.5182166666666836,
+        "p85Beats" : 6.007999999999996,
+        "targetCutsPerMinute" : 40.85853184248906
+      },
+      "maxBurstStreak" : 10,
+      "maxGapBeats" : 11.990966666666663,
+      "maxGapSeconds" : 6.21,
+      "medianSignedOffsetMs" : 0,
+      "midTier" : {
+        "logDurMean" : 1.2720355583474043,
+        "logDurStd" : 0.6639421511737116,
+        "medianBeats" : 3.506866666666668,
+        "p15Beats" : 1.994666666666666,
+        "p85Beats" : 6.531199999999999,
+        "targetCutsPerMinute" : 35.244299419290535
+      },
+      "minGapBeats" : 1.012699999999988,
+      "minGapSeconds" : 0.6200000000000045,
+      "profile" : "trailer_eventi",
+      "quietTier" : {
+        "logDurMean" : 1.5055640054149382,
+        "logDurStd" : 0.6020659254247828,
+        "medianBeats" : 4.044800000000004,
+        "p15Beats" : 2.3594666666666613,
+        "p85Beats" : 8.00866666666667,
+        "targetCutsPerMinute" : 30.557026014519696
+      },
+      "subbeatCutRate" : 0.0804757185332012,
+      "totalCuts" : 1253,
+      "totalSlots" : 10785,
+      "valCutRateErrorPct" : 29.811932314792724,
+      "valF1" : 0.22540983606557374,
+      "valPrecision" : 0.1506849315068493,
+      "valRecall" : 0.44715447154471544,
+      "valRocAuc" : 0.6184099656122611,
+      "videoCount" : 34
+    }
+  },
+  "trainedAt" : "2026-12-25T03:39:48Z",
+  "version" : 1
+}

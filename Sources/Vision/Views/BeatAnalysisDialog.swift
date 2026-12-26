@@ -809,6 +809,9 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
                 if currentSelectedMode == .adaptiveDirector {
                     let c = res.selectAdaptiveCuts(sensitivity: model.peakSensitivity).count
                     countPart = "  •  \(c) tagli adattivi"
+                } else if let profile = currentSelectedMode.styleProfile {
+                    let c = StyleCutterEngine.shared.selectStyleCuts(profile: profile, from: res, sensitivity: model.peakSensitivity).count
+                    countPart = "  •  \(c) tagli \(currentSelectedMode.shortTitle)"
                 } else {
                     let peakCount = res.selectStrongPeaks(sensitivity: model.peakSensitivity).count
                     countPart = "  •  \(peakCount) momenti forti"
@@ -1199,13 +1202,30 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
         model.peakSensitivity = sens
         let mode = currentSelectedMode
         let isAdaptive = (mode == .adaptiveDirector)
-        let usesSensitivity = (mode == .dynamicTransients || isAdaptive)
+        let isStyleAI = mode.isLearnedStyle
+        let usesSensitivity = (mode == .dynamicTransients || isAdaptive || isStyleAI)
 
-        sensitivityLabel.stringValue = isAdaptive ? "Dinamica tagli:" : "Sensibilità picchi:"
+        if isStyleAI {
+            sensitivityLabel.stringValue = "Ritmo stile AI:"
+        } else if isAdaptive {
+            sensitivityLabel.stringValue = "Dinamica tagli:"
+        } else {
+            sensitivityLabel.stringValue = "Sensibilità picchi:"
+        }
 
         let pct = Int((sens * 100.0).rounded())
         let tier: String
-        if sens < 0.28 {
+        if isStyleAI {
+            if sens < 0.28 {
+                tier = "Disteso"
+            } else if sens < 0.65 {
+                tier = "Tuo Stile"
+            } else if sens < 0.85 {
+                tier = "Serrato"
+            } else {
+                tier = "Frenetico"
+            }
+        } else if sens < 0.28 {
             tier = isAdaptive ? "Disteso" : "Solo Clou"
         } else if sens < 0.68 {
             tier = "Bilanciato"
@@ -1231,11 +1251,14 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
         let mode = currentSelectedMode
         model.beatIntervalMode = mode
 
-        if mode == .dynamicTransients || mode == .adaptiveDirector {
+        if mode == .dynamicTransients || mode == .adaptiveDirector || mode.isLearnedStyle {
             let dbPart = res.downbeatTimes.isEmpty ? "" : "  •  \(res.downbeatTimes.count) battute"
             if mode == .adaptiveDirector {
                 let count = res.selectAdaptiveCuts(sensitivity: model.peakSensitivity).count
                 bpmResultLabel.stringValue = "\(Int(res.bpm.rounded())) BPM  •  \(res.beatTimes.count) battiti\(dbPart)  •  \(count) tagli adattivi"
+            } else if let profile = mode.styleProfile {
+                let count = StyleCutterEngine.shared.selectStyleCuts(profile: profile, from: res, sensitivity: model.peakSensitivity).count
+                bpmResultLabel.stringValue = "\(Int(res.bpm.rounded())) BPM  •  \(res.beatTimes.count) battiti\(dbPart)  •  \(count) tagli \(mode.shortTitle)"
             } else {
                 let peakCount = res.selectStrongPeaks(sensitivity: model.peakSensitivity).count
                 bpmResultLabel.stringValue = "\(Int(res.bpm.rounded())) BPM  •  \(res.beatTimes.count) battiti\(dbPart)  •  \(peakCount) momenti forti"
@@ -1254,6 +1277,7 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
         switch mode {
         case .dynamicTransients: unit = "picchi forti"
         case .adaptiveDirector: unit = "tagli adattivi"
+        case .styleReelSocial, .styleSpotRecap, .styleTrailerEventi, .styleFilmEventi: unit = "tagli \(mode.shortTitle)"
         default: unit = "punti beat"
         }
         cagesPreviewLabel.stringValue = "Segnerà \(markerCount) \(unit) (\(cages.count) intervalli, ~\(String(format: "%.2f", avg))s) sul brano."
