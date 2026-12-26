@@ -2917,15 +2917,19 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
             defaultOutputName: defaultOutputName,
             initialMode: initialMode,
             preselectedCompareAITimelineId: preselectedCompareAIId
-        ) { [weak self] newSelection, report in
+        ) { [weak self] newSelection, rejectedSelection, report in
             EditorProject.shared.timelines.append(newSelection)
-            EditorProject.shared.activeTimelineIndex = EditorProject.shared.timelines.count - 1
+            let activeIdx = EditorProject.shared.timelines.count - 1
+            if let rejSel = rejectedSelection {
+                EditorProject.shared.timelines.append(rejSel)
+            }
+            EditorProject.shared.activeTimelineIndex = activeIdx
             EditorProject.shared.onProjectChanged?()
             self?.refreshMediaPoolDisplay()
             self?.delegate?.didSwitchActiveTimeline(to: newSelection)
             DebugLogger.shared.log(
-                String(format: "Selezione AI '%@' creata (%.1f min, P1=%d P2=%d P3=%d, %d doppioni uniti).",
-                       newSelection.name, report.totalNetDurationSec / 60.0, report.p1Count, report.p2Count, report.p3Count, report.duplicateCount),
+                String(format: "Selezione AI '%@' creata (%.1f min, P1=%d P2=%d P3=%d, %d doppioni uniti, %d scarti in parallelo).",
+                       newSelection.name, report.totalNetDurationSec / 60.0, report.p1Count, report.p2Count, report.p3Count, report.duplicateCount, report.discardedSegmentCount ?? 0),
                 level: .info
             )
         }

@@ -169,9 +169,16 @@ public enum SmartCullMotionFilterStrength: String, CaseIterable, Codable, Sendab
     }
 }
 
+public enum SmartCullRejectedSelectionScope: String, CaseIterable, Codable, Sendable {
+    case off = "Non creare"
+    case wholeClipsAndDrops = "Solo clip intere, doppioni e sotto soglia"
+    case allDiscardedSegments = "Tutti gli scarti (inclusi tagli testa/coda e buchi ≥ 1.5s)"
+}
+
 public struct SmartCullOptions: Codable, Sendable {
     public var mode: SmartCullMode
     public var motionFilterStrength: SmartCullMotionFilterStrength
+    public var rejectedSelectionScope: SmartCullRejectedSelectionScope
     public var outputSelectionName: String
     public var targetNetRatio: Double
     public var maxSubClipDuration: SmartCullMaxClipDuration
@@ -184,6 +191,7 @@ public struct SmartCullOptions: Codable, Sendable {
     enum CodingKeys: String, CodingKey {
         case mode
         case motionFilterStrength
+        case rejectedSelectionScope
         case outputSelectionName
         case targetNetRatio
         case maxSubClipDuration
@@ -197,6 +205,7 @@ public struct SmartCullOptions: Codable, Sendable {
     public init(
         mode: SmartCullMode = .technicalFilter,
         motionFilterStrength: SmartCullMotionFilterStrength = .balanced,
+        rejectedSelectionScope: SmartCullRejectedSelectionScope = .allDiscardedSegments,
         outputSelectionName: String = "Selezione AI",
         targetNetRatio: Double = 0.28,
         maxSubClipDuration: SmartCullMaxClipDuration = .unlimited,
@@ -208,6 +217,7 @@ public struct SmartCullOptions: Codable, Sendable {
     ) {
         self.mode = mode
         self.motionFilterStrength = motionFilterStrength
+        self.rejectedSelectionScope = rejectedSelectionScope
         self.outputSelectionName = outputSelectionName
         self.targetNetRatio = max(0.10, min(0.80, targetNetRatio))
         self.maxSubClipDuration = maxSubClipDuration
@@ -222,6 +232,7 @@ public struct SmartCullOptions: Codable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.mode = try c.decodeIfPresent(SmartCullMode.self, forKey: .mode) ?? .highlights
         self.motionFilterStrength = try c.decodeIfPresent(SmartCullMotionFilterStrength.self, forKey: .motionFilterStrength) ?? .balanced
+        self.rejectedSelectionScope = try c.decodeIfPresent(SmartCullRejectedSelectionScope.self, forKey: .rejectedSelectionScope) ?? .off
         self.outputSelectionName = try c.decode(String.self, forKey: .outputSelectionName)
         self.targetNetRatio = try c.decode(Double.self, forKey: .targetNetRatio)
         self.maxSubClipDuration = try c.decode(SmartCullMaxClipDuration.self, forKey: .maxSubClipDuration)
@@ -404,6 +415,10 @@ public struct SmartCullReport: Codable, Sendable {
     public let sourceLabel: String
     public var generatedTimelineId: UUID?
     public var generatedTimelineName: String
+    public var generatedRejectedTimelineId: UUID?
+    public var generatedRejectedTimelineName: String?
+    public let discardedSegmentCount: Int?
+    public let discardedDurationSec: Double?
     public let options: SmartCullOptions
     public let usedAestheticsAPI: Bool
     public let proxyClipsCount: Int

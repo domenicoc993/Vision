@@ -26,6 +26,7 @@ private final class SmartFeaturePrint: @unchecked Sendable {
 public struct SmartCullRunResult: Sendable {
     public let report: SmartCullReport
     public let selected: [SmartCullSubClipRecord]
+    public let discarded: [SmartCullSubClipRecord]
     public let savedReportURL: URL?
 }
 
@@ -1008,6 +1009,19 @@ public enum SmartCullEngine {
             }
         }
 
+        // Build parallel discarded segments list if requested (for "[Nome] - Scarti" Selection)
+        var discarded: [SmartCullSubClipRecord] = []
+        if options.rejectedSelectionScope != .off {
+            discarded = Self.buildDiscardedSegments(
+                clipAnalyses: clipAnalyses,
+                finalSelected: finalSelected,
+                allSubClips: allSubClips,
+                rejectedClips: rejectedClips,
+                scope: options.rejectedSelectionScope
+            )
+        }
+        let discardedDurationSec = discarded.reduce(0.0) { $0 + $1.duration }
+
         var rejByReason: [String: Int] = [:]
         for rc in rejectedClips { rejByReason[rc.reason, default: 0] += 1 }
         var selByCat: [String: Int] = [:]
@@ -1023,6 +1037,10 @@ public enum SmartCullEngine {
             sourceLabel: sourceLabel,
             generatedTimelineId: nil,
             generatedTimelineName: options.outputSelectionName,
+            generatedRejectedTimelineId: nil,
+            generatedRejectedTimelineName: nil,
+            discardedSegmentCount: options.rejectedSelectionScope == .off ? nil : discarded.count,
+            discardedDurationSec: options.rejectedSelectionScope == .off ? nil : discardedDurationSec,
             options: options,
             usedAestheticsAPI: usesAesthetics,
             proxyClipsCount: proxyClipsCount,
@@ -1062,7 +1080,238 @@ public enum SmartCullEngine {
             estimatedRemainingSeconds: 0.0
         ))
 
-        return SmartCullRunResult(report: report, selected: finalSelected, savedReportURL: savedURL)
+        return SmartCullRunResult(report: report, selected: finalSelected, discarded: discarded, savedReportURL: savedURL)
+    }
+
+    // MARK: - Build Discarded Segments (for "[Nome] - Scarti")
+
+    private static func buildDiscardedSegments(
+        clipAnalyses: [SmartCullClipAnalysis],
+        finalSelected: [SmartCullSubClipRecord],
+        allSubClips: [SmartCullSubClipRecord],
+        rejectedClips: [SmartCullRejectedClipRecord],
+        scope: SmartCullRejectedSelectionScope
+    ) -> [SmartCullSubClipRecord] {
+        guard scope != .off else { return [] }
+
+        var keptByInput: [Int: [(Double, Double)]] = [:]
+        for sc in finalSelected {
+            keptByInput[sc.inputIndex, default: []].append((sc.sourceIn, sc.sourceOut))
+        }
+        // Merge overlapping or touching kept intervals per inputIndex
+        for (idx, ivs) in keptByInput {
+            let sorted = ivs.sorted { $0.0 < $1.0 }
+            var merged: [(Double, Double)] = []
+            for cur in sorted {
+                if let last = merged.last, cur.0 <= last.1 + 0.05 {
+                    merged[merged.count - 1] = (last.0, max(last.1, cur.1))
+                } else {
+                    merged.append(cur)
+                }
+            }
+            keptByInput[idx] = merged
+        }
+
+        var droppedByInput: [Int: [SmartCullSubClipRecord]] = [:]
+        for sc in allSubClips where sc.status == "duplicate" || sc.status == "rejected_low_score" {
+            droppedByInput[sc.inputIndex, default: []].append(sc)
+        }
+
+        var rejReasonByMediaId: [UUID: String] = [:]
+        for rc in rejectedClips {
+            if rejReasonByMediaId[rc.mediaItemId] == nil {
+                rejReasonByMediaId[rc.mediaItemId] = rc.reason
+            }
+        }
+
+        func intervalOverlap(_ a: (Double, Double), _ b: (Double, Double)) -> Double {
+            max(0.0, min(a.1, b.1) - max(a.0, b.0))
+        }
+
+        func makeDiscardedRecord(
+            counter: inout Int,
+            ca: SmartCullClipAnalysis,
+            segIn: Double,
+            segOut: Double,
+            overrideReason: String?
+        ) -> SmartCullSubClipRecord {
+            counter += 1
+            let sid = String(format: "rej_%03d", counter)
+            let item = ca.input.mediaItem
+            let mid = 0.5 * (segIn + segOut)
+
+            let insideFrames = ca.frames.filter { $0.timeSeconds >= segIn - 0.25 && $0.timeSeconds <= segOut + 0.25 }
+            let chosenFrames = insideFrames.isEmpty ? ca.frames : insideFrames
+
+            let peakF = chosenFrames.max(by: { $0.rawFrameScore < $1.rawFrameScore })
+            let cnt = Double(max(1, chosenFrames.count))
+            var sumS = 0.0, sumAR = 0.0, sumA = 0.0, sumSh = 0.0, sumSt = 0.0, sumE = 0.0
+            var maxFaces = 0, maxFaceQ = 0.0
+            var catCounts: [String: Int] = [:]
+            var motionCounts: [SmartCullMotionFlag: Int] = [:]
+            var utilCount = 0
+            for f in chosenFrames {
+                sumS += f.rawFrameScore
+                sumAR += f.aesOverall
+                sumA += f.aesNorm
+                sumSh += f.sharpNorm
+                sumSt += f.stabilityNorm
+                sumE += f.exposureNorm
+                if f.faceCount > maxFaces { maxFaces = f.faceCount }
+                if f.bestFaceQuality > maxFaceQ { maxFaceQ = f.bestFaceQuality }
+                catCounts[f.category, default: 0] += 1
+                if f.motionFlag != .clean {
+                    motionCounts[f.motionFlag, default: 0] += 1
+                }
+                if f.isUtility { utilCount += 1 }
+            }
+
+            let resolvedReason: String
+            if let ov = overrideReason, !ov.isEmpty {
+                resolvedReason = ov
+            } else if let topMotion = motionCounts.max(by: { $0.value < $1.value })?.key {
+                resolvedReason = topMotion.rawValue
+            } else if !chosenFrames.isEmpty && Double(utilCount) / cnt >= 0.45 {
+                resolvedReason = "Utility / Scarto tecnico"
+            } else if !chosenFrames.isEmpty && (sumSh / cnt) < 0.25 {
+                resolvedReason = "Sfocata / Fuori fuoco"
+            } else if !chosenFrames.isEmpty && (sumE / cnt) < 0.30 {
+                resolvedReason = "Esposizione critica"
+            } else {
+                resolvedReason = "Taglio modello AI"
+            }
+
+            let domCat = catCounts.max(by: { $0.value < $1.value })?.key ?? peakF?.category ?? "Scarto"
+            let rawPeakT = peakF?.timeSeconds ?? mid
+            let clampedPeakT = min(max(segIn + 0.05, rawPeakT), max(segIn + 0.05, segOut - 0.05))
+
+            return SmartCullSubClipRecord(
+                id: sid,
+                inputIndex: ca.inputIndex,
+                mediaItemId: item.id,
+                fileName: item.name,
+                matchFileName: item.matchFileName,
+                filePath: item.url.path,
+                clipDurationSeconds: max(0.0, CMTimeGetSeconds(item.duration)),
+                sourceIn: segIn,
+                sourceOut: segOut,
+                duration: max(0.0, segOut - segIn),
+                peakTimeSeconds: clampedPeakT,
+                orientationRaw: ca.input.orientation.rawValue,
+                category: domCat,
+                topLabel: peakF?.topLabel ?? "discarded",
+                meanScore: chosenFrames.isEmpty ? 0.0 : sumS / cnt,
+                peakScore: peakF?.rawFrameScore ?? 0.0,
+                aesRaw: chosenFrames.isEmpty ? 0.0 : sumAR / cnt,
+                aesNorm: chosenFrames.isEmpty ? 0.0 : sumA / cnt,
+                sharpNorm: chosenFrames.isEmpty ? 0.0 : sumSh / cnt,
+                stabilityNorm: chosenFrames.isEmpty ? 0.0 : sumSt / cnt,
+                exposureNorm: chosenFrames.isEmpty ? 0.0 : sumE / cnt,
+                faceCount: maxFaces,
+                bestFaceQuality: maxFaceQ,
+                utilityFlag: utilCount > 0,
+                priority: nil,
+                status: "discarded",
+                isDuplicateOf: nil,
+                duplicateDistance: nil,
+                rejectReason: resolvedReason
+            )
+        }
+
+        var result: [SmartCullSubClipRecord] = []
+        var rejCounter = 0
+
+        for ca in clipAnalyses {
+            guard !ca.offlineFailed, ca.durationSeconds >= 0.6 else { continue }
+            let segStart = ca.input.sourceInSeconds
+            let segEnd = ca.input.sourceOutSeconds
+            guard segEnd - segStart >= 0.6 else { continue }
+
+            let kept = keptByInput[ca.inputIndex] ?? []
+            let dropped = droppedByInput[ca.inputIndex] ?? []
+
+            if kept.isEmpty {
+                // Case A: Entire clip was rejected
+                let reason = rejReasonByMediaId[ca.input.mediaItem.id]
+                    ?? dropped.first?.rejectReason
+                    ?? "Scartata"
+                result.append(makeDiscardedRecord(
+                    counter: &rejCounter,
+                    ca: ca,
+                    segIn: segStart,
+                    segOut: segEnd,
+                    overrideReason: reason
+                ))
+            } else if scope == .wholeClipsAndDrops {
+                // Case B1: Partially kept clip — include only dropped candidate sub-clips (duplicates / low score)
+                for dc in dropped {
+                    let maxOv = kept.map { intervalOverlap((dc.sourceIn, dc.sourceOut), $0) }.max() ?? 0.0
+                    if maxOv < 0.30 && dc.duration >= 0.6 {
+                        rejCounter += 1
+                        result.append(SmartCullSubClipRecord(
+                            id: String(format: "rej_%03d", rejCounter),
+                            inputIndex: dc.inputIndex,
+                            mediaItemId: dc.mediaItemId,
+                            fileName: dc.fileName,
+                            matchFileName: dc.matchFileName,
+                            filePath: dc.filePath,
+                            clipDurationSeconds: dc.clipDurationSeconds,
+                            sourceIn: dc.sourceIn,
+                            sourceOut: dc.sourceOut,
+                            duration: dc.duration,
+                            peakTimeSeconds: dc.peakTimeSeconds,
+                            orientationRaw: dc.orientationRaw,
+                            category: dc.category,
+                            topLabel: dc.topLabel,
+                            meanScore: dc.meanScore,
+                            peakScore: dc.peakScore,
+                            aesRaw: dc.aesRaw,
+                            aesNorm: dc.aesNorm,
+                            sharpNorm: dc.sharpNorm,
+                            stabilityNorm: dc.stabilityNorm,
+                            exposureNorm: dc.exposureNorm,
+                            faceCount: dc.faceCount,
+                            bestFaceQuality: dc.bestFaceQuality,
+                            utilityFlag: dc.utilityFlag,
+                            priority: nil,
+                            status: "discarded",
+                            isDuplicateOf: dc.isDuplicateOf,
+                            duplicateDistance: dc.duplicateDistance,
+                            rejectReason: dc.rejectReason ?? "Scartata"
+                        ))
+                    }
+                }
+            } else {
+                // Case B2: Exact complement inside [segStart, segEnd], keeping discarded gaps >= 1.5s
+                var gaps: [(Double, Double)] = []
+                var cursor = segStart
+                for iv in kept {
+                    if iv.0 - cursor >= 1.5 {
+                        gaps.append((cursor, iv.0))
+                    }
+                    cursor = max(cursor, iv.1)
+                }
+                if segEnd - cursor >= 1.5 {
+                    gaps.append((cursor, segEnd))
+                }
+                for (gIn, gOut) in gaps {
+                    let matchingDrop = dropped.first { intervalOverlap((gIn, gOut), ($0.sourceIn, $0.sourceOut)) >= 0.5 }
+                    result.append(makeDiscardedRecord(
+                        counter: &rejCounter,
+                        ca: ca,
+                        segIn: gIn,
+                        segOut: gOut,
+                        overrideReason: matchingDrop?.rejectReason
+                    ))
+                }
+            }
+        }
+
+        result.sort {
+            if $0.inputIndex != $1.inputIndex { return $0.inputIndex < $1.inputIndex }
+            return $0.sourceIn < $1.sourceIn
+        }
+        return result
     }
 
     // MARK: - Build Vision Selection Timeline

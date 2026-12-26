@@ -14,7 +14,7 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
     private let inputs: [SmartCullInputClip]
     private let sourceLabel: String
     private let sourceFormat: TimelineFormat?
-    private let onSelectionCreated: ((TimelineModel, SmartCullReport) -> Void)?
+    private let onSelectionCreated: ((TimelineModel, TimelineModel?, SmartCullReport) -> Void)?
 
     private var runTask: Task<Void, Never>?
     private var lastReport: SmartCullReport?
@@ -46,6 +46,7 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
     private let motionFilterPopUp = VisionDropdownButton()
     private let dedupPopUp = VisionDropdownButton()
     private let lutModePopUp = VisionDropdownButton()
+    private let rejectedScopePopUp = VisionDropdownButton()
     private let useProxyCheckbox = NSButton(checkboxWithTitle: "Usa Proxy se disponibili (molto più veloce)", target: nil, action: nil)
     private let markersCheckbox = NSButton(checkboxWithTitle: "Aggiungi marcatori picco AI (M)", target: nil, action: nil)
     private let audioCheckbox = NSButton(checkboxWithTitle: "Conserva audio collegato (A1)", target: nil, action: nil)
@@ -84,7 +85,7 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
         defaultOutputName: String? = nil,
         initialMode: InitialMode = .generate,
         preselectedCompareAITimelineId: UUID? = nil,
-        onSelectionCreated: ((TimelineModel, SmartCullReport) -> Void)? = nil
+        onSelectionCreated: ((TimelineModel, TimelineModel?, SmartCullReport) -> Void)? = nil
     ) {
         self.inputs = inputs
         self.sourceLabel = sourceLabel
@@ -93,13 +94,13 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
         self.onSelectionCreated = onSelectionCreated
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 640, height: 660),
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 695),
             styleMask: [.titled, .closable, .resizable],
             backing: .buffered,
             defer: false
         )
         window.title = "Selettore AI (Smart Culling)"
-        window.minSize = NSSize(width: 580, height: 500)
+        window.minSize = NSSize(width: 580, height: 540)
         window.appearance = NSAppearance(named: .darkAqua)
         window.center()
         super.init(window: window)
@@ -273,6 +274,14 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
         lutModePopUp.selectItem(at: 0) // LUT configurata in Vision
         v.addSubview(lutModePopUp)
 
+        let rejScopeLbl = makeRowLabel("Selezione scarti:")
+        rejectedScopePopUp.translatesAutoresizingMaskIntoConstraints = false
+        for scope in SmartCullRejectedSelectionScope.allCases {
+            rejectedScopePopUp.addItem(withTitle: scope.rawValue)
+        }
+        rejectedScopePopUp.selectItem(at: 2) // Tutti gli scarti (default)
+        v.addSubview(rejectedScopePopUp)
+
         let checkStack = NSStackView(views: [useProxyCheckbox, markersCheckbox, audioCheckbox])
         checkStack.orientation = .vertical
         checkStack.alignment = .leading
@@ -400,7 +409,15 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
             lutModePopUp.leadingAnchor.constraint(equalTo: lutLbl.trailingAnchor, constant: 10),
             lutModePopUp.trailingAnchor.constraint(equalTo: v.trailingAnchor, constant: -20),
 
-            checkStack.topAnchor.constraint(equalTo: lutLbl.bottomAnchor, constant: 14),
+            rejScopeLbl.topAnchor.constraint(equalTo: lutLbl.bottomAnchor, constant: 12),
+            rejScopeLbl.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: 20),
+            rejScopeLbl.widthAnchor.constraint(equalToConstant: 124),
+
+            rejectedScopePopUp.centerYAnchor.constraint(equalTo: rejScopeLbl.centerYAnchor),
+            rejectedScopePopUp.leadingAnchor.constraint(equalTo: rejScopeLbl.trailingAnchor, constant: 10),
+            rejectedScopePopUp.trailingAnchor.constraint(equalTo: v.trailingAnchor, constant: -20),
+
+            checkStack.topAnchor.constraint(equalTo: rejScopeLbl.bottomAnchor, constant: 14),
             checkStack.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: 20),
             checkStack.trailingAnchor.constraint(lessThanOrEqualTo: v.trailingAnchor, constant: -20),
 
@@ -635,6 +652,7 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
         motionFilterPopUp.isEnabled = enabled
         dedupPopUp.isEnabled = enabled && !isTech
         lutModePopUp.isEnabled = enabled
+        rejectedScopePopUp.isEnabled = enabled
         useProxyCheckbox.isEnabled = enabled
         markersCheckbox.isEnabled = enabled
         audioCheckbox.isEnabled = enabled
@@ -663,6 +681,7 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
         let options = SmartCullOptions(
             mode: mode,
             motionFilterStrength: SmartCullMotionFilterStrength.allCases[max(0, motionFilterPopUp.selectedIndex)],
+            rejectedSelectionScope: SmartCullRejectedSelectionScope.allCases[max(0, rejectedScopePopUp.selectedIndex)],
             outputSelectionName: finalName,
             targetNetRatio: targetRatioSlider.doubleValue,
             maxSubClipDuration: SmartCullMaxClipDuration.allCases[max(0, maxDurationPopUp.selectedIndex)],
@@ -720,16 +739,31 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
                         options: options
                     )
 
+                    var rejectedSel: TimelineModel? = nil
+                    if options.rejectedSelectionScope != .off && !result.discarded.isEmpty {
+                        var rejOptions = options
+                        rejOptions.addPeakMarkers = false
+                        rejectedSel = SmartCullEngine.buildSelectionTimeline(
+                            name: "\(finalName) - Scarti",
+                            selected: result.discarded,
+                            mediaById: mediaById,
+                            sourceFormat: srcFmt,
+                            options: rejOptions
+                        )
+                    }
+
                     var finalReport = result.report
                     finalReport.generatedTimelineId = newSel.id
                     finalReport.generatedTimelineName = newSel.name
+                    finalReport.generatedRejectedTimelineId = rejectedSel?.id
+                    finalReport.generatedRejectedTimelineName = rejectedSel?.name
                     _ = SmartCullReportStore.save(finalReport)
 
                     self.lastReport = finalReport
                     self.lastCreatedTimelineId = newSel.id
                     self.preselectedCompareAIId = newSel.id
 
-                    self.onSelectionCreated?(newSel, finalReport)
+                    self.onSelectionCreated?(newSel, rejectedSel, finalReport)
 
                     self.setControlsEnabled(true)
                     self.cancelBtn.title = "Chiudi"
@@ -737,10 +771,17 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
                     self.openCompareBtn.isEnabled = true
                     self.progressBar.doubleValue = 1.0
                     self.statusLabel.textColor = .systemGreen
-                    self.statusLabel.stringValue = String(
-                        format: "Completato in %.1fs • Creata '%@' (%d sub-clip, %.1f min)",
-                        finalReport.elapsedSec, newSel.name, result.selected.count, finalReport.totalNetDurationSec / 60.0
-                    )
+                    if let rejSel = rejectedSel {
+                        self.statusLabel.stringValue = String(
+                            format: "Completato in %.1fs • '%@' (%d clip) + '%@' (%d scarti)",
+                            finalReport.elapsedSec, newSel.name, result.selected.count, rejSel.name, result.discarded.count
+                        )
+                    } else {
+                        self.statusLabel.stringValue = String(
+                            format: "Completato in %.1fs • Creata '%@' (%d sub-clip, %.1f min)",
+                            finalReport.elapsedSec, newSel.name, result.selected.count, finalReport.totalNetDurationSec / 60.0
+                        )
+                    }
                     self.generateSummaryText.string = Self.formatRunSummary(report: finalReport, selectedCount: result.selected.count)
                 }
             } catch is CancellationError {
@@ -913,6 +954,13 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
                             report.totalRawDurationSec / 60.0, report.totalClips, report.proxyClipsCount, report.failedClips))
         lines.append(String(format: "Netto:    %.1f min (%.1f%%) — %d sub-clip in '%@'",
                             report.totalNetDurationSec / 60.0, report.netPercentOfRaw, selectedCount, report.generatedTimelineName))
+        if let rejName = report.generatedRejectedTimelineName,
+           let rejCount = report.discardedSegmentCount,
+           let rejDur = report.discardedDurationSec,
+           rejCount > 0 {
+            lines.append(String(format: "Scarti:   %.1f min — %d spezzoni in '%@' (aprila nella Timeline Grid per recuperare)",
+                                rejDur / 60.0, rejCount, rejName))
+        }
         lines.append("")
         if report.options.mode == .highlights {
             lines.append(String(format: "P1 Hero:     %3d clip  (%.1f min)", report.p1Count, report.p1DurationSec / 60.0))
