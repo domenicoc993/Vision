@@ -100,8 +100,19 @@ if [[ "$MAKE_DMG" == "auto" ]]; then
 fi
 
 APP_NAME="Vision"
-OUTPUT_DIR="$PROJECT_DIR/build"
-APP_BUNDLE="$OUTPUT_DIR/$APP_NAME.app"
+KEEP_LOCAL_BUNDLE=false
+if ! $DO_INSTALL && [[ "$MAKE_DMG" != "true" ]] && [[ "$MAKE_ZIP" != "true" ]] && ! $DO_PUBLISH; then
+    KEEP_LOCAL_BUNDLE=true
+fi
+
+if $KEEP_LOCAL_BUNDLE; then
+    OUTPUT_DIR="$PROJECT_DIR/build"
+    APP_BUNDLE="$OUTPUT_DIR/$APP_NAME.app"
+else
+    OUTPUT_DIR="$(mktemp -d -t vision_bundle_XXXXXX)"
+    APP_BUNDLE="$OUTPUT_DIR/$APP_NAME.app"
+    trap 'rm -rf "$OUTPUT_DIR"' EXIT
+fi
 
 echo "========================================="
 echo "   Creazione Bundle $APP_NAME.app ($CONFIG)"
@@ -182,28 +193,32 @@ codesign --verify --deep --strict "$APP_BUNDLE"
 # Notifica a LaunchServices
 touch "$APP_BUNDLE"
 
-# Collega o copia anche alla radice del progetto per facilità d'uso
-rm -rf "$PROJECT_DIR/$APP_NAME.app"
-cp -R "$APP_BUNDLE" "$PROJECT_DIR/$APP_NAME.app"
+# Rimuovi eventuali copie duplicate nel workspace per evitare icone multiple nel Launchpad
+if ! $KEEP_LOCAL_BUNDLE; then
+    rm -rf "$PROJECT_DIR/$APP_NAME.app" "$PROJECT_DIR/build/$APP_NAME.app"
+fi
 
 ZIP_PATH="$PROJECT_DIR/${APP_NAME}-macOS.zip"
 if [[ "$MAKE_ZIP" == "true" ]]; then
     echo "==> Creazione archivio portabile $(basename "$ZIP_PATH")..."
     rm -f "$ZIP_PATH"
-    ditto -c -k --norsrc --keepParent "$PROJECT_DIR/$APP_NAME.app" "$ZIP_PATH"
+    ditto -c -k --norsrc --keepParent "$APP_BUNDLE" "$ZIP_PATH"
 fi
 
 DMG_PATH="$PROJECT_DIR/${APP_NAME}-macOS.dmg"
 if [[ "$MAKE_DMG" == "true" ]]; then
-    "$PROJECT_DIR/scripts/make_dmg.sh" "$PROJECT_DIR/$APP_NAME.app" "$DMG_PATH" "Installa Vision"
+    "$PROJECT_DIR/scripts/make_dmg.sh" "$APP_BUNDLE" "$DMG_PATH" "Installa Vision"
 fi
 
 # 5. Completamento
 echo "==> [5/5] Bundle creato con successo!"
 echo "-----------------------------------------"
 echo "Percorso applicazione:"
-echo "  -> $PROJECT_DIR/$APP_NAME.app"
-echo "  -> $APP_BUNDLE"
+if $DO_INSTALL; then
+    echo "  -> /Applications/$APP_NAME.app"
+elif $KEEP_LOCAL_BUNDLE; then
+    echo "  -> $APP_BUNDLE"
+fi
 if [[ "$MAKE_ZIP" == "true" && -f "$ZIP_PATH" ]]; then
     echo "  -> $ZIP_PATH ($(du -sh "$ZIP_PATH" | cut -f1))"
 fi
@@ -228,5 +243,9 @@ fi
 
 if $DO_RUN; then
     echo "==> Avvio di $APP_NAME.app..."
-    open "$APP_BUNDLE"
+    if $DO_INSTALL; then
+        open "/Applications/$APP_NAME.app"
+    elif $KEEP_LOCAL_BUNDLE; then
+        open "$APP_BUNDLE"
+    fi
 fi
