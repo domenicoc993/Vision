@@ -38,10 +38,12 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
 
     // Generate Controls
     private let sourceSummaryLabel = NSTextField(wrappingLabelWithString: "")
+    private let cullModePopUp = VisionDropdownButton()
     private let nameField = NSTextField()
     private let targetRatioSlider = VisionSlider(value: 0.28, minValue: 0.15, maxValue: 0.60, defaultValue: 0.28)
     private let targetRatioValueLabel = NSTextField(labelWithString: "")
     private let maxDurationPopUp = VisionDropdownButton()
+    private let motionFilterPopUp = VisionDropdownButton()
     private let dedupPopUp = VisionDropdownButton()
     private let lutModePopUp = VisionDropdownButton()
     private let useProxyCheckbox = NSButton(checkboxWithTitle: "Usa Proxy se disponibili (molto più veloce)", target: nil, action: nil)
@@ -91,7 +93,7 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
         self.onSelectionCreated = onSelectionCreated
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 640, height: 590),
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 660),
             styleMask: [.titled, .closable, .resizable],
             backing: .buffered,
             defer: false
@@ -107,6 +109,7 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
         nameField.stringValue = fallbackName
 
         setupUI()
+        onCullModeChanged()
         modeSegment.selectedSegment = initialMode.rawValue
         updateVisibleMode()
         reloadCompareTimelines()
@@ -181,7 +184,10 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
         v.addSubview(card)
 
         let rawMin = totalRawInputSeconds / 60.0
-        let apiText = SmartVisionAnalyzerLabel.current
+        let mlSuffix = SmartCullFilterModel.shared.isMLModelLoaded
+            ? "Modello CoreML calibrato (Filtro Tecnico) + "
+            : ""
+        let apiText = mlSuffix + SmartVisionAnalyzerLabel.current
         if inputs.isEmpty {
             sourceSummaryLabel.stringValue = "Nessuna clip video disponibile in '\(sourceLabel)'.\nSeleziona una cartella, un gruppo di clip o una Selezione dal Media Pool."
             sourceSummaryLabel.textColor = .systemOrange
@@ -204,6 +210,17 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
             v.addSubview(l)
             return l
         }
+
+        let modeLbl = makeRowLabel("Modalità:")
+        cullModePopUp.translatesAutoresizingMaskIntoConstraints = false
+        for m in SmartCullMode.allCases {
+            cullModePopUp.addItem(withTitle: m.rawValue)
+        }
+        cullModePopUp.selectItem(at: 0) // Pulizia Tecnica (default)
+        cullModePopUp.onSelectionChanged = { [weak self] _, _ in
+            self?.onCullModeChanged()
+        }
+        v.addSubview(cullModePopUp)
 
         let nameLbl = makeRowLabel("Nome Selezione:")
         nameField.translatesAutoresizingMaskIntoConstraints = false
@@ -229,8 +246,16 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
         for mode in SmartCullMaxClipDuration.allCases {
             maxDurationPopUp.addItem(withTitle: mode.rawValue)
         }
-        maxDurationPopUp.selectItem(at: 1) // 10s
+        maxDurationPopUp.selectItem(at: 3) // Intera porzione buona (default for Pulizia Tecnica)
         v.addSubview(maxDurationPopUp)
+
+        let motionLbl = makeRowLabel("Movimento/Zoom:")
+        motionFilterPopUp.translatesAutoresizingMaskIntoConstraints = false
+        for mode in SmartCullMotionFilterStrength.allCases {
+            motionFilterPopUp.addItem(withTitle: mode.rawValue)
+        }
+        motionFilterPopUp.selectItem(at: 2) // Bilanciato
+        v.addSubview(motionFilterPopUp)
 
         let dedupLbl = makeRowLabel("Anti-doppioni:")
         dedupPopUp.translatesAutoresizingMaskIntoConstraints = false
@@ -315,7 +340,15 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
             sourceSummaryLabel.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
             sourceSummaryLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
 
-            nameLbl.topAnchor.constraint(equalTo: card.bottomAnchor, constant: 14),
+            modeLbl.topAnchor.constraint(equalTo: card.bottomAnchor, constant: 14),
+            modeLbl.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: 20),
+            modeLbl.widthAnchor.constraint(equalToConstant: 124),
+
+            cullModePopUp.centerYAnchor.constraint(equalTo: modeLbl.centerYAnchor),
+            cullModePopUp.leadingAnchor.constraint(equalTo: modeLbl.trailingAnchor, constant: 10),
+            cullModePopUp.trailingAnchor.constraint(equalTo: v.trailingAnchor, constant: -20),
+
+            nameLbl.topAnchor.constraint(equalTo: modeLbl.bottomAnchor, constant: 12),
             nameLbl.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: 20),
             nameLbl.widthAnchor.constraint(equalToConstant: 124),
 
@@ -343,7 +376,15 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
             maxDurationPopUp.leadingAnchor.constraint(equalTo: maxDurLbl.trailingAnchor, constant: 10),
             maxDurationPopUp.trailingAnchor.constraint(equalTo: v.trailingAnchor, constant: -20),
 
-            dedupLbl.topAnchor.constraint(equalTo: maxDurLbl.bottomAnchor, constant: 12),
+            motionLbl.topAnchor.constraint(equalTo: maxDurLbl.bottomAnchor, constant: 12),
+            motionLbl.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: 20),
+            motionLbl.widthAnchor.constraint(equalToConstant: 124),
+
+            motionFilterPopUp.centerYAnchor.constraint(equalTo: motionLbl.centerYAnchor),
+            motionFilterPopUp.leadingAnchor.constraint(equalTo: motionLbl.trailingAnchor, constant: 10),
+            motionFilterPopUp.trailingAnchor.constraint(equalTo: v.trailingAnchor, constant: -20),
+
+            dedupLbl.topAnchor.constraint(equalTo: motionLbl.bottomAnchor, constant: 12),
             dedupLbl.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: 20),
             dedupLbl.widthAnchor.constraint(equalToConstant: 124),
 
@@ -533,11 +574,51 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
         compareContainer.isHidden = !isCompare
     }
 
+    private func selectedCullMode() -> SmartCullMode {
+        let idx = max(0, min(SmartCullMode.allCases.count - 1, cullModePopUp.selectedIndex))
+        return SmartCullMode.allCases[idx]
+    }
+
+    private func onCullModeChanged() {
+        let isTech = selectedCullMode() == .technicalFilter
+        if isTech {
+            maxDurationPopUp.selectItem(at: 3) // Intera porzione buona
+            dedupPopUp.selectItem(at: 0) // Disattivo
+        } else {
+            maxDurationPopUp.selectItem(at: 1) // 10s
+            if dedupPopUp.selectedIndex == 0 {
+                dedupPopUp.selectItem(at: 2) // Bilanciato
+            }
+        }
+        applyCullModeControlStates()
+    }
+
+    private func applyCullModeControlStates() {
+        let isRunning = runTask != nil
+        let isTech = selectedCullMode() == .technicalFilter
+        targetRatioSlider.isEnabled = !isRunning && !isTech
+        dedupPopUp.isEnabled = !isRunning && !isTech
+        updateTargetRatioLabel()
+        if !isRunning {
+            if isTech {
+                generateSummaryText.string = "Modalità PULIZIA TECNICA: mantiene tutto il girato tecnicamente valido (rimuove teste/code sporche, strappi camera, riposizionamenti e clip fuori fuoco). Nessun taglio a durata fissa e nessuna deduplica.\n\nReport diagnostico salvato in:\n\(SmartCullReportStore.reportsDirectoryURL.path)"
+            } else {
+                generateSummaryText.string = "Modalità HIGHLIGHTS: applica prima il filtro tecnico calibrato, poi rimuove i doppioni visivi e seleziona i momenti migliori con priorità P1 / P2 / P3 fino alla durata obiettivo.\n\nReport diagnostico salvato in:\n\(SmartCullReportStore.reportsDirectoryURL.path)"
+            }
+        }
+    }
+
     private func updateTargetRatioLabel() {
+        if selectedCullMode() == .technicalFilter {
+            targetRatioValueLabel.stringValue = "Automatico (valido)"
+            targetRatioValueLabel.textColor = NSColor(calibratedWhite: 0.62, alpha: 1.0)
+            return
+        }
         let ratio = targetRatioSlider.doubleValue
         let pct = Int((ratio * 100.0).rounded())
         let estMin = (totalRawInputSeconds * ratio) / 60.0
         targetRatioValueLabel.stringValue = String(format: "%d%% (~%.1f min)", pct, estMin)
+        targetRatioValueLabel.textColor = .systemCyan
     }
 
     private func formatDurationMMSS(_ seconds: Double) -> String {
@@ -546,10 +627,13 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
     }
 
     private func setControlsEnabled(_ enabled: Bool) {
+        cullModePopUp.isEnabled = enabled
         nameField.isEnabled = enabled
-        targetRatioSlider.isEnabled = enabled
+        let isTech = selectedCullMode() == .technicalFilter
+        targetRatioSlider.isEnabled = enabled && !isTech
         maxDurationPopUp.isEnabled = enabled
-        dedupPopUp.isEnabled = enabled
+        motionFilterPopUp.isEnabled = enabled
+        dedupPopUp.isEnabled = enabled && !isTech
         lutModePopUp.isEnabled = enabled
         useProxyCheckbox.isEnabled = enabled
         markersCheckbox.isEnabled = enabled
@@ -573,13 +657,16 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
     @objc private func onStartClicked() {
         guard !inputs.isEmpty, runTask == nil else { return }
 
+        let mode = selectedCullMode()
         let outName = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let finalName = outName.isEmpty ? "Selezione AI" : outName
         let options = SmartCullOptions(
+            mode: mode,
+            motionFilterStrength: SmartCullMotionFilterStrength.allCases[max(0, motionFilterPopUp.selectedIndex)],
             outputSelectionName: finalName,
             targetNetRatio: targetRatioSlider.doubleValue,
             maxSubClipDuration: SmartCullMaxClipDuration.allCases[max(0, maxDurationPopUp.selectedIndex)],
-            dedupStrength: SmartCullDedupStrength.allCases[max(0, dedupPopUp.selectedIndex)],
+            dedupStrength: mode == .technicalFilter ? .off : SmartCullDedupStrength.allCases[max(0, dedupPopUp.selectedIndex)],
             lutMode: SmartCullLUTMode.allCases[max(0, lutModePopUp.selectedIndex)],
             useProxiesWhenAvailable: useProxyCheckbox.state == .on,
             addPeakMarkers: markersCheckbox.state == .on,
@@ -820,17 +907,21 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
         var lines: [String] = []
         lines.append("RIEPILOGO SELEZIONE AI")
         lines.append("======================")
-        lines.append(String(format: "Grezzo: %.1f min (%d clip, %d proxy usati, %d errori/offline)",
+        lines.append("Modalità: \(report.options.mode.rawValue)")
+        lines.append("Filtro movimento/zoom: \(report.options.motionFilterStrength.rawValue)")
+        lines.append(String(format: "Grezzo:   %.1f min (%d clip, %d proxy usati, %d errori/offline)",
                             report.totalRawDurationSec / 60.0, report.totalClips, report.proxyClipsCount, report.failedClips))
-        lines.append(String(format: "Netto:  %.1f min (%.1f%%) — %d sub-clip in '%@'",
+        lines.append(String(format: "Netto:    %.1f min (%.1f%%) — %d sub-clip in '%@'",
                             report.totalNetDurationSec / 60.0, report.netPercentOfRaw, selectedCount, report.generatedTimelineName))
         lines.append("")
-        lines.append(String(format: "P1 Hero:     %3d clip  (%.1f min)", report.p1Count, report.p1DurationSec / 60.0))
-        lines.append(String(format: "P2 Buone:    %3d clip  (%.1f min)", report.p2Count, report.p2DurationSec / 60.0))
-        lines.append(String(format: "P3 Riserva:  %3d clip  (%.1f min)", report.p3Count, report.p3DurationSec / 60.0))
-        lines.append("")
-        lines.append("Doppioni uniti:              \(report.duplicateCount)")
-        lines.append("Sub-clip sotto soglia:       \(report.rejectedLowScoreCount)")
+        if report.options.mode == .highlights {
+            lines.append(String(format: "P1 Hero:     %3d clip  (%.1f min)", report.p1Count, report.p1DurationSec / 60.0))
+            lines.append(String(format: "P2 Buone:    %3d clip  (%.1f min)", report.p2Count, report.p2DurationSec / 60.0))
+            lines.append(String(format: "P3 Riserva:  %3d clip  (%.1f min)", report.p3Count, report.p3DurationSec / 60.0))
+            lines.append("")
+            lines.append("Doppioni uniti:              \(report.duplicateCount)")
+            lines.append("Sub-clip sotto soglia:       \(report.rejectedLowScoreCount)")
+        }
         lines.append("Clip scartate interamente:   \(report.rejectedClipCount)")
         if !report.rejectedByReason.isEmpty {
             lines.append("Motivi scarto:")

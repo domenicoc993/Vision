@@ -110,7 +110,68 @@ public enum SmartCullMaxClipDuration: String, CaseIterable, Codable, Sendable {
     }
 }
 
+public enum SmartCullMode: String, CaseIterable, Codable, Sendable {
+    case technicalFilter = "Pulizia Tecnica (Filtro Girato)"
+    case highlights = "Selezione Highlights (P1/P2/P3)"
+}
+
+public enum SmartCullMotionFilterStrength: String, CaseIterable, Codable, Sendable {
+    case off = "Disattivo (solo modello AI)"
+    case light = "Leggero (solo whip e strappi forti)"
+    case balanced = "Bilanciato (pan, zoom e mosso)"
+    case strict = "Rigoroso (solo riprese ferme)"
+
+    /// 2-level thresholds calibrated empirically against 3,268 real 2fps steps on Inaugurazione Vozza.
+    public var thresholds: SmartCullMotionThresholds? {
+        switch self {
+        case .off:
+            return nil
+        case .light:
+            // Only extreme whips/zooms/bumps (minimal impact on recall).
+            return SmartCullMotionThresholds(
+                maxPanPctPerSec: 36.0,
+                maxZoomPctPerSec: 60.0,
+                maxRollDegPerSec: 26.0,
+                maxJerkPctPerSec: 48.0,
+                maxMatchError: 0.095,
+                maxTileSpreadPctPerSec: 32.0,
+                severeMultiplier: 1.45,
+                softPenaltyFactor: 0.75,
+                checkPrevSevere: false
+            )
+        case .balanced:
+            // Optimal 2-level sweet spot: IoU 74.2%, 0/107 good clips lost, 40/57 (70.2%) internal gaps cut.
+            return SmartCullMotionThresholds(
+                maxPanPctPerSec: 32.0,
+                maxZoomPctPerSec: 48.0,
+                maxRollDegPerSec: 22.0,
+                maxJerkPctPerSec: 42.0,
+                maxMatchError: 0.085,
+                maxTileSpreadPctPerSec: 28.0,
+                severeMultiplier: 1.35,
+                softPenaltyFactor: 0.70,
+                checkPrevSevere: true
+            )
+        case .strict:
+            // Tripod / gimbal-like stability: cuts 53/57 (93%) internal gaps and strong handheld motion.
+            return SmartCullMotionThresholds(
+                maxPanPctPerSec: 18.0,
+                maxZoomPctPerSec: 24.0,
+                maxRollDegPerSec: 10.0,
+                maxJerkPctPerSec: 24.0,
+                maxMatchError: 0.056,
+                maxTileSpreadPctPerSec: 16.0,
+                severeMultiplier: 1.45,
+                softPenaltyFactor: 0.60,
+                checkPrevSevere: true
+            )
+        }
+    }
+}
+
 public struct SmartCullOptions: Codable, Sendable {
+    public var mode: SmartCullMode
+    public var motionFilterStrength: SmartCullMotionFilterStrength
     public var outputSelectionName: String
     public var targetNetRatio: Double
     public var maxSubClipDuration: SmartCullMaxClipDuration
@@ -120,16 +181,33 @@ public struct SmartCullOptions: Codable, Sendable {
     public var addPeakMarkers: Bool
     public var includeLinkedAudio: Bool
 
+    enum CodingKeys: String, CodingKey {
+        case mode
+        case motionFilterStrength
+        case outputSelectionName
+        case targetNetRatio
+        case maxSubClipDuration
+        case dedupStrength
+        case lutMode
+        case useProxiesWhenAvailable
+        case addPeakMarkers
+        case includeLinkedAudio
+    }
+
     public init(
+        mode: SmartCullMode = .technicalFilter,
+        motionFilterStrength: SmartCullMotionFilterStrength = .balanced,
         outputSelectionName: String = "Selezione AI",
         targetNetRatio: Double = 0.28,
-        maxSubClipDuration: SmartCullMaxClipDuration = .ten,
+        maxSubClipDuration: SmartCullMaxClipDuration = .unlimited,
         dedupStrength: SmartCullDedupStrength = .balanced,
         lutMode: SmartCullLUTMode = .visionConfigured,
         useProxiesWhenAvailable: Bool = true,
         addPeakMarkers: Bool = true,
         includeLinkedAudio: Bool = true
     ) {
+        self.mode = mode
+        self.motionFilterStrength = motionFilterStrength
         self.outputSelectionName = outputSelectionName
         self.targetNetRatio = max(0.10, min(0.80, targetNetRatio))
         self.maxSubClipDuration = maxSubClipDuration
@@ -138,6 +216,20 @@ public struct SmartCullOptions: Codable, Sendable {
         self.useProxiesWhenAvailable = useProxiesWhenAvailable
         self.addPeakMarkers = addPeakMarkers
         self.includeLinkedAudio = includeLinkedAudio
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.mode = try c.decodeIfPresent(SmartCullMode.self, forKey: .mode) ?? .highlights
+        self.motionFilterStrength = try c.decodeIfPresent(SmartCullMotionFilterStrength.self, forKey: .motionFilterStrength) ?? .balanced
+        self.outputSelectionName = try c.decode(String.self, forKey: .outputSelectionName)
+        self.targetNetRatio = try c.decode(Double.self, forKey: .targetNetRatio)
+        self.maxSubClipDuration = try c.decode(SmartCullMaxClipDuration.self, forKey: .maxSubClipDuration)
+        self.dedupStrength = try c.decode(SmartCullDedupStrength.self, forKey: .dedupStrength)
+        self.lutMode = try c.decode(SmartCullLUTMode.self, forKey: .lutMode)
+        self.useProxiesWhenAvailable = try c.decode(Bool.self, forKey: .useProxiesWhenAvailable)
+        self.addPeakMarkers = try c.decode(Bool.self, forKey: .addPeakMarkers)
+        self.includeLinkedAudio = try c.decode(Bool.self, forKey: .includeLinkedAudio)
     }
 }
 
@@ -186,6 +278,49 @@ public struct SmartCullFrameMetric: Codable, Sendable {
     public let category: String
     public let rawScore: Double
     public let smoothScore: Double
+    public let keepProbability: Double?
+    public let motionFlag: String?
+    public let zoomPctPerSec: Double?
+    public let rollDegPerSec: Double?
+    public let panPctPerSec: Double?
+
+    public init(
+        timeSeconds: Double,
+        aesRaw: Double,
+        aesNorm: Double,
+        sharpNorm: Double,
+        stabilityNorm: Double,
+        exposureNorm: Double,
+        faceCount: Int,
+        bestFaceQuality: Double,
+        isUtility: Bool,
+        category: String,
+        rawScore: Double,
+        smoothScore: Double,
+        keepProbability: Double? = nil,
+        motionFlag: String? = nil,
+        zoomPctPerSec: Double? = nil,
+        rollDegPerSec: Double? = nil,
+        panPctPerSec: Double? = nil
+    ) {
+        self.timeSeconds = timeSeconds
+        self.aesRaw = aesRaw
+        self.aesNorm = aesNorm
+        self.sharpNorm = sharpNorm
+        self.stabilityNorm = stabilityNorm
+        self.exposureNorm = exposureNorm
+        self.faceCount = faceCount
+        self.bestFaceQuality = bestFaceQuality
+        self.isUtility = isUtility
+        self.category = category
+        self.rawScore = rawScore
+        self.smoothScore = smoothScore
+        self.keepProbability = keepProbability
+        self.motionFlag = motionFlag
+        self.zoomPctPerSec = zoomPctPerSec
+        self.rollDegPerSec = rollDegPerSec
+        self.panPctPerSec = panPctPerSec
+    }
 }
 
 public struct SmartCullClipTrace: Codable, Sendable {

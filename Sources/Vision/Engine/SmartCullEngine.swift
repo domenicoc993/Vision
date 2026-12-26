@@ -43,16 +43,39 @@ private struct SmartCullLumaGrid {
     let globalSharpness: Double
 }
 
+private struct SmartCullMotionStep {
+    let time: Double
+    var dx: Double
+    var dy: Double
+    var speed: Double
+    var jerk: Double
+    var detailed: SmartCullMotionSample
+}
+
 private struct SmartCullFrameSample {
     let timeSeconds: Double
+    let motionStepIndex: Int
     let meanLuma: Double
     let contrastStd: Double
     let darkClipFrac: Double
     let brightClipFrac: Double
     let globalSharpness: Double
     var subjectSharpness: Double
-    let motionSpeed: Double
-    let motionJerk: Double
+    var motionSpeed: Double
+    var motionJerk: Double
+    var speedNext: Double = 0.0
+    var jerkNext: Double = 0.0
+    var speedLocalMax3: Double = 0.0
+    var jerkLocalMax3: Double = 0.0
+    var directionChange: Double = 0.0
+    var fpDistPrev: Double = 0.0
+    var fpDistNext: Double = 0.0
+    let salientArea: Double
+    let salientCenterDist: Double
+    let salientCx: Double
+    let salientCy: Double
+    let hasSalientBox: Bool
+    var salientShift: Double = 0.0
     let aesOverall: Double
     let isUtility: Bool
     let category: String
@@ -64,11 +87,16 @@ private struct SmartCullFrameSample {
     let featurePrint: SmartFeaturePrint?
     var aesNorm: Double = 0.0
     var sharpNorm: Double = 0.0
+    var sharpGlobalNorm: Double = 0.0
     var stabilityNorm: Double = 0.0
     var exposureNorm: Double = 0.0
     var faceComponent: Double = 0.0
     var rawFrameScore: Double = 0.0
     var smoothScore: Double = 0.0
+    var keepProbability: Double = 0.0
+    var motionDetail: SmartCullMotionSample = .zero
+    var motionFlag: SmartCullMotionFlag = .clean
+    var motionSeverity: SmartCullMotionSeverity = .none
 }
 
 private struct SmartCullClipAnalysis {
@@ -200,9 +228,13 @@ public enum SmartCullEngine {
             gen.requestedTimeToleranceAfter = CMTime(seconds: 0.08, preferredTimescale: 600)
 
             var samples: [SmartCullFrameSample] = []
+            var motionSteps: [SmartCullMotionStep] = []
             var prevGrid: SmartCullLumaGrid? = nil
+            var prevTime: Double = 0.0
             var prevDx = 0.0
             var prevDy = 0.0
+            var prevPanDxNorm = 0.0
+            var prevPanDyNorm = 0.0
             var stepIdx = 0
 
             let tStartSample = segStart + min(0.25, segDur * 0.15)
@@ -231,16 +263,37 @@ public enum SmartCullEngine {
                 }
 
                 let grid = computeLumaGrid(from: cg)
+                var dx = 0.0
+                var dy = 0.0
                 var speed = 0.0
                 var jerk = 0.0
+                var detailedMotion: SmartCullMotionSample = .zero
                 if let pg = prevGrid {
                     let sh = estimateShift(prev: pg, curr: grid)
-                    speed = hypot(sh.dx, sh.dy)
-                    jerk = hypot(sh.dx - prevDx, sh.dy - prevDy)
-                    prevDx = sh.dx
-                    prevDy = sh.dy
+                    dx = sh.dx
+                    dy = sh.dy
+                    speed = hypot(dx, dy)
+                    jerk = hypot(dx - prevDx, dy - prevDy)
+                    prevDx = dx
+                    prevDy = dy
+
+                    detailedMotion = SmartCullCameraMotionAnalyzer.analyze(
+                        prev: pg.pixels,
+                        curr: grid.pixels,
+                        width: SmartCullLumaGrid.w,
+                        height: SmartCullLumaGrid.h,
+                        timeSeconds: t,
+                        dtSeconds: max(0.1, t - prevTime),
+                        prevPanDxNorm: prevPanDxNorm,
+                        prevPanDyNorm: prevPanDyNorm
+                    )
+                    prevPanDxNorm = detailedMotion.panDxNorm
+                    prevPanDyNorm = detailedMotion.panDyNorm
                 }
                 prevGrid = grid
+                prevTime = t
+                let mIdx = motionSteps.count
+                motionSteps.append(SmartCullMotionStep(time: t, dx: dx, dy: dy, speed: speed, jerk: jerk, detailed: detailedMotion))
 
                 // Apple Neural Engine analysis at 1 fps (every 2nd 0.5s sample)
                 if stepIdx % 2 == 0, let pb = makePixelBuffer(from: cg) {
@@ -250,6 +303,10 @@ public enum SmartCullEngine {
                     }
                     let mapped = classifyEventCategory(labels: classLabels)
                     let subjSharp: Double
+                    let salArea: Double
+                    let salCx: Double
+                    let salCy: Double
+                    let salCenterDist: Double
                     if primary.hasSalientBox {
                         let salRect = CGRect(
                             x: primary.salientX,
@@ -258,8 +315,16 @@ public enum SmartCullEngine {
                             height: primary.salientH
                         )
                         subjSharp = boxSharpness(grid: grid.sharpGrid, visionRect: salRect)
+                        salArea = primary.salientW * primary.salientH
+                        salCx = primary.salientX + primary.salientW * 0.5
+                        salCy = primary.salientY + primary.salientH * 0.5
+                        salCenterDist = hypot(salCx - 0.5, salCy - 0.5)
                     } else {
                         subjSharp = grid.globalSharpness
+                        salArea = 0.50
+                        salCx = 0.50
+                        salCy = 0.50
+                        salCenterDist = 0.0
                     }
 
                     var faceCount = 0
@@ -282,6 +347,7 @@ public enum SmartCullEngine {
 
                     samples.append(SmartCullFrameSample(
                         timeSeconds: t,
+                        motionStepIndex: mIdx,
                         meanLuma: grid.meanLuma,
                         contrastStd: grid.contrastStd,
                         darkClipFrac: grid.darkClipFrac,
@@ -290,6 +356,11 @@ public enum SmartCullEngine {
                         subjectSharpness: subjSharp,
                         motionSpeed: speed,
                         motionJerk: jerk,
+                        salientArea: salArea,
+                        salientCenterDist: salCenterDist,
+                        salientCx: salCx,
+                        salientCy: salCy,
+                        hasSalientBox: primary.hasSalientBox,
                         aesOverall: primary.aesOverall,
                         isUtility: primary.isUtility,
                         category: mapped.category,
@@ -304,6 +375,85 @@ public enum SmartCullEngine {
 
                 t += 0.5
                 stepIdx += 1
+            }
+
+            // Backfill motion step 0 from step 1 so t=0 is never fake-zero
+            if motionSteps.count >= 2 {
+                motionSteps[0].dx = motionSteps[1].dx
+                motionSteps[0].dy = motionSteps[1].dy
+                motionSteps[0].speed = motionSteps[1].speed
+                motionSteps[0].jerk = motionSteps[1].jerk
+                motionSteps[0].detailed = motionSteps[1].detailed
+            }
+
+            let motionThresholds = options.motionFilterStrength.thresholds
+            let motionDetailedSteps = motionSteps.map { $0.detailed }
+            // Populate temporal motion, direction change, FeaturePrint continuity, and salient shift
+            let sCount = samples.count
+            for i in 0..<sCount {
+                let mIdx = samples[i].motionStepIndex
+                let curM = motionSteps[mIdx]
+                samples[i].motionSpeed = curM.speed
+                samples[i].motionJerk = curM.jerk
+                samples[i].motionDetail = curM.detailed
+                if let mTh = motionThresholds {
+                    let eval = SmartCullCameraMotionAnalyzer.evaluateFrame(
+                        steps: motionDetailedSteps,
+                        stepIndex: mIdx,
+                        thresholds: mTh
+                    )
+                    samples[i].motionFlag = eval.flag
+                    samples[i].motionSeverity = eval.severity
+                    if eval.flag != .clean && eval.offendingStepIndex >= 0 && eval.offendingStepIndex < motionDetailedSteps.count {
+                        samples[i].motionDetail = motionDetailedSteps[eval.offendingStepIndex]
+                    }
+                }
+
+                let next1 = min(motionSteps.count - 1, mIdx + 1)
+                let next2 = min(motionSteps.count - 1, mIdx + 2)
+                samples[i].speedNext = max(motionSteps[next1].speed, motionSteps[next2].speed)
+                samples[i].jerkNext = max(motionSteps[next1].jerk, motionSteps[next2].jerk)
+
+                let lo = max(0, mIdx - 2)
+                let hi = min(motionSteps.count - 1, mIdx + 2)
+                var maxSpd = 0.0
+                var maxJrk = 0.0
+                for k in lo...hi {
+                    if motionSteps[k].speed > maxSpd { maxSpd = motionSteps[k].speed }
+                    if motionSteps[k].jerk > maxJrk { maxJrk = motionSteps[k].jerk }
+                }
+                samples[i].speedLocalMax3 = maxSpd
+                samples[i].jerkLocalMax3 = maxJrk
+
+                if mIdx > 0 {
+                    let pM = motionSteps[mIdx - 1]
+                    samples[i].directionChange = SmartCullFrameFeatureVector.computeDirectionChange(
+                        prevDx: pM.dx, prevDy: pM.dy, curDx: curM.dx, curDy: curM.dy
+                    )
+                } else if mIdx + 1 < motionSteps.count {
+                    let nM = motionSteps[mIdx + 1]
+                    samples[i].directionChange = SmartCullFrameFeatureVector.computeDirectionChange(
+                        prevDx: curM.dx, prevDy: curM.dy, curDx: nM.dx, curDy: nM.dy
+                    )
+                }
+
+                if i > 0, let fpA = samples[i - 1].featurePrint, let fpB = samples[i].featurePrint, let d = fpA.distance(to: fpB) {
+                    samples[i].fpDistPrev = d
+                }
+                if i + 1 < sCount, let fpA = samples[i].featurePrint, let fpB = samples[i + 1].featurePrint, let d = fpA.distance(to: fpB) {
+                    samples[i].fpDistNext = d
+                }
+                if i > 0 && samples[i].hasSalientBox && samples[i - 1].hasSalientBox {
+                    samples[i].salientShift = hypot(
+                        samples[i].salientCx - samples[i - 1].salientCx,
+                        samples[i].salientCy - samples[i - 1].salientCy
+                    )
+                }
+            }
+            if sCount >= 2 {
+                samples[0].fpDistPrev = samples[0].fpDistNext
+                samples[sCount - 1].fpDistNext = samples[sCount - 1].fpDistPrev
+                samples[0].salientShift = samples[1].salientShift
             }
 
             if samples.isEmpty { failedClips += 1 }
@@ -332,18 +482,25 @@ public enum SmartCullEngine {
 
         // 2. Shoot-wide sharpness normalization (10th -> 90th percentile)
         var allSharp: [Double] = []
+        var allGlobalSharp: [Double] = []
         for ca in clipAnalyses {
-            for f in ca.frames where f.subjectSharpness > 0 {
-                allSharp.append(f.subjectSharpness)
+            for f in ca.frames {
+                if f.subjectSharpness > 0 { allSharp.append(f.subjectSharpness) }
+                if f.globalSharpness > 0 { allGlobalSharp.append(f.globalSharpness) }
             }
         }
         allSharp.sort()
+        allGlobalSharp.sort()
         let sharpP10 = percentile(allSharp, 0.10)
         let sharpP90 = max(sharpP10 + 1e-6, percentile(allSharp, 0.90))
+        let globalSharpP10 = percentile(allGlobalSharp, 0.10)
+        let globalSharpP90 = max(globalSharpP10 + 1e-6, percentile(allGlobalSharp, 0.90))
+        let filterConfig = SmartCullFilterModel.shared.activeConfig
 
-        // 3. Frame scoring + contiguous sub-clip extraction + traces
+        // 3. Frame scoring + CoreML technical filter + contiguous sub-clip extraction + traces
         var allSubClips: [SmartCullSubClipRecord] = []
         var subClipFPs: [String: SmartFeaturePrint] = [:]
+        var subClipMeanKeepProb: [String: Double] = [:]
         var rejectedClips: [SmartCullRejectedClipRecord] = []
         var clipTraces: [SmartCullClipTrace] = []
         var subIdxCounter = 0
@@ -371,48 +528,99 @@ public enum SmartCullEngine {
                 continue
             }
 
+            let aesNormsClip = ca.frames.map { usesAesthetics ? clamp01(($0.aesOverall + 0.45) / 1.15) : 0.50 }
+            let sharpNormsClip = ca.frames.map { clamp01(($0.subjectSharpness - sharpP10) / (sharpP90 - sharpP10)) }
+            let globalSharpNormsClip = ca.frames.map { clamp01(($0.globalSharpness - globalSharpP10) / (globalSharpP90 - globalSharpP10)) }
+            let medAes = SmartCullFrameFeatureVector.computeMedian(aesNormsClip)
+            let medSharp = SmartCullFrameFeatureVector.computeMedian(sharpNormsClip)
+
+            var featureVectors: [SmartCullFrameFeatureVector] = []
+            featureVectors.reserveCapacity(ca.frames.count)
+
             for fIdx in 0..<ca.frames.count {
                 var f = ca.frames[fIdx]
-                let aesN = usesAesthetics ? clamp01((f.aesOverall + 0.45) / 1.15) : 0.50
-                let shpN = clamp01((f.subjectSharpness - sharpP10) / (sharpP90 - sharpP10))
+                let aesN = aesNormsClip[fIdx]
+                let shpN = sharpNormsClip[fIdx]
+                let shpGN = globalSharpNormsClip[fIdx]
                 let stbN = clamp01(1.0 - max(0.0, (f.motionJerk - 2.5) / 8.5) - max(0.0, (f.motionSpeed - 11.0) / 12.0))
-                var expN = 1.0
-                if f.meanLuma < 0.10 { expN -= (0.10 - f.meanLuma) * 7.5 }
-                if f.meanLuma > 0.90 { expN -= (f.meanLuma - 0.90) * 7.5 }
-                if f.brightClipFrac > 0.35 { expN -= (f.brightClipFrac - 0.35) * 2.0 }
-                if f.darkClipFrac > 0.65 { expN -= (f.darkClipFrac - 0.65) * 2.5 }
-                if f.contrastStd < 0.045 { expN -= (0.045 - f.contrastStd) * 14.0 }
-                expN = clamp01(expN)
+                let expN = SmartCullFrameFeatureVector.computeExposureNorm(
+                    meanLuma: f.meanLuma,
+                    contrastStd: f.contrastStd,
+                    darkClipFrac: f.darkClipFrac,
+                    brightClipFrac: f.brightClipFrac
+                )
 
+                let faceSharpN = f.faceCount > 0 ? clamp01((f.faceSharpness - sharpP10) / (sharpP90 - sharpP10)) : shpN
                 let faceComp: Double
                 if f.faceCount > 0 {
                     let fq = clamp01(f.bestFaceQuality / 0.55)
-                    let fShp = clamp01((f.faceSharpness - sharpP10) / (sharpP90 - sharpP10))
-                    let baseF = 0.60 * fq + 0.40 * fShp
+                    let baseF = 0.60 * fq + 0.40 * faceSharpN
                     faceComp = f.bestFaceQuality < 0.12 ? baseF * 0.45 : baseF
                 } else {
                     faceComp = 0.55 * aesN + 0.45 * shpN
                 }
 
                 var score = 0.34 * aesN + 0.24 * shpN + 0.22 * stbN + 0.10 * expN + 0.10 * faceComp
-                let isRealUtility = f.isUtility && (aesN < 0.42 || shpN < 0.25)
+                // Bokeh / shallow-DOF macro protection: only treat isUtility as bad when aesthetics is low
+                let isRealUtility = f.isUtility && ((aesN < 0.55 && shpN < 0.25) || aesN < 0.32)
                 if isRealUtility { score *= 0.45 }
 
                 f.aesNorm = aesN
                 f.sharpNorm = shpN
+                f.sharpGlobalNorm = shpGN
                 f.stabilityNorm = stbN
                 f.exposureNorm = expN
                 f.faceComponent = faceComp
                 f.rawFrameScore = score
                 ca.frames[fIdx] = f
+
+                let relT = max(0.0, f.timeSeconds - ca.input.sourceInSeconds)
+                let remT = max(0.0, ca.input.sourceOutSeconds - f.timeSeconds)
+                featureVectors.append(SmartCullFrameFeatureVector(
+                    tFromStart: min(15.0, relT),
+                    tFromEnd: min(15.0, remT),
+                    relPos: clamp01(relT / max(0.5, ca.durationSeconds)),
+                    clipDuration: min(60.0, ca.durationSeconds),
+                    aesNorm: aesN,
+                    aesDeltaClip: aesN - medAes,
+                    isUtilityFlag: f.isUtility ? 1.0 : 0.0,
+                    sharpNorm: shpN,
+                    sharpGlobalNorm: shpGN,
+                    sharpDeltaClip: shpN - medSharp,
+                    exposureNorm: expN,
+                    meanLuma: f.meanLuma,
+                    contrastStd: f.contrastStd,
+                    darkClipFrac: f.darkClipFrac,
+                    brightClipFrac: f.brightClipFrac,
+                    motionSpeed: f.motionSpeed,
+                    motionJerk: f.motionJerk,
+                    speedNext: f.speedNext,
+                    jerkNext: f.jerkNext,
+                    speedLocalMax3: f.speedLocalMax3,
+                    jerkLocalMax3: f.jerkLocalMax3,
+                    directionChange: f.directionChange,
+                    fpDistPrev: f.fpDistPrev,
+                    fpDistNext: f.fpDistNext,
+                    salientArea: f.salientArea,
+                    salientCenterDist: f.salientCenterDist,
+                    salientShift: f.salientShift,
+                    hasPeopleFlag: f.hasPeople ? 1.0 : 0.0,
+                    faceCountClamped: min(5.0, Double(f.faceCount)),
+                    bestFaceQuality: f.bestFaceQuality,
+                    faceSharpNorm: faceSharpN
+                ))
             }
 
-            // Smooth [0.2, 0.6, 0.2]
+            // Learned CoreML technical filter probability per frame
+            let keepProbs = SmartCullFilterModel.shared.predictKeepProbabilities(features: featureVectors)
+
+            // Smooth rawFrameScore & attach keepProbability
             for fIdx in 0..<ca.frames.count {
                 let sPrev = fIdx > 0 ? ca.frames[fIdx - 1].rawFrameScore : ca.frames[fIdx].rawFrameScore
                 let sCur = ca.frames[fIdx].rawFrameScore
                 let sNext = fIdx + 1 < ca.frames.count ? ca.frames[fIdx + 1].rawFrameScore : ca.frames[fIdx].rawFrameScore
                 ca.frames[fIdx].smoothScore = 0.2 * sPrev + 0.6 * sCur + 0.2 * sNext
+                ca.frames[fIdx].keepProbability = fIdx < keepProbs.count ? keepProbs[fIdx] : 0.0
             }
             clipAnalyses[cIdx] = ca
 
@@ -438,90 +646,121 @@ public enum SmartCullEngine {
                         isUtility: $0.isUtility,
                         category: $0.category,
                         rawScore: $0.rawFrameScore,
-                        smoothScore: $0.smoothScore
+                        smoothScore: $0.smoothScore,
+                        keepProbability: $0.keepProbability,
+                        motionFlag: $0.motionFlag == .clean ? nil : $0.motionFlag.rawValue,
+                        zoomPctPerSec: $0.motionDetail.zoomPctPerSec,
+                        rollDegPerSec: $0.motionDetail.rollDegPerSec,
+                        panPctPerSec: $0.motionDetail.panPctPerSec
                     )
                 }
             ))
 
-            let frameGate = 0.34
-            var usable = ca.frames.map {
-                let realUtil = $0.isUtility && ($0.aesNorm < 0.42 || $0.sharpNorm < 0.25)
-                return !realUtil && $0.smoothScore >= frameGate && $0.stabilityNorm >= 0.20 && $0.exposureNorm >= 0.24
+            // Decode clean technical-filter segments via hysteresis (no blind bridging over high jerk!)
+            // 2-level camera-motion/zoom/roll/bump/shake guard:
+            // - `.hard`: zeroes keepProbability & blocks bridge
+            // - `.soft`: multiplies keepProbability by `softPenaltyFactor` & blocks bridge
+            let frameTimes = ca.frames.map { $0.timeSeconds }
+            let motionSoftFactor = options.motionFilterStrength.thresholds?.softPenaltyFactor ?? 1.0
+            let jerkMaxes = ca.frames.map { f -> Double in
+                f.motionSeverity != .none ? max(f.jerkLocalMax3, filterConfig.maxBridgeJerk + 1.0) : f.jerkLocalMax3
             }
-            // Bridge isolated 1s dip
-            if usable.count >= 3 {
-                for idx in 1..<(usable.count - 1) {
-                    let realUtil = ca.frames[idx].isUtility && (ca.frames[idx].aesNorm < 0.42 || ca.frames[idx].sharpNorm < 0.25)
-                    if !usable[idx] && usable[idx - 1] && usable[idx + 1] && !realUtil {
-                        usable[idx] = true
-                    }
+            let filteredProbs = zip(keepProbs, ca.frames).map { prob, f -> Double in
+                switch f.motionSeverity {
+                case .hard:
+                    return 0.0
+                case .soft:
+                    return prob * motionSoftFactor
+                case .none:
+                    return prob
                 }
             }
+            let runs = SmartCullSegmentDecoder.decodeRuns(
+                times: frameTimes,
+                probabilities: filteredProbs,
+                jerkLocalMax: jerkMaxes,
+                config: filterConfig
+            )
 
-            // Contiguous runs
-            var runs: [(Int, Int)] = []
-            var rStart: Int? = nil
-            for idx in 0..<usable.count {
-                if usable[idx] && rStart == nil {
-                    rStart = idx
-                } else if !usable[idx], let st = rStart {
-                    runs.append((st, idx - 1))
-                    rStart = nil
-                }
-            }
-            if let st = rStart { runs.append((st, usable.count - 1)) }
-
-            // Split long runs (>16s) at FeaturePrint scene cuts (>=0.72) or >=14s
+            let maxSubDur = options.maxSubClipDuration.seconds
+            // Split long runs: in technicalFilter mode only split if user explicitly capped maxSubClipDuration;
+            // in highlights mode always split runs >16s at FeaturePrint scene cuts or >=14s.
             var finalRuns: [(Int, Int)] = []
             for (a, b) in runs {
-                let durRun = ca.frames[b].timeSeconds - ca.frames[a].timeSeconds + 1.0
-                if durRun <= 16.0 {
+                let durRun = ca.frames[b].timeSeconds - ca.frames[a].timeSeconds + (filterConfig.padStartSec + filterConfig.padEndSec)
+                let shouldSplit: Bool
+                if options.mode == .technicalFilter {
+                    if let cap = maxSubDur {
+                        shouldSplit = durRun > cap + 1.5
+                    } else {
+                        shouldSplit = false
+                    }
+                } else {
+                    shouldSplit = durRun > 16.0
+                }
+                if !shouldSplit {
                     finalRuns.append((a, b))
                     continue
                 }
                 var segStart = a
-                for k in (a + 4)...max(a + 4, b - 4) {
-                    let curDur = ca.frames[k].timeSeconds - ca.frames[segStart].timeSeconds
-                    var fpJump = 0.0
-                    if let fpA = ca.frames[k - 1].featurePrint,
-                       let fpB = ca.frames[k].featurePrint,
-                       let d = fpA.distance(to: fpB) {
-                        fpJump = d
-                    }
-                    if curDur >= 5.0 && (fpJump >= 0.72 || curDur >= 14.0) {
-                        finalRuns.append((segStart, k - 1))
-                        segStart = k
+                let splitLimit = (options.mode == .technicalFilter ? (maxSubDur ?? 14.0) : 14.0)
+                if b - a >= 8 {
+                    for k in (a + 4)...max(a + 4, b - 4) {
+                        let curDur = ca.frames[k].timeSeconds - ca.frames[segStart].timeSeconds
+                        var fpJump = 0.0
+                        if let fpA = ca.frames[k - 1].featurePrint,
+                           let fpB = ca.frames[k].featurePrint,
+                           let d = fpA.distance(to: fpB) {
+                            fpJump = d
+                        }
+                        if curDur >= 5.0 && (fpJump >= 0.72 || curDur >= splitLimit) {
+                            finalRuns.append((segStart, k - 1))
+                            segStart = k
+                        }
                     }
                 }
                 finalRuns.append((segStart, b))
             }
 
-            let maxSubDur = options.maxSubClipDuration.seconds
             var keptForThisClip = 0
             for (a, b) in finalRuns {
-                let rawIn = max(ca.input.sourceInSeconds, ca.frames[a].timeSeconds - 0.25)
-                let rawOut = min(ca.input.sourceOutSeconds, ca.frames[b].timeSeconds + 0.75)
+                guard let bounds = SmartCullSegmentDecoder.runBounds(
+                    startIdx: a,
+                    endIdx: b,
+                    times: frameTimes,
+                    segStart: ca.input.sourceInSeconds,
+                    segEnd: ca.input.sourceOutSeconds,
+                    config: filterConfig
+                ) else { continue }
+                let rawIn = bounds.inSec
+                let rawOut = bounds.outSec
                 let segDur = rawOut - rawIn
-                guard segDur >= 1.8 else { continue }
 
                 var peakIdx = a
-                for k in a...b where ca.frames[k].rawFrameScore > ca.frames[peakIdx].rawFrameScore {
-                    peakIdx = k
+                for k in a...b {
+                    let curRank = 0.65 * ca.frames[k].rawFrameScore + 0.35 * ca.frames[k].keepProbability
+                    let bestRank = 0.65 * ca.frames[peakIdx].rawFrameScore + 0.35 * ca.frames[peakIdx].keepProbability
+                    if curRank > bestRank { peakIdx = k }
                 }
                 let peakFrame = ca.frames[peakIdx]
 
                 var srcIn = rawIn
                 var srcOut = rawOut
                 if let cap = maxSubDur, segDur > cap {
-                    srcIn = max(rawIn, peakFrame.timeSeconds - cap * 0.45)
-                    srcOut = min(rawOut, srcIn + cap)
-                    if srcOut - srcIn < cap {
-                        srcIn = max(rawIn, srcOut - cap)
+                    if options.mode == .technicalFilter {
+                        srcIn = rawIn
+                        srcOut = min(rawOut, srcIn + cap)
+                    } else {
+                        srcIn = max(rawIn, peakFrame.timeSeconds - cap * 0.45)
+                        srcOut = min(rawOut, srcIn + cap)
+                        if srcOut - srcIn < cap {
+                            srcIn = max(rawIn, srcOut - cap)
+                        }
                     }
                 }
 
                 var catCounts: [String: Int] = [:]
-                var sumS = 0.0, sumAR = 0.0, sumA = 0.0, sumSh = 0.0, sumSt = 0.0, sumE = 0.0
+                var sumS = 0.0, sumAR = 0.0, sumA = 0.0, sumSh = 0.0, sumSt = 0.0, sumE = 0.0, sumKP = 0.0
                 var maxFaces = 0, maxFaceQ = 0.0
                 for k in a...b {
                     let f = ca.frames[k]
@@ -532,6 +771,7 @@ public enum SmartCullEngine {
                     sumSh += f.sharpNorm
                     sumSt += f.stabilityNorm
                     sumE += f.exposureNorm
+                    sumKP += f.keepProbability
                     if f.faceCount > maxFaces { maxFaces = f.faceCount }
                     if f.bestFaceQuality > maxFaceQ { maxFaceQ = f.bestFaceQuality }
                 }
@@ -572,6 +812,7 @@ public enum SmartCullEngine {
                     rejectReason: nil
                 )
                 allSubClips.append(cand)
+                subClipMeanKeepProb[sid] = sumKP / cnt
                 if let fp = peakFrame.featurePrint {
                     subClipFPs[sid] = fp
                 }
@@ -579,22 +820,31 @@ public enum SmartCullEngine {
             }
 
             if keptForThisClip == 0 {
-                let bestF = ca.frames.max(by: { $0.rawFrameScore < $1.rawFrameScore })!
-                let utilFrac = Double(ca.frames.filter { $0.isUtility && ($0.aesNorm < 0.42 || $0.sharpNorm < 0.25) }.count) / Double(ca.frames.count)
-                let bestIsRealUtil = bestF.isUtility && (bestF.aesNorm < 0.42 || bestF.sharpNorm < 0.25)
+                let bestF = ca.frames.max(by: { $0.keepProbability < $1.keepProbability })!
+                let utilFrac = Double(ca.frames.filter { $0.isUtility && (($0.aesNorm < 0.55 && $0.sharpNorm < 0.25) || $0.aesNorm < 0.32) }.count) / Double(ca.frames.count)
+                let bestIsRealUtil = bestF.isUtility && ((bestF.aesNorm < 0.55 && bestF.sharpNorm < 0.25) || bestF.aesNorm < 0.32)
+                var motionFlagCounts: [SmartCullMotionFlag: Int] = [:]
+                for f in ca.frames where f.motionFlag != .clean {
+                    motionFlagCounts[f.motionFlag, default: 0] += 1
+                }
+                let flaggedFramesCount = motionFlagCounts.values.reduce(0, +)
+                let dominantMotionFlag = motionFlagCounts.max(by: { $0.value < $1.value })?.key
+
                 let reason: String
-                if utilFrac >= 0.50 || bestIsRealUtil {
+                if let mFlag = dominantMotionFlag, Double(flaggedFramesCount) / Double(ca.frames.count) >= 0.45 {
+                    reason = mFlag.rawValue
+                } else if utilFrac >= 0.50 || bestIsRealUtil {
                     reason = "Utility / Scarto tecnico"
-                } else if bestF.stabilityNorm < 0.25 {
+                } else if bestF.stabilityNorm < 0.25 || bestF.jerkLocalMax3 >= filterConfig.maxBridgeJerk {
                     reason = "Mossa / Strappo camera"
                 } else if bestF.exposureNorm < 0.30 {
                     reason = "Esposizione critica"
                 } else if bestF.sharpNorm < 0.25 {
                     reason = "Sfocata / Fuori fuoco"
-                } else if ca.durationSeconds < 2.2 {
-                    reason = "Troppo breve (<1.8s)"
+                } else if ca.durationSeconds < filterConfig.minSegmentDurationSec + 0.3 {
+                    reason = "Troppo breve (<\(String(format: "%.1f", filterConfig.minSegmentDurationSec))s)"
                 } else {
-                    reason = "Qualità estetica bassa"
+                    reason = "Filtrata dal modello tecnico"
                 }
                 rejectedClips.append(SmartCullRejectedClipRecord(
                     mediaItemId: item.id,
@@ -615,131 +865,147 @@ public enum SmartCullEngine {
             }
         }
 
-        // 4. Anti-duplicate greedy complete-link clustering
-        let scoreSortedIndices = (0..<allSubClips.count).sorted {
-            let sa = 0.55 * allSubClips[$0].meanScore + 0.45 * allSubClips[$0].peakScore
-            let sb = 0.55 * allSubClips[$1].meanScore + 0.45 * allSubClips[$1].peakScore
-            return sa > sb
-        }
-
-        var uniqueIndices: [Int] = []
+        // Branch final selection by mode
         var duplicatePairs: [SmartCullDuplicatePairRecord] = []
-        if let thresholds = options.dedupStrength.thresholds {
-            for idx in scoreSortedIndices {
-                let cand = allSubClips[idx]
-                guard let fpCand = subClipFPs[cand.id] else {
-                    uniqueIndices.append(idx)
-                    continue
-                }
-                var matchedWinner: Int? = nil
-                var matchedDist = 1.0
-                for wIdx in uniqueIndices {
-                    let winner = allSubClips[wIdx]
-                    guard let fpW = subClipFPs[winner.id],
-                          let dVal = fpW.distance(to: fpCand) else { continue }
-                    let thresh = (winner.mediaItemId == cand.mediaItemId) ? thresholds.sameClip : thresholds.crossClip
-                    if dVal < thresh && dVal < matchedDist {
-                        matchedWinner = wIdx
-                        matchedDist = dVal
-                    }
-                }
-                if let wIdx = matchedWinner {
-                    let winner = allSubClips[wIdx]
-                    allSubClips[idx].status = "duplicate"
-                    allSubClips[idx].isDuplicateOf = winner.id
-                    allSubClips[idx].duplicateDistance = matchedDist
-                    allSubClips[idx].rejectReason = "Doppione di \(winner.fileName)"
-                    duplicatePairs.append(SmartCullDuplicatePairRecord(
-                        winnerId: winner.id,
-                        winnerFile: winner.fileName,
-                        winnerPeakTime: winner.peakTimeSeconds,
-                        winnerScore: 0.55 * winner.meanScore + 0.45 * winner.peakScore,
-                        dupId: cand.id,
-                        dupFile: cand.fileName,
-                        dupPeakTime: cand.peakTimeSeconds,
-                        dupScore: 0.55 * cand.meanScore + 0.45 * cand.peakScore,
-                        distance: matchedDist,
-                        category: winner.category
-                    ))
-                } else {
-                    uniqueIndices.append(idx)
-                }
-            }
-            duplicatePairs.sort { $0.distance < $1.distance }
-        } else {
-            uniqueIndices = scoreSortedIndices
-        }
-
-        // 5. Balanced net selection with category + same-file diversity
-        let targetNetSec = totalRawDur * options.targetNetRatio
-        var pool = uniqueIndices.sorted {
-            let sa = 0.55 * allSubClips[$0].meanScore + 0.45 * allSubClips[$0].peakScore
-            let sb = 0.55 * allSubClips[$1].meanScore + 0.45 * allSubClips[$1].peakScore
-            return sa > sb
-        }
-
-        var selectedIndices: [Int] = []
-        var catPicked: [String: Int] = [:]
-        var filePicked: [UUID: Int] = [:]
+        var finalSelected: [SmartCullSubClipRecord] = []
         var cumNet = 0.0
-
-        while !pool.isEmpty && cumNet < targetNetSec {
-            var bestPos = 0
-            var bestEff = -10.0
-            for (pos, idx) in pool.enumerated() {
-                let c = allSubClips[idx]
-                let base = 0.55 * c.meanScore + 0.45 * c.peakScore
-                let catPenalty = min(0.08, Double(catPicked[c.category, default: 0]) * 0.004)
-                let filePenalty = min(0.075, Double(filePicked[c.mediaItemId, default: 0]) * 0.025)
-                let eff = base - catPenalty - filePenalty
-                if eff > bestEff {
-                    bestEff = eff
-                    bestPos = pos
-                }
-            }
-            let chosenIdx = pool.remove(at: bestPos)
-            let chosen = allSubClips[chosenIdx]
-            selectedIndices.append(chosenIdx)
-            cumNet += chosen.duration
-            catPicked[chosen.category, default: 0] += 1
-            filePicked[chosen.mediaItemId, default: 0] += 1
-        }
-
-        let targetPctLabel = Int((options.targetNetRatio * 100.0).rounded())
-        for idx in pool {
-            allSubClips[idx].status = "rejected_low_score"
-            allSubClips[idx].rejectReason = "Fuori soglia \(targetPctLabel)% (score inferiore)"
-        }
-
-        // Assign P1 (top ~28%), P2 (next ~47%), P3 (remaining ~25%)
-        let selCount = selectedIndices.count
-        let p1End = selCount > 0 ? max(1, Int((Double(selCount) * 0.28).rounded())) : 0
-        let p2End = selCount > 0 ? max(p1End, Int((Double(selCount) * 0.75).rounded())) : 0
         var p1Cnt = 0, p2Cnt = 0, p3Cnt = 0
         var p1Dur = 0.0, p2Dur = 0.0, p3Dur = 0.0
-        for (rank, idx) in selectedIndices.enumerated() {
-            if rank < p1End {
-                allSubClips[idx].priority = 1
-                allSubClips[idx].status = "P1"
-                p1Cnt += 1
-                p1Dur += allSubClips[idx].duration
-            } else if rank < p2End {
-                allSubClips[idx].priority = 2
-                allSubClips[idx].status = "P2"
-                p2Cnt += 1
-                p2Dur += allSubClips[idx].duration
-            } else {
-                allSubClips[idx].priority = 3
-                allSubClips[idx].status = "P3"
-                p3Cnt += 1
-                p3Dur += allSubClips[idx].duration
-            }
-        }
+        var rejectedLowScoreCount = 0
 
-        // Sort final selected chronologically by input order & sourceIn
-        let finalSelected = selectedIndices.map { allSubClips[$0] }.sorted {
-            if $0.inputIndex != $1.inputIndex { return $0.inputIndex < $1.inputIndex }
-            return $0.sourceIn < $1.sourceIn
+        if options.mode == .technicalFilter {
+            // Stage 1: Keep ALL clean segments chronologically — NO deduplication, NO duration cap, NO P1/P2/P3 cut
+            for idx in 0..<allSubClips.count {
+                allSubClips[idx].priority = nil
+                allSubClips[idx].status = "clean"
+            }
+            finalSelected = allSubClips.sorted {
+                if $0.inputIndex != $1.inputIndex { return $0.inputIndex < $1.inputIndex }
+                return $0.sourceIn < $1.sourceIn
+            }
+            cumNet = finalSelected.reduce(0.0) { $0 + $1.duration }
+        } else {
+            // Stage 2: Highlights — anti-duplicate clustering + diversity + targetNetRatio + P1/P2/P3
+            func rankScore(_ sc: SmartCullSubClipRecord) -> Double {
+                let kp = subClipMeanKeepProb[sc.id] ?? 0.5
+                return 0.45 * sc.meanScore + 0.35 * sc.peakScore + 0.20 * kp
+            }
+
+            let scoreSortedIndices = (0..<allSubClips.count).sorted {
+                rankScore(allSubClips[$0]) > rankScore(allSubClips[$1])
+            }
+
+            var uniqueIndices: [Int] = []
+            if let thresholds = options.dedupStrength.thresholds {
+                for idx in scoreSortedIndices {
+                    let cand = allSubClips[idx]
+                    guard let fpCand = subClipFPs[cand.id] else {
+                        uniqueIndices.append(idx)
+                        continue
+                    }
+                    var matchedWinner: Int? = nil
+                    var matchedDist = 1.0
+                    for wIdx in uniqueIndices {
+                        let winner = allSubClips[wIdx]
+                        guard let fpW = subClipFPs[winner.id],
+                              let dVal = fpW.distance(to: fpCand) else { continue }
+                        let thresh = (winner.mediaItemId == cand.mediaItemId) ? thresholds.sameClip : thresholds.crossClip
+                        if dVal < thresh && dVal < matchedDist {
+                            matchedWinner = wIdx
+                            matchedDist = dVal
+                        }
+                    }
+                    if let wIdx = matchedWinner {
+                        let winner = allSubClips[wIdx]
+                        allSubClips[idx].status = "duplicate"
+                        allSubClips[idx].isDuplicateOf = winner.id
+                        allSubClips[idx].duplicateDistance = matchedDist
+                        allSubClips[idx].rejectReason = "Doppione di \(winner.fileName)"
+                        duplicatePairs.append(SmartCullDuplicatePairRecord(
+                            winnerId: winner.id,
+                            winnerFile: winner.fileName,
+                            winnerPeakTime: winner.peakTimeSeconds,
+                            winnerScore: rankScore(winner),
+                            dupId: cand.id,
+                            dupFile: cand.fileName,
+                            dupPeakTime: cand.peakTimeSeconds,
+                            dupScore: rankScore(cand),
+                            distance: matchedDist,
+                            category: winner.category
+                        ))
+                    } else {
+                        uniqueIndices.append(idx)
+                    }
+                }
+                duplicatePairs.sort { $0.distance < $1.distance }
+            } else {
+                uniqueIndices = scoreSortedIndices
+            }
+
+            let targetNetSec = totalRawDur * options.targetNetRatio
+            var pool = uniqueIndices.sorted {
+                rankScore(allSubClips[$0]) > rankScore(allSubClips[$1])
+            }
+
+            var selectedIndices: [Int] = []
+            var catPicked: [String: Int] = [:]
+            var filePicked: [UUID: Int] = [:]
+
+            while !pool.isEmpty && cumNet < targetNetSec {
+                var bestPos = 0
+                var bestEff = -10.0
+                for (pos, idx) in pool.enumerated() {
+                    let c = allSubClips[idx]
+                    let base = rankScore(c)
+                    let catPenalty = min(0.08, Double(catPicked[c.category, default: 0]) * 0.004)
+                    let filePenalty = min(0.075, Double(filePicked[c.mediaItemId, default: 0]) * 0.025)
+                    let eff = base - catPenalty - filePenalty
+                    if eff > bestEff {
+                        bestEff = eff
+                        bestPos = pos
+                    }
+                }
+                let chosenIdx = pool.remove(at: bestPos)
+                let chosen = allSubClips[chosenIdx]
+                selectedIndices.append(chosenIdx)
+                cumNet += chosen.duration
+                catPicked[chosen.category, default: 0] += 1
+                filePicked[chosen.mediaItemId, default: 0] += 1
+            }
+
+            let targetPctLabel = Int((options.targetNetRatio * 100.0).rounded())
+            for idx in pool {
+                allSubClips[idx].status = "rejected_low_score"
+                allSubClips[idx].rejectReason = "Fuori soglia \(targetPctLabel)% (score inferiore)"
+            }
+            rejectedLowScoreCount = pool.count
+
+            let selCount = selectedIndices.count
+            let p1End = selCount > 0 ? max(1, Int((Double(selCount) * 0.28).rounded())) : 0
+            let p2End = selCount > 0 ? max(p1End, Int((Double(selCount) * 0.75).rounded())) : 0
+            for (rank, idx) in selectedIndices.enumerated() {
+                if rank < p1End {
+                    allSubClips[idx].priority = 1
+                    allSubClips[idx].status = "P1"
+                    p1Cnt += 1
+                    p1Dur += allSubClips[idx].duration
+                } else if rank < p2End {
+                    allSubClips[idx].priority = 2
+                    allSubClips[idx].status = "P2"
+                    p2Cnt += 1
+                    p2Dur += allSubClips[idx].duration
+                } else {
+                    allSubClips[idx].priority = 3
+                    allSubClips[idx].status = "P3"
+                    p3Cnt += 1
+                    p3Dur += allSubClips[idx].duration
+                }
+            }
+
+            finalSelected = selectedIndices.map { allSubClips[$0] }.sorted {
+                if $0.inputIndex != $1.inputIndex { return $0.inputIndex < $1.inputIndex }
+                return $0.sourceIn < $1.sourceIn
+            }
         }
 
         var rejByReason: [String: Int] = [:]
@@ -776,7 +1042,7 @@ public enum SmartCullEngine {
             p3DurationSec: p3Dur,
             duplicateCount: duplicatePairs.count,
             rejectedClipCount: rejectedClips.count,
-            rejectedLowScoreCount: pool.count,
+            rejectedLowScoreCount: rejectedLowScoreCount,
             rejectedByReason: rejByReason,
             selectedByCategory: selByCat,
             candidates: allSubClips,
