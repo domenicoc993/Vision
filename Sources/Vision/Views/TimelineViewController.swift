@@ -28,6 +28,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner, NSDraggingSou
     public var onClipDoubleClicked: ((TimelineClip) -> Void)?
     public var onRelinkMediaItemRequested: ((MediaItem) -> Void)?
     public var onRevealInMediaPoolRequested: ((MediaItem) -> Void)?
+    public var onRestoreDiscardedClips: ((Set<UUID>) -> Void)?
     public var onSelectionChanged: (() -> Void)?
     public var canStartCrossTimelineDragOutAtScreenPoint: ((NSPoint) -> Bool)?
 
@@ -4538,6 +4539,19 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner, NSDraggingSou
             items.append(.separator)
         }
 
+        if model.isRejectedSelection,
+           let parentTL = model.resolveLinkedParentSelection(in: EditorProject.shared.timelines) {
+            items.append(.action(
+                title: targetIds.count > 1 ? "Ripristina \(targetIds.count) in '\(parentTL.name)'" : "Ripristina in '\(parentTL.name)'",
+                icon: .undo2,
+                iconColor: .systemGreen,
+                shortcut: "⇧R"
+            ) { [weak self] in
+                self?.onRestoreDiscardedClips?(targetIds)
+            })
+            items.append(.separator)
+        }
+
         if let mHit = markerHit {
             let deleteTitle: String
             switch mHit.kind {
@@ -5510,6 +5524,7 @@ public final class TimelineViewController: NSViewController {
     public var onClipDoubleClicked: ((TimelineClip) -> Void)?
     public var onRelinkMediaItemRequested: ((MediaItem) -> Void)?
     public var onRevealInMediaPoolRequested: ((MediaItem) -> Void)?
+    public var onRestoreDiscardedClips: ((Set<UUID>) -> Void)?
     public var onSelectionChanged: (() -> Void)?
     public var canStartCrossTimelineDragOutAtScreenPoint: ((NSPoint) -> Bool)?
 
@@ -5535,6 +5550,7 @@ public final class TimelineViewController: NSViewController {
     private let zoomSlider = VisionSlider(value: 0.5, minValue: 0.0, maxValue: 1.0, defaultValue: 0.5)
     private let fpsWarningButton = FlatButton(title: "⚠ FPS")
     private let filterButton = IconActionButton(toolTip: "Filtro Smart Selezione", isToggleMode: true)
+    private let restoreDiscardedButton = FlatButton(title: "↩ Ripristina in AI")
     private let smartCullButton = IconActionButton(toolTip: "Selettore AI — Genera Selezione AI o Confronta", isToggleMode: false)
     private var activeSmartCullDialog: SmartCullDialog?
     private var filterPopover: NSPopover?
@@ -5628,6 +5644,9 @@ public final class TimelineViewController: NSViewController {
         }
         canvasView.onRevealInMediaPoolRequested = { [weak self] item in
             self?.onRevealInMediaPoolRequested?(item)
+        }
+        canvasView.onRestoreDiscardedClips = { [weak self] ids in
+            self?.onRestoreDiscardedClips?(ids)
         }
         canvasView.onSelectionChanged = { [weak self] in
             self?.onSelectionChanged?()
@@ -6092,7 +6111,18 @@ public final class TimelineViewController: NSViewController {
         updateGhostGapsButtonTitle()
         centerStack.addArrangedSubview(ghostGapsButton)
 
-        // RIGHT (lato opposto al selettore timeline): Selettore AI + Filtro Selezione + Zoom Slider
+        // RIGHT (lato opposto al selettore timeline): Ripristina Scarti + Selettore AI + Filtro Selezione + Zoom Slider
+        restoreDiscardedButton.translatesAutoresizingMaskIntoConstraints = false
+        restoreDiscardedButton.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+        restoreDiscardedButton.isAccentActive = true
+        restoreDiscardedButton.activeTintColor = .systemGreen
+        restoreDiscardedButton.toolTip = "Ripristina clip selezionata/sotto testina nella Selezione AI collegata (⇧R) — unisce automaticamente se adiacente"
+        restoreDiscardedButton.target = self
+        restoreDiscardedButton.action = #selector(onRestoreDiscardedButtonClicked)
+        restoreDiscardedButton.isHidden = !model.isRejectedSelection
+        restoreDiscardedButton.heightAnchor.constraint(equalToConstant: 22).isActive = true
+        rightStack.addArrangedSubview(restoreDiscardedButton)
+
         smartCullButton.translatesAutoresizingMaskIntoConstraints = false
         smartCullButton.image = Lucide.template(.wandSparkles, size: 16)
         smartCullButton.activeTintColor = .systemPurple
@@ -6109,6 +6139,7 @@ public final class TimelineViewController: NSViewController {
         filterButton.target = self
         filterButton.action = #selector(onFilterButtonClicked)
         smartCullButton.isHidden = !model.isSelection
+        restoreDiscardedButton.isHidden = !model.isRejectedSelection
         filterButton.isHidden = !model.isSelection
         filterButton.isToggleActive = model.isSmartFilterActive
         filterButton.widthAnchor.constraint(equalToConstant: 24).isActive = true
@@ -6212,6 +6243,7 @@ public final class TimelineViewController: NSViewController {
             showDropdownIndicator: EditorProject.shared.timelines.count > 1
         )
         smartCullButton.isHidden = !model.isSelection
+        restoreDiscardedButton.isHidden = !model.isRejectedSelection
         filterButton.isHidden = !model.isSelection
         filterButton.isToggleActive = model.isSmartFilterActive
         compareButton.isToggleActive = model.isTemporaryCompare
@@ -6262,6 +6294,9 @@ public final class TimelineViewController: NSViewController {
 
     public func showWarningToast(_ message: String) {
         warningToastDismissWork?.cancel()
+        warningToastBox.layer?.backgroundColor = NSColor(calibratedRed: 0.22, green: 0.16, blue: 0.04, alpha: 0.94).cgColor
+        warningToastBox.layer?.borderColor = NSColor.systemYellow.withAlphaComponent(0.75).cgColor
+        warningToastLabel.textColor = .systemYellow
         warningToastLabel.stringValue = "⚠ \(message)"
         warningToastBox.isHidden = false
         let work = DispatchWorkItem { [weak self] in
@@ -6269,6 +6304,39 @@ public final class TimelineViewController: NSViewController {
         }
         warningToastDismissWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 3.4, execute: work)
+    }
+
+    public func showTransientNotice(_ message: String, isSuccess: Bool = true) {
+        warningToastDismissWork?.cancel()
+        if isSuccess {
+            warningToastBox.layer?.backgroundColor = NSColor(calibratedRed: 0.05, green: 0.20, blue: 0.11, alpha: 0.94).cgColor
+            warningToastBox.layer?.borderColor = NSColor.systemGreen.withAlphaComponent(0.80).cgColor
+            warningToastLabel.textColor = NSColor(calibratedRed: 0.62, green: 0.96, blue: 0.72, alpha: 1.0)
+            warningToastLabel.stringValue = "✓ \(message)"
+        } else {
+            warningToastBox.layer?.backgroundColor = NSColor(calibratedRed: 0.22, green: 0.16, blue: 0.04, alpha: 0.94).cgColor
+            warningToastBox.layer?.borderColor = NSColor.systemYellow.withAlphaComponent(0.75).cgColor
+            warningToastLabel.textColor = .systemYellow
+            warningToastLabel.stringValue = message
+        }
+        warningToastBox.isHidden = false
+        let work = DispatchWorkItem { [weak self] in
+            self?.warningToastBox.isHidden = true
+        }
+        warningToastDismissWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.6, execute: work)
+    }
+
+    @objc private func onRestoreDiscardedButtonClicked() {
+        var ids = model.selectedClipIds
+        if ids.isEmpty, let underPlayhead = model.resolvedVideoClipId() {
+            ids = [underPlayhead]
+        }
+        guard !ids.isEmpty else {
+            showWarningToast("Seleziona una clip o posiziona la testina su uno scarto")
+            return
+        }
+        onRestoreDiscardedClips?(ids)
     }
 
     public func preserveSelectionForNextSeek(duration: TimeInterval = 0.25) {

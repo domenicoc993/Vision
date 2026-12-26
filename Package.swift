@@ -21,7 +21,8 @@ let package = Package(
             linkerSettings: [
                 .linkedFramework("Vision"),
                 .linkedFramework("CoreVideo"),
-                .linkedFramework("CoreGraphics")
+                .linkedFramework("CoreGraphics"),
+                .linkedFramework("CoreImage")
             ]
         ),
         .executableTarget(

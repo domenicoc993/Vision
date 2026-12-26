@@ -126,6 +126,7 @@ public final class KeyboardShortcutManager {
         KeyboardShortcutBinding(id: "def_lock", action: .toggleLock, section: "MONTAGGIO & SELEZIONE (TIMELINE)", primaryKeyIds: ["key-l"]),
         KeyboardShortcutBinding(id: "def_toggle_clip_enabled", action: .toggleClipEnabled, section: "MONTAGGIO & SELEZIONE (TIMELINE)", primaryKeyIds: ["key-d"]),
         KeyboardShortcutBinding(id: "def_approve", action: .toggleApproveClip, section: "MONTAGGIO & SELEZIONE (TIMELINE)", primaryKeyIds: ["key-backslash"]),
+        KeyboardShortcutBinding(id: "def_restore_discarded", action: .restoreDiscardedClip, section: "MONTAGGIO & SELEZIONE (TIMELINE)", primaryKeyIds: ["key-r"], modifiers: [.shift]),
         KeyboardShortcutBinding(id: "def_color_palette", action: .colorPalette, section: "MONTAGGIO & SELEZIONE (TIMELINE)", primaryKeyIds: ["key-c"]),
         KeyboardShortcutBinding(id: "def_link_cmd", action: .toggleLink, section: "MONTAGGIO & SELEZIONE (TIMELINE)", primaryKeyIds: ["key-l"], modifiers: [.command]),
         KeyboardShortcutBinding(id: "def_link_opt", action: .toggleLink, section: "MONTAGGIO & SELEZIONE (TIMELINE)", primaryKeyIds: ["key-l"], modifiers: [.option]),

@@ -82,7 +82,11 @@ private struct SmartCullFrameSample {
     let category: String
     let topLabel: String
     let faceCount: Int
+    let smilingFaceCount: Int
+    let openEyesFaceCount: Int
+    let lookingAtCameraCount: Int
     let bestFaceQuality: Double
+    let humanEmotionScore: Double
     let faceSharpness: Double
     let hasPeople: Bool
     let featurePrint: SmartFeaturePrint?
@@ -328,23 +332,34 @@ public enum SmartCullEngine {
                         salCenterDist = 0.0
                     }
 
-                    var faceCount = 0
-                    var bestFaceQ = 0.0
-                    var faceSharp = grid.globalSharpness
-                    if mapped.hasPeople {
-                        let faceRes = VisionBridgeDetectFaces(pb)
-                        faceCount = Int(faceRes.faceCount)
-                        bestFaceQ = faceRes.bestFaceQuality
-                        if faceRes.hasLargestFaceBox {
-                            let fRect = CGRect(
-                                x: faceRes.faceX,
-                                y: faceRes.faceY,
-                                width: faceRes.faceW,
-                                height: faceRes.faceH
-                            )
-                            faceSharp = boxSharpness(grid: grid.sharpGrid, visionRect: fRect)
+                    // Run face, smile, open-eyes, gaze & emotion detection on ALL 1fps frames
+                    // so toasts/portraits misclassified as "glass"/"bottle"/"indoor" are never missed.
+                    let faceRes = VisionBridgeDetectFaces(pb)
+                    let faceCount = Int(faceRes.faceCount)
+                    let smilingCount = Int(faceRes.smilingFaceCount)
+                    let openEyesCount = Int(faceRes.openEyesFaceCount)
+                    let lookingCount = Int(faceRes.lookingAtCameraCount)
+                    let bestFaceQ = faceRes.bestFaceQuality
+                    var emotionScore = faceRes.humanEmotionScore
+                    let faceSharp: Double
+                    if faceRes.hasLargestFaceBox {
+                        let fRect = CGRect(
+                            x: faceRes.faceX,
+                            y: faceRes.faceY,
+                            width: faceRes.faceW,
+                            height: faceRes.faceH
+                        )
+                        faceSharp = boxSharpness(grid: grid.sharpGrid, visionRect: fRect)
+                    } else {
+                        faceSharp = grid.globalSharpness
+                    }
+                    if faceCount > 0 {
+                        let emotionKeywords = ["smile", "laughter", "celebration", "toast", "champagne", "hug", "kiss", "applause", "cheers"]
+                        if classLabels.contains(where: { lbl in emotionKeywords.contains(where: { lbl.id.lowercased().contains($0) }) && lbl.confidence >= 0.18 }) {
+                            emotionScore = min(1.0, emotionScore + 0.10)
                         }
                     }
+                    let hasPeopleFrame = mapped.hasPeople || faceCount > 0
 
                     samples.append(SmartCullFrameSample(
                         timeSeconds: t,
@@ -367,9 +382,13 @@ public enum SmartCullEngine {
                         category: mapped.category,
                         topLabel: mapped.topLabel,
                         faceCount: faceCount,
+                        smilingFaceCount: smilingCount,
+                        openEyesFaceCount: openEyesCount,
+                        lookingAtCameraCount: lookingCount,
                         bestFaceQuality: bestFaceQ,
+                        humanEmotionScore: emotionScore,
                         faceSharpness: faceSharp,
-                        hasPeople: mapped.hasPeople,
+                        hasPeople: hasPeopleFrame,
                         featurePrint: primary.featurePrintToken.map { SmartFeaturePrint($0) }
                     ))
                 }
@@ -652,33 +671,63 @@ public enum SmartCullEngine {
                         motionFlag: $0.motionFlag == .clean ? nil : $0.motionFlag.rawValue,
                         zoomPctPerSec: $0.motionDetail.zoomPctPerSec,
                         rollDegPerSec: $0.motionDetail.rollDegPerSec,
-                        panPctPerSec: $0.motionDetail.panPctPerSec
+                        panPctPerSec: $0.motionDetail.panPctPerSec,
+                        smilingFaceCount: $0.smilingFaceCount,
+                        lookingAtCameraCount: $0.lookingAtCameraCount,
+                        humanEmotionScore: $0.humanEmotionScore
                     )
                 }
             ))
 
             // Decode clean technical-filter segments via hysteresis (no blind bridging over high jerk!)
-            // 2-level camera-motion/zoom/roll/bump/shake guard:
-            // - `.hard`: zeroes keepProbability & blocks bridge
-            // - `.soft`: multiplies keepProbability by `softPenaltyFactor` & blocks bridge
+            // 2-level camera-motion/zoom/roll/bump/shake guard WITH Human Moment Protection:
+            // - Alive human moments (faces, smiles, gaze, steady camera) get probability boost and tolerate
+            //   subject movement (hands/glasses raising matchError/tileSpread) while still cutting real whips/rolls!
             let frameTimes = ca.frames.map { $0.timeSeconds }
             let motionSoftFactor = options.motionFilterStrength.thresholds?.softPenaltyFactor ?? 1.0
-            let jerkMaxes = ca.frames.map { f -> Double in
-                f.motionSeverity != .none ? max(f.jerkLocalMax3, filterConfig.maxBridgeJerk + 1.0) : f.jerkLocalMax3
-            }
-            let filteredProbs = zip(keepProbs, ca.frames).map { prob, f -> Double in
-                switch f.motionSeverity {
-                case .hard:
-                    return 0.0
-                case .soft:
-                    return prob * motionSoftFactor
-                case .none:
-                    return prob
+            var effectiveSeverities = [SmartCullMotionSeverity](repeating: .none, count: ca.frames.count)
+            var adjustedProbs = [Double](repeating: 0.0, count: ca.frames.count)
+
+            for i in 0..<ca.frames.count {
+                let f = ca.frames[i]
+                var prob = i < keepProbs.count ? keepProbs[i] : 0.0
+                var sev = f.motionSeverity
+
+                let isAliveHumanMoment = f.humanEmotionScore >= 0.42
+                    && f.faceCount > 0
+                    && f.bestFaceQuality >= 0.22
+                let cameraIsNotViolent = f.motionDetail.rollDegPerSec < 22.0
+                    && f.motionDetail.panPctPerSec < 32.0
+                    && f.motionDetail.jerkPctPerSec < 42.0
+
+                if isAliveHumanMoment && cameraIsNotViolent {
+                    prob = min(1.0, prob + 0.15 * f.humanEmotionScore)
+                    let cameraFairlySteady = f.motionDetail.panPctPerSec < 24.0
+                        && f.motionDetail.rollDegPerSec < 16.0
+                        && f.motionDetail.jerkPctPerSec < 32.0
+                    if cameraFairlySteady && (f.motionFlag == .shake || f.motionFlag == .whipPan) {
+                        // Tolerate foreground subject motion (e.g. hands/glasses during a toast) when camera itself is steady
+                        sev = .none
+                    }
                 }
+
+                effectiveSeverities[i] = sev
+                switch sev {
+                case .hard:
+                    adjustedProbs[i] = 0.0
+                case .soft:
+                    adjustedProbs[i] = prob * motionSoftFactor
+                case .none:
+                    adjustedProbs[i] = prob
+                }
+            }
+
+            let jerkMaxes = (0..<ca.frames.count).map { i -> Double in
+                effectiveSeverities[i] != .none ? max(ca.frames[i].jerkLocalMax3, filterConfig.maxBridgeJerk + 1.0) : ca.frames[i].jerkLocalMax3
             }
             let runs = SmartCullSegmentDecoder.decodeRuns(
                 times: frameTimes,
-                probabilities: filteredProbs,
+                probabilities: adjustedProbs,
                 jerkLocalMax: jerkMaxes,
                 config: filterConfig
             )
@@ -739,8 +788,8 @@ public enum SmartCullEngine {
 
                 var peakIdx = a
                 for k in a...b {
-                    let curRank = 0.65 * ca.frames[k].rawFrameScore + 0.35 * ca.frames[k].keepProbability
-                    let bestRank = 0.65 * ca.frames[peakIdx].rawFrameScore + 0.35 * ca.frames[peakIdx].keepProbability
+                    let curRank = 0.55 * ca.frames[k].rawFrameScore + 0.45 * ca.frames[k].humanEmotionScore
+                    let bestRank = 0.55 * ca.frames[peakIdx].rawFrameScore + 0.45 * ca.frames[peakIdx].humanEmotionScore
                     if curRank > bestRank { peakIdx = k }
                 }
                 let peakFrame = ca.frames[peakIdx]
@@ -761,8 +810,8 @@ public enum SmartCullEngine {
                 }
 
                 var catCounts: [String: Int] = [:]
-                var sumS = 0.0, sumAR = 0.0, sumA = 0.0, sumSh = 0.0, sumSt = 0.0, sumE = 0.0, sumKP = 0.0
-                var maxFaces = 0, maxFaceQ = 0.0
+                var sumS = 0.0, sumAR = 0.0, sumA = 0.0, sumSh = 0.0, sumSt = 0.0, sumE = 0.0, sumKP = 0.0, sumEm = 0.0
+                var maxFaces = 0, maxFaceQ = 0.0, maxSmiles = 0, peakEmotion = 0.0
                 for k in a...b {
                     let f = ca.frames[k]
                     catCounts[f.category, default: 0] += 1
@@ -773,10 +822,27 @@ public enum SmartCullEngine {
                     sumSt += f.stabilityNorm
                     sumE += f.exposureNorm
                     sumKP += f.keepProbability
+                    sumEm += f.humanEmotionScore
                     if f.faceCount > maxFaces { maxFaces = f.faceCount }
                     if f.bestFaceQuality > maxFaceQ { maxFaceQ = f.bestFaceQuality }
+                    if f.smilingFaceCount > maxSmiles { maxSmiles = f.smilingFaceCount }
+                    if f.humanEmotionScore > peakEmotion { peakEmotion = f.humanEmotionScore }
                 }
                 let cnt = Double(max(1, b - a + 1))
+                let meanAes = sumA / cnt
+                let meanSharp = sumSh / cnt
+                let meanStab = sumSt / cnt
+                let meanKP = sumKP / cnt
+                let meanEmotion = sumEm / cnt
+                let smileBonus = (maxSmiles > 0 && maxFaceQ >= 0.30) ? 0.06 : 0.0
+                let bestMoment = clamp01(
+                    0.30 * meanAes
+                    + 0.24 * max(meanEmotion, peakEmotion * 0.85)
+                    + 0.18 * meanSharp
+                    + 0.15 * meanStab
+                    + 0.13 * meanKP
+                    + smileBonus
+                )
                 let domCat = catCounts.max(by: { $0.value < $1.value })?.key ?? peakFrame.category
 
                 subIdxCounter += 1
@@ -799,9 +865,9 @@ public enum SmartCullEngine {
                     meanScore: sumS / cnt,
                     peakScore: peakFrame.rawFrameScore,
                     aesRaw: sumAR / cnt,
-                    aesNorm: sumA / cnt,
-                    sharpNorm: sumSh / cnt,
-                    stabilityNorm: sumSt / cnt,
+                    aesNorm: meanAes,
+                    sharpNorm: meanSharp,
+                    stabilityNorm: meanStab,
                     exposureNorm: sumE / cnt,
                     faceCount: maxFaces,
                     bestFaceQuality: maxFaceQ,
@@ -810,10 +876,13 @@ public enum SmartCullEngine {
                     status: "candidate",
                     isDuplicateOf: nil,
                     duplicateDistance: nil,
-                    rejectReason: nil
+                    rejectReason: nil,
+                    smilingFaceCount: maxSmiles,
+                    humanEmotionScore: max(meanEmotion, peakEmotion * 0.85),
+                    bestMomentScore: bestMoment
                 )
                 allSubClips.append(cand)
-                subClipMeanKeepProb[sid] = sumKP / cnt
+                subClipMeanKeepProb[sid] = meanKP
                 if let fp = peakFrame.featurePrint {
                     subClipFPs[sid] = fp
                 }
@@ -875,10 +944,61 @@ public enum SmartCullEngine {
         var rejectedLowScoreCount = 0
 
         if options.mode == .technicalFilter {
-            // Stage 1: Keep ALL clean segments chronologically — NO deduplication, NO duration cap, NO P1/P2/P3 cut
-            for idx in 0..<allSubClips.count {
-                allSubClips[idx].priority = nil
-                allSubClips[idx].status = "clean"
+            // Stage 1: Keep ALL clean segments chronologically — NO deduplication, NO duration cap.
+            // Optionally assign Best Moment priorities (P1 ~24%, P2 ~48%, P3 ~28%) with mild per-file diversity.
+            if options.assignBestMomentPriorities && !allSubClips.isEmpty {
+                var remaining = Array(0..<allSubClips.count)
+                var fileP1Count: [UUID: Int] = [:]
+                let totalCount = remaining.count
+                let p1Target = max(1, Int((Double(totalCount) * 0.24).rounded()))
+                let p2Target = max(p1Target, Int((Double(totalCount) * 0.72).rounded()))
+
+                var rankedIndices: [Int] = []
+                rankedIndices.reserveCapacity(totalCount)
+                while !remaining.isEmpty {
+                    let isSelectingP1 = rankedIndices.count < p1Target
+                    var bestPos = 0
+                    var bestVal = -10.0
+                    for (pos, idx) in remaining.enumerated() {
+                        let c = allSubClips[idx]
+                        let base = c.bestMomentScore ?? c.meanScore
+                        let divPenalty = isSelectingP1 ? (Double(fileP1Count[c.mediaItemId, default: 0]) * 0.025) : 0.0
+                        let eff = base - divPenalty
+                        if eff > bestVal {
+                            bestVal = eff
+                            bestPos = pos
+                        }
+                    }
+                    let pickedIdx = remaining.remove(at: bestPos)
+                    rankedIndices.append(pickedIdx)
+                    if isSelectingP1 {
+                        fileP1Count[allSubClips[pickedIdx].mediaItemId, default: 0] += 1
+                    }
+                }
+
+                for (rank, idx) in rankedIndices.enumerated() {
+                    if rank < p1Target {
+                        allSubClips[idx].priority = 1
+                        allSubClips[idx].status = "P1"
+                        p1Cnt += 1
+                        p1Dur += allSubClips[idx].duration
+                    } else if rank < p2Target {
+                        allSubClips[idx].priority = 2
+                        allSubClips[idx].status = "P2"
+                        p2Cnt += 1
+                        p2Dur += allSubClips[idx].duration
+                    } else {
+                        allSubClips[idx].priority = 3
+                        allSubClips[idx].status = "P3"
+                        p3Cnt += 1
+                        p3Dur += allSubClips[idx].duration
+                    }
+                }
+            } else {
+                for idx in 0..<allSubClips.count {
+                    allSubClips[idx].priority = nil
+                    allSubClips[idx].status = "clean"
+                }
             }
             finalSelected = allSubClips.sorted {
                 if $0.inputIndex != $1.inputIndex { return $0.inputIndex < $1.inputIndex }
@@ -889,7 +1009,8 @@ public enum SmartCullEngine {
             // Stage 2: Highlights — anti-duplicate clustering + diversity + targetNetRatio + P1/P2/P3
             func rankScore(_ sc: SmartCullSubClipRecord) -> Double {
                 let kp = subClipMeanKeepProb[sc.id] ?? 0.5
-                return 0.45 * sc.meanScore + 0.35 * sc.peakScore + 0.20 * kp
+                let bm = sc.bestMomentScore ?? sc.meanScore
+                return 0.50 * bm + 0.30 * sc.peakScore + 0.20 * kp
             }
 
             let scoreSortedIndices = (0..<allSubClips.count).sorted {

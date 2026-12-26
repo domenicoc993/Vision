@@ -23,7 +23,12 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface VisionBridgeFaceResult : NSObject
 @property (nonatomic, assign) NSInteger faceCount;
+@property (nonatomic, assign) NSInteger smilingFaceCount;
+@property (nonatomic, assign) NSInteger openEyesFaceCount;
+@property (nonatomic, assign) NSInteger lookingAtCameraCount;
 @property (nonatomic, assign) double bestFaceQuality;
+@property (nonatomic, assign) double largestFaceArea;
+@property (nonatomic, assign) double humanEmotionScore;
 @property (nonatomic, assign) BOOL hasLargestFaceBox;
 @property (nonatomic, assign) double faceX;
 @property (nonatomic, assign) double faceY;

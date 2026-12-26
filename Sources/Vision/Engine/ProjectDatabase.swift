@@ -306,6 +306,7 @@ public struct TimelineModelData: Codable {
     public var id: UUID
     public var name: String
     public var isSelection: Bool?
+    public var linkedAISelectionId: UUID?
     public var width: Double
     public var height: Double
     public var fps: Double
@@ -334,6 +335,7 @@ public struct TimelineModelData: Codable {
         self.id = model.id
         self.name = model.name
         self.isSelection = model.isSelection
+        self.linkedAISelectionId = model.linkedAISelectionId
         self.width = Double(model.format.size.width)
         self.height = Double(model.format.size.height)
         self.fps = Double(model.format.fps)
@@ -391,6 +393,7 @@ public struct TimelineModelData: Codable {
             model.activeEditingSlot = .primary
         }
         model.id = id
+        model.linkedAISelectionId = linkedAISelectionId
         model.videoTracks = videoTracks.map { $0.toTrack(mediaItems: mediaItems) }
         model.audioTracks = audioTracks.map { $0.toTrack(mediaItems: mediaItems) }
         if isSel {

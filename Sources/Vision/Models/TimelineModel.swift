@@ -275,7 +275,27 @@ public final class TimelineModel {
     public var id: UUID = UUID()
     public var name: String = "Timeline 1"
     public var isSelection: Bool // Special timeline used purely for selecting/trimming highlights before editing
+    public var linkedAISelectionId: UUID? = nil // When non-nil, links a "- Scarti" selection back to its parent AI selection
     public var isTemporaryCompare: Bool = false // Timeline temporanea in memoria per Modalità Confronta (mai salvata su DB) = false
+
+    public var isRejectedSelection: Bool {
+        isSelection && (linkedAISelectionId != nil || name.hasSuffix(" - Scarti"))
+    }
+
+    public func resolveLinkedParentSelection(in timelines: [TimelineModel]) -> TimelineModel? {
+        if let parentId = linkedAISelectionId,
+           let match = timelines.first(where: { $0.id == parentId && $0.id != self.id }) {
+            return match
+        }
+        let suffix = " - Scarti"
+        if name.hasSuffix(suffix) {
+            let parentName = String(name.dropLast(suffix.count))
+            if let match = timelines.first(where: { $0.id != self.id && $0.isSelection && $0.name == parentName }) {
+                return match
+            }
+        }
+        return nil
+    }
 
     public var videoTracks: [TimelineTrack]
     public var audioTracks: [TimelineTrack]
@@ -9816,5 +9836,296 @@ public final class TimelineModel {
         resolveTrackList(&videoTracks, isVideo: true)
         resolveTrackList(&audioTracks, isVideo: false)
         return didModify
+    }
+
+    // MARK: - Smart Restore & Merge (Selezione Scarti -> Selezione AI Sorgente)
+
+    public struct SmartRestoreResult {
+        public let restoredCount: Int
+        public let mergedCount: Int
+        public let insertedCount: Int
+        public let summary: String
+    }
+
+    /// Ripristina clip da una Selezione Scarti (`rejectedTL`) nella Selezione AI collegata (`targetTL`).
+    /// Se uno spezzone è adiacente o sovrapposto (`<= 0.45s`) a una o più clip dello stesso file già presenti
+    /// in `targetTL`, **fonde ed estende in modo continuo** la clip esistente (sia video che audio collegato)
+    /// invece di creare un taglio adiacente. Rimuove quindi le clip ripristinate da `rejectedTL` e compatta entrambe.
+    public static func smartRestoreClips(
+        clipIds: Set<UUID>,
+        from rejectedTL: TimelineModel,
+        into targetTL: TimelineModel
+    ) -> SmartRestoreResult {
+        guard !clipIds.isEmpty,
+              !rejectedTL.videoTracks.isEmpty,
+              !targetTL.videoTracks.isEmpty else {
+            return SmartRestoreResult(restoredCount: 0, mergedCount: 0, insertedCount: 0, summary: "Nessuna clip da ripristinare")
+        }
+
+        // Resolve linked video clip IDs even if the user only selected the audio companion
+        var targetVideoIds = Set<UUID>()
+        var linkGroupIdsFromSelection = Set<UUID>()
+        for aClip in rejectedTL.audioTracks.flatMap(\.clips) where clipIds.contains(aClip.id) {
+            if let lg = aClip.linkGroupId { linkGroupIdsFromSelection.insert(lg) }
+        }
+        for vClip in rejectedTL.videoTracks[0].clips {
+            if clipIds.contains(vClip.id) || (vClip.linkGroupId != nil && linkGroupIdsFromSelection.contains(vClip.linkGroupId!)) {
+                targetVideoIds.insert(vClip.id)
+            }
+        }
+
+        let toRestore = rejectedTL.videoTracks[0].clips
+            .filter { targetVideoIds.contains($0.id) }
+            .sorted { CMTimeGetSeconds($0.timelineStart) < CMTimeGetSeconds($1.timelineStart) }
+        guard !toRestore.isEmpty else {
+            return SmartRestoreResult(restoredCount: 0, mergedCount: 0, insertedCount: 0, summary: "Nessuna clip video selezionata negli scarti")
+        }
+
+        if targetTL.audioTracks.isEmpty {
+            targetTL.audioTracks.append(TimelineTrack(id: 0, name: "A1", mediaType: .audio))
+        }
+
+        let mergeTolerance = 0.45
+        var mergedCount = 0
+        var insertedCount = 0
+        var lastDetail = ""
+        var removedRejectedLinkIds = Set<UUID>()
+        let firstRemovedIndex = rejectedTL.videoTracks[0].clips.firstIndex(where: { targetVideoIds.contains($0.id) }) ?? 0
+
+        for rClip in toRestore {
+            if let lg = rClip.linkGroupId { removedRejectedLinkIds.insert(lg) }
+            let rIn = CMTimeGetSeconds(rClip.sourceIn)
+            let rOut = CMTimeGetSeconds(rClip.sourceOut)
+            let mediaId = rClip.mediaItem.id
+
+            // Find all clips in targetTL of the same media touching/overlapping [rIn, rOut] within tolerance
+            let touchedIndices = targetTL.videoTracks[0].clips.indices.filter { idx in
+                let c = targetTL.videoTracks[0].clips[idx]
+                guard c.mediaItem.id == mediaId else { return false }
+                let cIn = CMTimeGetSeconds(c.sourceIn)
+                let cOut = CMTimeGetSeconds(c.sourceOut)
+                return cOut >= rIn - mergeTolerance && cIn <= rOut + mergeTolerance
+            }.sorted {
+                CMTimeGetSeconds(targetTL.videoTracks[0].clips[$0].sourceIn) < CMTimeGetSeconds(targetTL.videoTracks[0].clips[$1].sourceIn)
+            }
+
+            if !touchedIndices.isEmpty {
+                // SMART MERGE / CONTINUATION
+                let primaryIdx = touchedIndices[0]
+                var primary = targetTL.videoTracks[0].clips[primaryIdx]
+                var newIn = rIn
+                var newOut = rOut
+                var combinedMarkers = primary.markers
+                var bestPriority = primary.priority
+
+                func mergePriority(_ a: Int?, _ b: Int?) -> Int? {
+                    switch (a, b) {
+                    case (nil, let x): return x
+                    case (let x, nil): return x
+                    case (4?, _), (_, 4?): return 4
+                    case (let x?, let y?): return min(x, y)
+                    }
+                }
+                func appendUniqueMarkers(_ dst: inout [Double], _ src: [Double]) {
+                    for m in src {
+                        if !dst.contains(where: { abs($0 - m) < 0.1 }) {
+                            dst.append(m)
+                        }
+                    }
+                }
+
+                for idx in touchedIndices {
+                    let c = targetTL.videoTracks[0].clips[idx]
+                    newIn = min(newIn, CMTimeGetSeconds(c.sourceIn))
+                    newOut = max(newOut, CMTimeGetSeconds(c.sourceOut))
+                    if idx != primaryIdx {
+                        appendUniqueMarkers(&combinedMarkers, c.markers)
+                        bestPriority = mergePriority(bestPriority, c.priority)
+                    }
+                }
+                appendUniqueMarkers(&combinedMarkers, rClip.markers)
+                combinedMarkers.sort()
+                bestPriority = mergePriority(bestPriority, rClip.priority)
+
+                let newInCM = CMTime(seconds: max(0.0, newIn), preferredTimescale: 600)
+                let newOutCM = CMTime(seconds: max(newIn + 0.1, newOut), preferredTimescale: 600)
+
+                primary.sourceIn = newInCM
+                primary.sourceOut = newOutCM
+                primary.selectionSourceIn = max(0.0, newIn)
+                primary.selectionSourceOut = max(newIn + 0.1, newOut)
+                primary.markers = combinedMarkers
+                primary.priority = bestPriority
+                targetTL.videoTracks[0].clips[primaryIdx] = primary
+
+                // Extend matching linked audio companion
+                if let pLink = primary.linkGroupId,
+                   let aIdx = targetTL.audioTracks[0].clips.firstIndex(where: { $0.linkGroupId == pLink }) {
+                    var aClip = targetTL.audioTracks[0].clips[aIdx]
+                    aClip.sourceIn = newInCM
+                    aClip.sourceOut = newOutCM
+                    aClip.selectionSourceIn = max(0.0, newIn)
+                    aClip.selectionSourceOut = max(newIn + 0.1, newOut)
+                    aClip.markers = combinedMarkers
+                    aClip.priority = bestPriority
+                    targetTL.audioTracks[0].clips[aIdx] = aClip
+                }
+
+                // If bridging >= 2 existing clips, remove the extra merged video + audio clips
+                if touchedIndices.count >= 2 {
+                    var extraLinkIds = Set<UUID>()
+                    for extraIdx in touchedIndices.dropFirst().reversed() {
+                        if let lg = targetTL.videoTracks[0].clips[extraIdx].linkGroupId {
+                            extraLinkIds.insert(lg)
+                        }
+                        targetTL.videoTracks[0].clips.remove(at: extraIdx)
+                    }
+                    if !extraLinkIds.isEmpty {
+                        targetTL.audioTracks[0].clips.removeAll { c in
+                            c.linkGroupId.map { extraLinkIds.contains($0) } ?? false
+                        }
+                    }
+                }
+
+                mergedCount += 1
+                lastDetail = String(format: "unito: %.1fs → %.1fs", newIn, newOut)
+            } else {
+                // SMART CHRONOLOGICAL INSERT
+                let sameMediaIndices = targetTL.videoTracks[0].clips.indices.filter {
+                    targetTL.videoTracks[0].clips[$0].mediaItem.id == mediaId
+                }
+                let insertIdx: Int
+                if !sameMediaIndices.isEmpty {
+                    if let afterTarget = sameMediaIndices.first(where: { CMTimeGetSeconds(targetTL.videoTracks[0].clips[$0].sourceIn) > rIn }) {
+                        insertIdx = afterTarget
+                    } else {
+                        insertIdx = sameMediaIndices.last! + 1
+                    }
+                } else if let namePos = targetTL.videoTracks[0].clips.firstIndex(where: {
+                    $0.mediaItem.name.localizedStandardCompare(rClip.mediaItem.name) == .orderedDescending
+                }) {
+                    insertIdx = namePos
+                } else {
+                    insertIdx = targetTL.videoTracks[0].clips.count
+                }
+
+                let rejectedHadAudio = rClip.linkGroupId.map { lg in
+                    rejectedTL.audioTracks.first?.clips.contains(where: { $0.linkGroupId == lg }) ?? false
+                } ?? false
+                let shouldAddAudio = rClip.mediaItem.hasAudio && (rejectedHadAudio || !(targetTL.audioTracks[0].clips.isEmpty))
+                let newLinkId: UUID? = shouldAddAudio ? UUID() : nil
+                let restoredPriority = rClip.priority ?? 2
+
+                let newV = TimelineClip(
+                    mediaItem: rClip.mediaItem,
+                    sourceIn: rClip.sourceIn,
+                    sourceOut: rClip.sourceOut,
+                    timelineStart: .zero,
+                    trackIndex: 0,
+                    mediaType: .video,
+                    orientation: rClip.orientation,
+                    linkGroupId: newLinkId,
+                    markers: rClip.markers,
+                    priority: restoredPriority,
+                    selectionSourceIn: rIn,
+                    selectionSourceOut: rOut,
+                    exposureOffset: rClip.exposureOffset,
+                    wbTemp: rClip.wbTemp,
+                    wbTint: rClip.wbTint,
+                    contrastLum: rClip.contrastLum,
+                    contrastNorm: rClip.contrastNorm,
+                    hsvSaturation: rClip.hsvSaturation,
+                    transformPrimary: rClip.transformPrimary,
+                    transformSecondary: rClip.transformSecondary,
+                    stabilization: rClip.stabilization
+                )
+                targetTL.videoTracks[0].clips.insert(newV, at: insertIdx)
+
+                if shouldAddAudio {
+                    let newA = TimelineClip(
+                        mediaItem: rClip.mediaItem,
+                        sourceIn: rClip.sourceIn,
+                        sourceOut: rClip.sourceOut,
+                        timelineStart: .zero,
+                        trackIndex: 0,
+                        mediaType: .audio,
+                        orientation: .normal,
+                        linkGroupId: newLinkId,
+                        markers: rClip.markers,
+                        priority: restoredPriority,
+                        selectionSourceIn: rIn,
+                        selectionSourceOut: rOut
+                    )
+                    targetTL.audioTracks[0].clips.append(newA)
+                }
+
+                insertedCount += 1
+                lastDetail = String(format: "inserito: %.1fs → %.1fs", rIn, rOut)
+            }
+        }
+
+        // Compact targetTL contiguously and keep linked audio aligned with video
+        func compactSelection(_ tl: TimelineModel) {
+            guard !tl.videoTracks.isEmpty else { return }
+            var cursor = CMTime.zero
+            var startByLinkId: [UUID: CMTime] = [:]
+            for idx in 0..<tl.videoTracks[0].clips.count {
+                tl.videoTracks[0].clips[idx].timelineStart = cursor
+                let c = tl.videoTracks[0].clips[idx]
+                if let lg = c.linkGroupId {
+                    startByLinkId[lg] = cursor
+                }
+                cursor = CMTimeAdd(cursor, max(.zero, c.duration))
+            }
+            if !tl.audioTracks.isEmpty {
+                for idx in 0..<tl.audioTracks[0].clips.count {
+                    if let lg = tl.audioTracks[0].clips[idx].linkGroupId, let vStart = startByLinkId[lg] {
+                        tl.audioTracks[0].clips[idx].timelineStart = vStart
+                    }
+                }
+                tl.audioTracks[0].clips.sort {
+                    CMTimeGetSeconds($0.timelineStart) < CMTimeGetSeconds($1.timelineStart)
+                }
+            }
+        }
+
+        compactSelection(targetTL)
+
+        // Remove restored clips from rejectedTL and compact
+        rejectedTL.videoTracks[0].clips.removeAll { targetVideoIds.contains($0.id) }
+        if !rejectedTL.audioTracks.isEmpty && !removedRejectedLinkIds.isEmpty {
+            rejectedTL.audioTracks[0].clips.removeAll { c in
+                c.linkGroupId.map { removedRejectedLinkIds.contains($0) } ?? false
+            }
+        }
+        compactSelection(rejectedTL)
+
+        // Auto-select next clip in rejectedTL for rapid sequential ⇧R reviewing
+        if !rejectedTL.videoTracks[0].clips.isEmpty {
+            let nextIdx = min(firstRemovedIndex, rejectedTL.videoTracks[0].clips.count - 1)
+            let nextClip = rejectedTL.videoTracks[0].clips[nextIdx]
+            var nextSel: Set<UUID> = [nextClip.id]
+            if let lg = nextClip.linkGroupId,
+               let aComp = rejectedTL.audioTracks.first?.clips.first(where: { $0.linkGroupId == lg }) {
+                nextSel.insert(aComp.id)
+            }
+            rejectedTL.selectedClipIds = nextSel
+        } else {
+            rejectedTL.selectedClipIds = []
+        }
+
+        let total = mergedCount + insertedCount
+        let summary: String
+        if total == 1 {
+            summary = "Ripristinato in '\(targetTL.name)' (\(lastDetail))"
+        } else {
+            summary = "Ripristinati \(total) spezzoni in '\(targetTL.name)' (\(mergedCount) uniti, \(insertedCount) inseriti)"
+        }
+        return SmartRestoreResult(
+            restoredCount: total,
+            mergedCount: mergedCount,
+            insertedCount: insertedCount,
+            summary: summary
+        )
     }
 }

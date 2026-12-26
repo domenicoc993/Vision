@@ -179,6 +179,7 @@ public struct SmartCullOptions: Codable, Sendable {
     public var mode: SmartCullMode
     public var motionFilterStrength: SmartCullMotionFilterStrength
     public var rejectedSelectionScope: SmartCullRejectedSelectionScope
+    public var assignBestMomentPriorities: Bool
     public var outputSelectionName: String
     public var targetNetRatio: Double
     public var maxSubClipDuration: SmartCullMaxClipDuration
@@ -192,6 +193,7 @@ public struct SmartCullOptions: Codable, Sendable {
         case mode
         case motionFilterStrength
         case rejectedSelectionScope
+        case assignBestMomentPriorities
         case outputSelectionName
         case targetNetRatio
         case maxSubClipDuration
@@ -206,6 +208,7 @@ public struct SmartCullOptions: Codable, Sendable {
         mode: SmartCullMode = .technicalFilter,
         motionFilterStrength: SmartCullMotionFilterStrength = .balanced,
         rejectedSelectionScope: SmartCullRejectedSelectionScope = .allDiscardedSegments,
+        assignBestMomentPriorities: Bool = true,
         outputSelectionName: String = "Selezione AI",
         targetNetRatio: Double = 0.28,
         maxSubClipDuration: SmartCullMaxClipDuration = .unlimited,
@@ -218,6 +221,7 @@ public struct SmartCullOptions: Codable, Sendable {
         self.mode = mode
         self.motionFilterStrength = motionFilterStrength
         self.rejectedSelectionScope = rejectedSelectionScope
+        self.assignBestMomentPriorities = assignBestMomentPriorities
         self.outputSelectionName = outputSelectionName
         self.targetNetRatio = max(0.10, min(0.80, targetNetRatio))
         self.maxSubClipDuration = maxSubClipDuration
@@ -233,6 +237,7 @@ public struct SmartCullOptions: Codable, Sendable {
         self.mode = try c.decodeIfPresent(SmartCullMode.self, forKey: .mode) ?? .highlights
         self.motionFilterStrength = try c.decodeIfPresent(SmartCullMotionFilterStrength.self, forKey: .motionFilterStrength) ?? .balanced
         self.rejectedSelectionScope = try c.decodeIfPresent(SmartCullRejectedSelectionScope.self, forKey: .rejectedSelectionScope) ?? .off
+        self.assignBestMomentPriorities = try c.decodeIfPresent(Bool.self, forKey: .assignBestMomentPriorities) ?? true
         self.outputSelectionName = try c.decode(String.self, forKey: .outputSelectionName)
         self.targetNetRatio = try c.decode(Double.self, forKey: .targetNetRatio)
         self.maxSubClipDuration = try c.decode(SmartCullMaxClipDuration.self, forKey: .maxSubClipDuration)
@@ -294,6 +299,9 @@ public struct SmartCullFrameMetric: Codable, Sendable {
     public let zoomPctPerSec: Double?
     public let rollDegPerSec: Double?
     public let panPctPerSec: Double?
+    public let smilingFaceCount: Int?
+    public let lookingAtCameraCount: Int?
+    public let humanEmotionScore: Double?
 
     public init(
         timeSeconds: Double,
@@ -312,7 +320,10 @@ public struct SmartCullFrameMetric: Codable, Sendable {
         motionFlag: String? = nil,
         zoomPctPerSec: Double? = nil,
         rollDegPerSec: Double? = nil,
-        panPctPerSec: Double? = nil
+        panPctPerSec: Double? = nil,
+        smilingFaceCount: Int? = nil,
+        lookingAtCameraCount: Int? = nil,
+        humanEmotionScore: Double? = nil
     ) {
         self.timeSeconds = timeSeconds
         self.aesRaw = aesRaw
@@ -331,6 +342,9 @@ public struct SmartCullFrameMetric: Codable, Sendable {
         self.zoomPctPerSec = zoomPctPerSec
         self.rollDegPerSec = rollDegPerSec
         self.panPctPerSec = panPctPerSec
+        self.smilingFaceCount = smilingFaceCount
+        self.lookingAtCameraCount = lookingAtCameraCount
+        self.humanEmotionScore = humanEmotionScore
     }
 }
 
@@ -375,6 +389,9 @@ public struct SmartCullSubClipRecord: Codable, Sendable {
     public var isDuplicateOf: String?
     public var duplicateDistance: Double?
     public var rejectReason: String?
+    public var smilingFaceCount: Int?
+    public var humanEmotionScore: Double?
+    public var bestMomentScore: Double?
 }
 
 public struct SmartCullDuplicatePairRecord: Codable, Sendable {

@@ -1,4 +1,5 @@
 #import "SmartVisionBridge.h"
+#import <CoreImage/CoreImage.h>
 #import <Vision/Vision.h>
 
 @implementation VisionBridgeClassification
@@ -106,10 +107,25 @@ VisionBridgePrimaryResult *VisionBridgeAnalyzePrimary(CVPixelBufferRef pixelBuff
     return result;
 }
 
+static CIDetector *VisionBridgeSharedFaceDetector(void) {
+    static CIDetector *detector = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        NSDictionary *opts = @{ CIDetectorAccuracy: CIDetectorAccuracyLow };
+        detector = [CIDetector detectorOfType:CIDetectorTypeFace context:nil options:opts];
+    });
+    return detector;
+}
+
 VisionBridgeFaceResult *VisionBridgeDetectFaces(CVPixelBufferRef pixelBuffer) {
     VisionBridgeFaceResult *result = [[VisionBridgeFaceResult alloc] init];
     result.faceCount = 0;
+    result.smilingFaceCount = 0;
+    result.openEyesFaceCount = 0;
+    result.lookingAtCameraCount = 0;
     result.bestFaceQuality = 0.0;
+    result.largestFaceArea = 0.0;
+    result.humanEmotionScore = 0.0;
     result.hasLargestFaceBox = NO;
 
     @autoreleasepool {
@@ -123,6 +139,7 @@ VisionBridgeFaceResult *VisionBridgeDetectFaces(CVPixelBufferRef pixelBuffer) {
                 VNFaceObservation *largest = faces.firstObject;
                 CGFloat largestArea = largest.boundingBox.size.width * largest.boundingBox.size.height;
                 double bestQ = 0.0;
+                NSInteger lookingCount = 0;
                 for (VNFaceObservation *f in faces) {
                     CGFloat area = f.boundingBox.size.width * f.boundingBox.size.height;
                     if (area > largestArea) {
@@ -135,13 +152,55 @@ VisionBridgeFaceResult *VisionBridgeDetectFaces(CVPixelBufferRef pixelBuffer) {
                             bestQ = q;
                         }
                     }
+                    if (f.yaw != nil && fabs(f.yaw.doubleValue) <= 0.45) {
+                        lookingCount += 1;
+                    }
                 }
                 result.bestFaceQuality = bestQ;
+                result.largestFaceArea = (double)largestArea;
+                result.lookingAtCameraCount = lookingCount;
                 result.faceX = (double)largest.boundingBox.origin.x;
                 result.faceY = (double)largest.boundingBox.origin.y;
                 result.faceW = (double)largest.boundingBox.size.width;
                 result.faceH = (double)largest.boundingBox.size.height;
                 result.hasLargestFaceBox = YES;
+
+                // Smile & open-eyes detection via CIDetector (fast ~1-2 ms on 480x320)
+                NSInteger smileCount = 0;
+                NSInteger openEyesCount = 0;
+                CIDetector *det = VisionBridgeSharedFaceDetector();
+                if (det != nil) {
+                    CIImage *ci = [CIImage imageWithCVPixelBuffer:pixelBuffer];
+                    NSDictionary *detOpts = @{
+                        CIDetectorSmile: @YES,
+                        CIDetectorEyeBlink: @YES
+                    };
+                    NSArray<CIFeature *> *ciFeatures = [det featuresInImage:ci options:detOpts];
+                    for (CIFeature *feat in ciFeatures) {
+                        if ([feat isKindOfClass:[CIFaceFeature class]]) {
+                            CIFaceFeature *ff = (CIFaceFeature *)feat;
+                            if (ff.hasSmile) {
+                                smileCount += 1;
+                            }
+                            if (!ff.leftEyeClosed && !ff.rightEyeClosed) {
+                                openEyesCount += 1;
+                            }
+                        }
+                    }
+                }
+                result.smilingFaceCount = smileCount;
+                result.openEyesFaceCount = openEyesCount;
+
+                // Unified human emotion score (0.0 ... 1.0)
+                double qNorm = fmin(1.0, fmax(0.0, bestQ / 0.50));
+                double areaNorm = fmin(1.0, fmax(0.0, sqrt((double)largestArea) / 0.28));
+                double smileComp = (smileCount >= 2) ? 1.0 : ((smileCount == 1) ? 0.78 : 0.0);
+                double gazeComp = (lookingCount > 0 ? 0.6 : 0.0) + (openEyesCount > 0 ? 0.4 : 0.0);
+                double emotion = 0.32 * qNorm + 0.34 * smileComp + 0.20 * gazeComp + 0.14 * areaNorm;
+                if (bestQ < 0.14) {
+                    emotion *= 0.55;
+                }
+                result.humanEmotionScore = fmin(1.0, fmax(0.0, emotion));
             }
         }
     }

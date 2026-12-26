@@ -48,6 +48,7 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
     private let lutModePopUp = VisionDropdownButton()
     private let rejectedScopePopUp = VisionDropdownButton()
     private let useProxyCheckbox = NSButton(checkboxWithTitle: "Usa Proxy se disponibili (molto più veloce)", target: nil, action: nil)
+    private let bestMomentCheckbox = NSButton(checkboxWithTitle: "Assegna priorità Best Moment (P1 / P2 / P3)", target: nil, action: nil)
     private let markersCheckbox = NSButton(checkboxWithTitle: "Aggiungi marcatori picco AI (M)", target: nil, action: nil)
     private let audioCheckbox = NSButton(checkboxWithTitle: "Conserva audio collegato (A1)", target: nil, action: nil)
     private let progressBar = NSProgressIndicator()
@@ -94,7 +95,7 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
         self.onSelectionCreated = onSelectionCreated
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 640, height: 695),
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 720),
             styleMask: [.titled, .closable, .resizable],
             backing: .buffered,
             defer: false
@@ -282,15 +283,17 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
         rejectedScopePopUp.selectItem(at: 2) // Tutti gli scarti (default)
         v.addSubview(rejectedScopePopUp)
 
-        let checkStack = NSStackView(views: [useProxyCheckbox, markersCheckbox, audioCheckbox])
+        let checkStack = NSStackView(views: [useProxyCheckbox, bestMomentCheckbox, markersCheckbox, audioCheckbox])
         checkStack.orientation = .vertical
         checkStack.alignment = .leading
         checkStack.spacing = 5
         checkStack.translatesAutoresizingMaskIntoConstraints = false
         useProxyCheckbox.state = .on
+        bestMomentCheckbox.state = .on
         markersCheckbox.state = .on
         audioCheckbox.state = .on
         useProxyCheckbox.font = NSFont.systemFont(ofSize: 11.5)
+        bestMomentCheckbox.font = NSFont.systemFont(ofSize: 11.5)
         markersCheckbox.font = NSFont.systemFont(ofSize: 11.5)
         audioCheckbox.font = NSFont.systemFont(ofSize: 11.5)
         v.addSubview(checkStack)
@@ -654,6 +657,7 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
         lutModePopUp.isEnabled = enabled
         rejectedScopePopUp.isEnabled = enabled
         useProxyCheckbox.isEnabled = enabled
+        bestMomentCheckbox.isEnabled = enabled
         markersCheckbox.isEnabled = enabled
         audioCheckbox.isEnabled = enabled
         startBtn.isEnabled = enabled && !inputs.isEmpty
@@ -682,6 +686,7 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
             mode: mode,
             motionFilterStrength: SmartCullMotionFilterStrength.allCases[max(0, motionFilterPopUp.selectedIndex)],
             rejectedSelectionScope: SmartCullRejectedSelectionScope.allCases[max(0, rejectedScopePopUp.selectedIndex)],
+            assignBestMomentPriorities: bestMomentCheckbox.state == .on,
             outputSelectionName: finalName,
             targetNetRatio: targetRatioSlider.doubleValue,
             maxSubClipDuration: SmartCullMaxClipDuration.allCases[max(0, maxDurationPopUp.selectedIndex)],
@@ -743,13 +748,15 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
                     if options.rejectedSelectionScope != .off && !result.discarded.isEmpty {
                         var rejOptions = options
                         rejOptions.addPeakMarkers = false
-                        rejectedSel = SmartCullEngine.buildSelectionTimeline(
+                        let rejTL = SmartCullEngine.buildSelectionTimeline(
                             name: "\(finalName) - Scarti",
                             selected: result.discarded,
                             mediaById: mediaById,
                             sourceFormat: srcFmt,
                             options: rejOptions
                         )
+                        rejTL.linkedAISelectionId = newSel.id
+                        rejectedSel = rejTL
                     }
 
                     var finalReport = result.report
@@ -962,11 +969,13 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
                                 rejDur / 60.0, rejCount, rejName))
         }
         lines.append("")
-        if report.options.mode == .highlights {
+        if report.p1Count + report.p2Count + report.p3Count > 0 {
             lines.append(String(format: "P1 Hero:     %3d clip  (%.1f min)", report.p1Count, report.p1DurationSec / 60.0))
             lines.append(String(format: "P2 Buone:    %3d clip  (%.1f min)", report.p2Count, report.p2DurationSec / 60.0))
             lines.append(String(format: "P3 Riserva:  %3d clip  (%.1f min)", report.p3Count, report.p3DurationSec / 60.0))
             lines.append("")
+        }
+        if report.options.mode == .highlights {
             lines.append("Doppioni uniti:              \(report.duplicateCount)")
             lines.append("Sub-clip sotto soglia:       \(report.rejectedLowScoreCount)")
         }

@@ -203,6 +203,10 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         timelineVC.onSmartFilterChanged = { [weak self] in
             self?.rebuildComposition(preserveVisualSnapshot: false)
         }
+        timelineVC.onRestoreDiscardedClips = { [weak self] ids in
+            guard let self = self else { return }
+            self.performSmartRestore(from: self.timelineModel, targetClipIds: ids)
+        }
         timelineVC.onEnterCompareTimeline = { [weak self] compareTL in
             self?.enterTemporaryCompareTimeline(compareTL)
         }
@@ -925,6 +929,18 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
                 ? gridTL.selectedClipIds
                 : [clip.id]
             var items = extraItems
+            if gridTL.isRejectedSelection,
+               let parentTL = gridTL.resolveLinkedParentSelection(in: EditorProject.shared.timelines) {
+                items.append(.action(
+                    title: targetIds.count > 1 ? "Ripristina \(targetIds.count) in '\(parentTL.name)'" : "Ripristina in '\(parentTL.name)'",
+                    icon: .undo2,
+                    iconColor: .systemGreen,
+                    shortcut: "⇧R"
+                ) { [weak self] in
+                    self?.performSmartRestore(from: gridTL, targetClipIds: targetIds)
+                })
+                items.append(.separator)
+            }
             items.append(.action(title: "Anteprima nel Viewer", icon: .eye, iconColor: .systemCyan) { [weak self] in
                 self?.playerVC.showGridTimelinePreview(timeline: gridTL, targetClip: clip)
             })
@@ -1358,6 +1374,23 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
                 let res = timelineModel.toggleSelectedClipsEnabled(at: playbackController.accurateCurrentTime)
                 if res.toggledCount > 0 {
                     commitTimelineEdit(title: res.isNowEnabled ? "Abilita Clip (D)" : "Disabilita Clip (D)")
+                }
+            }
+        case .restoreDiscardedClip:
+            if view.window?.firstResponder === mediaPoolVC.timelineGridView,
+               mediaPoolVC.isTimelineGridVisible,
+               mediaPoolVC.isGridShowingDifferentTimeline,
+               let gridTL = mediaPoolVC.effectiveGridTimelineModel,
+               gridTL.isRejectedSelection,
+               !gridTL.selectedClipIds.isEmpty {
+                performSmartRestore(from: gridTL, targetClipIds: gridTL.selectedClipIds)
+            } else if timelineModel.isRejectedSelection {
+                var ids = timelineModel.selectedClipIds
+                if ids.isEmpty, let underPlayhead = timelineModel.resolvedVideoClipId() {
+                    ids = [underPlayhead]
+                }
+                if !ids.isEmpty {
+                    performSmartRestore(from: timelineModel, targetClipIds: ids)
                 }
             }
         case .toggleLink:
@@ -2330,6 +2363,32 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
 
     public func didSelectTimelineGridClipForPreview(_ clip: TimelineClip, in gridTimeline: TimelineModel) {
         playerVC.showGridTimelinePreview(timeline: gridTimeline, targetClip: clip)
+    }
+
+    private func performSmartRestore(from sourceTL: TimelineModel, targetClipIds: Set<UUID>) {
+        guard !targetClipIds.isEmpty else { return }
+        guard let parentTL = sourceTL.resolveLinkedParentSelection(in: EditorProject.shared.timelines) else {
+            timelineVC.showWarningToast("Nessuna Selezione AI collegata trovata per '\(sourceTL.name)'")
+            return
+        }
+        let res = TimelineModel.smartRestoreClips(clipIds: targetClipIds, from: sourceTL, into: parentTL)
+        guard res.restoredCount > 0 else {
+            timelineVC.showWarningToast(res.summary)
+            return
+        }
+        if parentTL.id == timelineModel.id || sourceTL.id == timelineModel.id {
+            rebuildComposition(preserveVisualSnapshot: false)
+        }
+        playerVC.refreshGridTimelinePreviewIfActive(timeline: sourceTL)
+        timelineVC.reloadTimelineUI()
+        mediaPoolVC.refreshTimelineGrid()
+        mediaPoolVC.refreshMediaPoolDisplay()
+        HistoryManager.shared.record(title: "Ripristina Scarto (⇧R)", project: EditorProject.shared, mediaItems: mediaPoolVC.mediaItems)
+        updateHistoryNavButtons()
+        ProjectDatabase.shared.scheduleRealtimeAutosave(project: EditorProject.shared, mediaItems: mediaPoolVC.mediaItems)
+        EditorProject.shared.onProjectChanged?()
+        timelineVC.showTransientNotice(res.summary, isSuccess: true)
+        DebugLogger.shared.log("SmartRestore: \(res.summary)", level: .info)
     }
 
     public func didEditTimelineGridModel(_ gridTimeline: TimelineModel, actionTitle: String) {
