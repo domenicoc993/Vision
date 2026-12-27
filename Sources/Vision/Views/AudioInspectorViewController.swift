@@ -211,10 +211,24 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
     private let preset10Btn = FlatButton(title: "Fade 1.0s")
     private let resetAllBtn = FlatButton(title: "Reset Audio")
 
-    // Video Color controls (ACEScct Offset + Linear AP1 WB)
+    // Video Color controls (ACEScct Offset + soft Shadows/Highlights CDL + Linear AP1 WB)
     private let exposureValueLabel = NSTextField(labelWithString: "+0.00 EV (+0.000)")
     private let exposureSlider = VisionSlider(value: 0.0, minValue: -0.20, maxValue: 0.20, defaultValue: 0.0)
     private let resetExposureButton = FlatButton(title: "")
+    private let shadowsValueLabel = NSTextField(labelWithString: "0")
+    private let shadowsSlider = VisionSlider(value: 0.0, minValue: -100.0, maxValue: 100.0, defaultValue: 0.0)
+    private let highlightsValueLabel = NSTextField(labelWithString: "0")
+    private let highlightsSlider = VisionSlider(value: 0.0, minValue: -100.0, maxValue: 100.0, defaultValue: 0.0)
+
+    // Compact Auto-Color & Reference Room Match controls
+    private let autoColorBtn = FlatButton(title: "Auto-Color")
+    private let setMatchRefBtn = FlatButton(title: "Rif.")
+    private let applyMatchBtn = FlatButton(title: "Match")
+    private let autoColorIntensitySlider = VisionSlider(value: 0.60, minValue: 0.10, maxValue: 1.0, defaultValue: 0.60)
+    private let autoColorIntensityLabel = NSTextField(labelWithString: "60%")
+    private let autoColorStatusLabel = NSTextField(labelWithString: "")
+    private var matchReferenceClip: TimelineClip? = nil
+    private var autoColorTask: Task<Void, Never>? = nil
 
     private let wbTempValueLabel = NSTextField(labelWithString: "0")
     private let wbTempSlider = VisionSlider(value: 0.0, minValue: -250.0, maxValue: 250.0, defaultValue: 0.0)
@@ -1042,6 +1056,60 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         exposureValueLabel.alignment = .center
         expCard.addSubview(exposureValueLabel)
 
+        let shTitle = NSTextField(labelWithString: "Ombre")
+        shTitle.translatesAutoresizingMaskIntoConstraints = false
+        shTitle.font = NSFont.systemFont(ofSize: 9.5, weight: .medium)
+        shTitle.textColor = NSColor(calibratedWhite: 0.66, alpha: 1.0)
+        expCard.addSubview(shTitle)
+
+        shadowsSlider.translatesAutoresizingMaskIntoConstraints = false
+        shadowsSlider.controlSize = .small
+        shadowsSlider.isContinuous = true
+        shadowsSlider.isBipolar = true
+        shadowsSlider.toolTip = "Ombre morbide ACEScct (Lift/Gamma/Gain ASC-CDL su Nodo 1 in DaVinci Resolve)"
+        shadowsSlider.target = self
+        shadowsSlider.action = #selector(onShadowsSliderChanged(_:))
+        shadowsSlider.onDragEnded = { [weak self] in
+            self?.commitColorSliderEnd("Ombre ACEScct")
+        }
+        shadowsSlider.onDoubleClickReset = { [weak self] _ in
+            self?.commitColorSliderEnd("Ripristina Ombre")
+        }
+        expCard.addSubview(shadowsSlider)
+
+        shadowsValueLabel.translatesAutoresizingMaskIntoConstraints = false
+        shadowsValueLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .semibold)
+        shadowsValueLabel.textColor = NSColor(calibratedWhite: 0.78, alpha: 1.0)
+        shadowsValueLabel.alignment = .right
+        expCard.addSubview(shadowsValueLabel)
+
+        let hiTitle = NSTextField(labelWithString: "Luci")
+        hiTitle.translatesAutoresizingMaskIntoConstraints = false
+        hiTitle.font = NSFont.systemFont(ofSize: 9.5, weight: .medium)
+        hiTitle.textColor = NSColor(calibratedWhite: 0.66, alpha: 1.0)
+        expCard.addSubview(hiTitle)
+
+        highlightsSlider.translatesAutoresizingMaskIntoConstraints = false
+        highlightsSlider.controlSize = .small
+        highlightsSlider.isContinuous = true
+        highlightsSlider.isBipolar = true
+        highlightsSlider.toolTip = "Luci morbide ACEScct (Lift/Gamma/Gain ASC-CDL su Nodo 1 in DaVinci Resolve)"
+        highlightsSlider.target = self
+        highlightsSlider.action = #selector(onHighlightsSliderChanged(_:))
+        highlightsSlider.onDragEnded = { [weak self] in
+            self?.commitColorSliderEnd("Luci ACEScct")
+        }
+        highlightsSlider.onDoubleClickReset = { [weak self] _ in
+            self?.commitColorSliderEnd("Ripristina Luci")
+        }
+        expCard.addSubview(highlightsSlider)
+
+        highlightsValueLabel.translatesAutoresizingMaskIntoConstraints = false
+        highlightsValueLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .semibold)
+        highlightsValueLabel.textColor = NSColor(calibratedWhite: 0.78, alpha: 1.0)
+        highlightsValueLabel.alignment = .right
+        expCard.addSubview(highlightsValueLabel)
+
         NSLayoutConstraint.activate([
             sunIcon.leadingAnchor.constraint(equalTo: expCard.leadingAnchor, constant: 10),
             sunIcon.centerYAnchor.constraint(equalTo: exposureSlider.centerYAnchor),
@@ -1060,7 +1128,33 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
 
             exposureValueLabel.topAnchor.constraint(equalTo: exposureSlider.bottomAnchor, constant: 4),
             exposureValueLabel.centerXAnchor.constraint(equalTo: expCard.centerXAnchor),
-            exposureValueLabel.bottomAnchor.constraint(equalTo: expCard.bottomAnchor, constant: -8)
+
+            shTitle.leadingAnchor.constraint(equalTo: expCard.leadingAnchor, constant: 10),
+            shTitle.centerYAnchor.constraint(equalTo: shadowsSlider.centerYAnchor),
+            shTitle.widthAnchor.constraint(equalToConstant: 36),
+
+            shadowsSlider.topAnchor.constraint(equalTo: exposureValueLabel.bottomAnchor, constant: 6),
+            shadowsSlider.leadingAnchor.constraint(equalTo: shTitle.trailingAnchor, constant: 4),
+            shadowsSlider.trailingAnchor.constraint(equalTo: shadowsValueLabel.leadingAnchor, constant: -4),
+            shadowsSlider.heightAnchor.constraint(equalToConstant: 16),
+
+            shadowsValueLabel.centerYAnchor.constraint(equalTo: shadowsSlider.centerYAnchor),
+            shadowsValueLabel.trailingAnchor.constraint(equalTo: expCard.trailingAnchor, constant: -10),
+            shadowsValueLabel.widthAnchor.constraint(equalToConstant: 28),
+
+            hiTitle.leadingAnchor.constraint(equalTo: expCard.leadingAnchor, constant: 10),
+            hiTitle.centerYAnchor.constraint(equalTo: highlightsSlider.centerYAnchor),
+            hiTitle.widthAnchor.constraint(equalToConstant: 36),
+
+            highlightsSlider.topAnchor.constraint(equalTo: shadowsSlider.bottomAnchor, constant: 4),
+            highlightsSlider.leadingAnchor.constraint(equalTo: hiTitle.trailingAnchor, constant: 4),
+            highlightsSlider.trailingAnchor.constraint(equalTo: highlightsValueLabel.leadingAnchor, constant: -4),
+            highlightsSlider.heightAnchor.constraint(equalToConstant: 16),
+
+            highlightsValueLabel.centerYAnchor.constraint(equalTo: highlightsSlider.centerYAnchor),
+            highlightsValueLabel.trailingAnchor.constraint(equalTo: expCard.trailingAnchor, constant: -10),
+            highlightsValueLabel.widthAnchor.constraint(equalToConstant: 28),
+            highlightsValueLabel.bottomAnchor.constraint(equalTo: expCard.bottomAnchor, constant: -8)
         ])
 
         // 2) Compact WB Card (Top: WB title | Rocket AutoSat | borderless reset; Below: Blue↔Orange & Green↔Magenta gradient sliders -250...+250)
@@ -1329,6 +1423,91 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
             memRow.bottomAnchor.constraint(equalTo: propCard.bottomAnchor, constant: -8)
         ])
 
+        // Compact Auto-Color & Reference Room Match Card
+        let autoCard = NSView()
+        autoCard.translatesAutoresizingMaskIntoConstraints = false
+        autoCard.wantsLayer = true
+        autoCard.layer?.backgroundColor = NSColor(calibratedWhite: 0.12, alpha: 1.0).cgColor
+        autoCard.layer?.borderColor = NSColor(calibratedWhite: 0.20, alpha: 1.0).cgColor
+        autoCard.layer?.borderWidth = 1.0
+        autoCard.layer?.cornerRadius = 6
+
+        let autoTitle = NSTextField(labelWithString: "AUTO & MATCH")
+        autoTitle.translatesAutoresizingMaskIntoConstraints = false
+        autoTitle.font = NSFont.systemFont(ofSize: 9.5, weight: .bold)
+        autoTitle.textColor = NSColor(calibratedWhite: 0.62, alpha: 1.0)
+        autoCard.addSubview(autoTitle)
+
+        autoColorIntensityLabel.translatesAutoresizingMaskIntoConstraints = false
+        autoColorIntensityLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .semibold)
+        autoColorIntensityLabel.textColor = NSColor(calibratedWhite: 0.78, alpha: 1.0)
+        autoColorIntensityLabel.alignment = .right
+        autoCard.addSubview(autoColorIntensityLabel)
+
+        autoColorIntensitySlider.translatesAutoresizingMaskIntoConstraints = false
+        autoColorIntensitySlider.controlSize = .small
+        autoColorIntensitySlider.isContinuous = true
+        autoColorIntensitySlider.toolTip = "Intensità morbida per Auto-Color e Match stanza"
+        autoColorIntensitySlider.target = self
+        autoColorIntensitySlider.action = #selector(onAutoColorIntensityChanged(_:))
+        autoCard.addSubview(autoColorIntensitySlider)
+
+        autoColorBtn.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+        autoColorBtn.toolTip = "Bilancia in modo organico EXP, WB/Tinta e lieve SH/HI sulle clip selezionate (protezione volti e alte luci)"
+        autoColorBtn.target = self
+        autoColorBtn.action = #selector(onRunAutoColorClicked)
+
+        setMatchRefBtn.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
+        setMatchRefBtn.toolTip = "Memorizza la clip corrente (con il suo grade) come riferimento per la stanza"
+        setMatchRefBtn.target = self
+        setMatchRefBtn.action = #selector(onSetMatchReferenceClicked)
+
+        applyMatchBtn.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+        applyMatchBtn.toolTip = "Allinea morbidamente le clip selezionate all'esposizione e al WB della clip di riferimento"
+        applyMatchBtn.target = self
+        applyMatchBtn.action = #selector(onApplyRoomMatchClicked)
+        applyMatchBtn.isEnabled = false
+
+        let autoBtnRow = NSStackView(views: [autoColorBtn, setMatchRefBtn, applyMatchBtn])
+        autoBtnRow.translatesAutoresizingMaskIntoConstraints = false
+        autoBtnRow.orientation = .horizontal
+        autoBtnRow.distribution = .fillProportionally
+        autoBtnRow.spacing = 4
+        autoCard.addSubview(autoBtnRow)
+
+        autoColorStatusLabel.translatesAutoresizingMaskIntoConstraints = false
+        autoColorStatusLabel.font = NSFont.systemFont(ofSize: 9.0, weight: .regular)
+        autoColorStatusLabel.textColor = NSColor(calibratedWhite: 0.56, alpha: 1.0)
+        autoColorStatusLabel.lineBreakMode = .byTruncatingMiddle
+        autoColorStatusLabel.isHidden = true
+        autoCard.addSubview(autoColorStatusLabel)
+
+        NSLayoutConstraint.activate([
+            autoTitle.topAnchor.constraint(equalTo: autoCard.topAnchor, constant: 7),
+            autoTitle.leadingAnchor.constraint(equalTo: autoCard.leadingAnchor, constant: 10),
+
+            autoColorIntensitySlider.centerYAnchor.constraint(equalTo: autoTitle.centerYAnchor),
+            autoColorIntensitySlider.leadingAnchor.constraint(equalTo: autoTitle.trailingAnchor, constant: 8),
+            autoColorIntensitySlider.trailingAnchor.constraint(equalTo: autoColorIntensityLabel.leadingAnchor, constant: -4),
+            autoColorIntensitySlider.heightAnchor.constraint(equalToConstant: 14),
+
+            autoColorIntensityLabel.centerYAnchor.constraint(equalTo: autoTitle.centerYAnchor),
+            autoColorIntensityLabel.trailingAnchor.constraint(equalTo: autoCard.trailingAnchor, constant: -10),
+            autoColorIntensityLabel.widthAnchor.constraint(equalToConstant: 30),
+
+            autoBtnRow.topAnchor.constraint(equalTo: autoTitle.bottomAnchor, constant: 7),
+            autoBtnRow.leadingAnchor.constraint(equalTo: autoCard.leadingAnchor, constant: 10),
+            autoBtnRow.trailingAnchor.constraint(equalTo: autoCard.trailingAnchor, constant: -10),
+            autoBtnRow.heightAnchor.constraint(equalToConstant: 22),
+
+            setMatchRefBtn.widthAnchor.constraint(equalToConstant: 42),
+
+            autoColorStatusLabel.topAnchor.constraint(equalTo: autoBtnRow.bottomAnchor, constant: 4),
+            autoColorStatusLabel.leadingAnchor.constraint(equalTo: autoCard.leadingAnchor, constant: 10),
+            autoColorStatusLabel.trailingAnchor.constraint(equalTo: autoCard.trailingAnchor, constant: -10),
+            autoColorStatusLabel.bottomAnchor.constraint(equalTo: autoCard.bottomAnchor, constant: -7)
+        ])
+
         resetColorBtn.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
         resetColorBtn.target = self
         resetColorBtn.action = #selector(onResetColorClicked)
@@ -1339,6 +1518,7 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         colorControlsStack.addArrangedSubview(satCard)
         colorControlsStack.addArrangedSubview(conLumCard)
         colorControlsStack.addArrangedSubview(conNormCard)
+        colorControlsStack.addArrangedSubview(autoCard)
         colorControlsStack.addArrangedSubview(propCard)
         colorControlsStack.addArrangedSubview(resetColorBtn)
 
@@ -1347,6 +1527,7 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         satCard.widthAnchor.constraint(equalTo: colorControlsStack.widthAnchor).isActive = true
         conLumCard.widthAnchor.constraint(equalTo: colorControlsStack.widthAnchor).isActive = true
         conNormCard.widthAnchor.constraint(equalTo: colorControlsStack.widthAnchor).isActive = true
+        autoCard.widthAnchor.constraint(equalTo: colorControlsStack.widthAnchor).isActive = true
         propCard.widthAnchor.constraint(equalTo: colorControlsStack.widthAnchor).isActive = true
         resetColorBtn.widthAnchor.constraint(equalTo: colorControlsStack.widthAnchor).isActive = true
         resetColorBtn.heightAnchor.constraint(equalToConstant: 24).isActive = true
@@ -1403,7 +1584,7 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         resolveClearDRXBtn.target = self
         resolveClearDRXBtn.action = #selector(onClearDRXClicked)
 
-        let infoLbl = NSTextField(wrappingLabelWithString: "All'invio: assegna ColorGroup, applica il .drx e scrive EXP (1), WB (2), CON Lum (3), CON (4) e SAT HSV (6).")
+        let infoLbl = NSTextField(wrappingLabelWithString: "All'invio: assegna ColorGroup, applica il .drx e scrive EXP+SH/HI (1), WB (2), CON Lum (3), CON (4) e SAT HSV (6).")
         infoLbl.translatesAutoresizingMaskIntoConstraints = false
         infoLbl.font = NSFont.systemFont(ofSize: 9.5, weight: .regular)
         infoLbl.textColor = NSColor(calibratedWhite: 0.50, alpha: 1.0)
@@ -1507,7 +1688,8 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
 
         // Non sovrascrivere i controlli mentre l'utente sta trascinando uno slider o campo numerico dell'Inspector
         if volumeSlider.isTrackingDrag || fadeInSlider.isTrackingDrag || fadeOutSlider.isTrackingDrag ||
-           exposureSlider.isTrackingDrag || wbTempSlider.isTrackingDrag || wbTintSlider.isTrackingDrag ||
+           exposureSlider.isTrackingDrag || shadowsSlider.isTrackingDrag || highlightsSlider.isTrackingDrag ||
+           wbTempSlider.isTrackingDrag || wbTintSlider.isTrackingDrag ||
            hsvSatSlider.isTrackingDrag || conLumSlider.isTrackingDrag || conNormSlider.isTrackingDrag ||
            zoomXField.isScrubbing || zoomYField.isScrubbing ||
            posXField.isScrubbing || posYField.isScrubbing ||
@@ -1657,6 +1839,8 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
 
             isRefreshingUI = true
             exposureSlider.doubleValue = max(-0.20, min(0.20, first.exposureOffset))
+            shadowsSlider.doubleValue = max(-100.0, min(100.0, first.shadows))
+            highlightsSlider.doubleValue = max(-100.0, min(100.0, first.highlights))
             wbTempSlider.doubleValue = max(-250.0, min(250.0, first.wbTemp))
             wbTintSlider.doubleValue = max(-250.0, min(250.0, first.wbTint))
             hsvSatSlider.doubleValue = max(0.0, min(3.5, first.hsvSaturation))
@@ -1665,6 +1849,8 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
             autoWBSatBoostBtn.isAccentActive = LUTEngine.shared.autoSatBoostOnWB
             updateColorReadouts(
                 exposureOffset: first.exposureOffset,
+                shadows: first.shadows,
+                highlights: first.highlights,
                 wbTemp: first.wbTemp,
                 wbTint: first.wbTint,
                 hsvSat: first.hsvSaturation,
@@ -1672,6 +1858,7 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
                 conNorm: first.contrastNorm
             )
             updatePropagationButtons()
+            updateAutoColorButtons()
             isRefreshingUI = false
             return
         }
@@ -1750,6 +1937,8 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
 
     private func updateColorReadouts(
         exposureOffset: Double,
+        shadows: Double = 0.0,
+        highlights: Double = 0.0,
         wbTemp: Double,
         wbTint: Double,
         hsvSat: Double,
@@ -1759,6 +1948,12 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         let ev = exposureOffset * 17.52
         exposureValueLabel.stringValue = String(format: "%+.2f EV (%+.3f)", ev, exposureOffset)
         exposureValueLabel.textColor = abs(exposureOffset) > 0.0005 ? .systemCyan : .white
+
+        shadowsValueLabel.stringValue = abs(shadows) > 0.5 ? String(format: "%+.0f", shadows) : "0"
+        shadowsValueLabel.textColor = abs(shadows) > 0.5 ? .systemCyan : .white
+
+        highlightsValueLabel.stringValue = abs(highlights) > 0.5 ? String(format: "%+.0f", highlights) : "0"
+        highlightsValueLabel.textColor = abs(highlights) > 0.5 ? .systemCyan : .white
 
         wbTempValueLabel.stringValue = String(format: "%+.0f", wbTemp)
         wbTempValueLabel.textColor = abs(wbTemp) > 0.5 ? .systemCyan : .white
@@ -2163,12 +2358,191 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
     private func updateColorReadoutsFromSliders() {
         updateColorReadouts(
             exposureOffset: exposureSlider.doubleValue,
+            shadows: shadowsSlider.doubleValue,
+            highlights: highlightsSlider.doubleValue,
             wbTemp: wbTempSlider.doubleValue,
             wbTint: wbTintSlider.doubleValue,
             hsvSat: hsvSatSlider.doubleValue,
             conLum: conLumSlider.doubleValue,
             conNorm: conNormSlider.doubleValue
         )
+    }
+
+    @objc private func onShadowsSliderChanged(_ sender: VisionSlider) {
+        guard !isRefreshingUI, let model = timelineModel, !activeTargetVideoClipIds.isEmpty else { return }
+        model.setVideoColorProperties(clipIds: activeTargetVideoClipIds, shadows: sender.doubleValue, notify: false)
+        updateColorReadoutsFromSliders()
+        onLiveColorPreviewChanged?(activeTargetVideoClipIds)
+    }
+
+    @objc private func onHighlightsSliderChanged(_ sender: VisionSlider) {
+        guard !isRefreshingUI, let model = timelineModel, !activeTargetVideoClipIds.isEmpty else { return }
+        model.setVideoColorProperties(clipIds: activeTargetVideoClipIds, highlights: sender.doubleValue, notify: false)
+        updateColorReadoutsFromSliders()
+        onLiveColorPreviewChanged?(activeTargetVideoClipIds)
+    }
+
+    private func updateAutoColorButtons() {
+        let hasTargets = !activeTargetVideoClipIds.isEmpty
+        let busy = (autoColorTask != nil)
+        autoColorBtn.isEnabled = hasTargets && !busy
+        setMatchRefBtn.isEnabled = hasTargets && !busy
+        if let ref = matchReferenceClip {
+            setMatchRefBtn.isAccentActive = true
+            setMatchRefBtn.toolTip = "Riferimento stanza attuale: \(ref.mediaItem.name). Clicca per sostituirlo con la clip corrente."
+            applyMatchBtn.isEnabled = hasTargets && !busy
+        } else {
+            setMatchRefBtn.isAccentActive = false
+            setMatchRefBtn.toolTip = "Memorizza la clip corrente (con il suo grade) come riferimento per la stanza"
+            applyMatchBtn.isEnabled = false
+        }
+        autoColorIntensityLabel.stringValue = String(format: "%.0f%%", autoColorIntensitySlider.doubleValue * 100.0)
+    }
+
+    @objc private func onAutoColorIntensityChanged(_ sender: VisionSlider) {
+        autoColorIntensityLabel.stringValue = String(format: "%.0f%%", sender.doubleValue * 100.0)
+    }
+
+    private func resolvedTargetVideoClips() -> [TimelineClip] {
+        guard let model = timelineModel else { return [] }
+        let idSet = Set(activeTargetVideoClipIds)
+        var found: [TimelineClip] = []
+        for track in model.videoTracks {
+            for clip in track.clips where idSet.contains(clip.id) {
+                found.append(clip)
+            }
+        }
+        return found
+    }
+
+    @objc private func onSetMatchReferenceClicked() {
+        guard let first = resolvedTargetVideoClips().first else { return }
+        matchReferenceClip = first
+        autoColorStatusLabel.isHidden = false
+        autoColorStatusLabel.textColor = .systemCyan
+        autoColorStatusLabel.stringValue = "Rif. stanza: \(first.mediaItem.name)"
+        updateAutoColorButtons()
+        DebugLogger.shared.log("Clip di riferimento stanza impostata: \(first.mediaItem.name)", level: .info)
+    }
+
+    @objc private func onRunAutoColorClicked() {
+        guard autoColorTask == nil, let model = timelineModel else { return }
+        let targets = resolvedTargetVideoClips()
+        guard !targets.isEmpty else { return }
+
+        let opts = AutoColorEngine.Options(
+            intensity: autoColorIntensitySlider.doubleValue,
+            includeExposure: true,
+            includeWB: true,
+            includeTone: true,
+            protectFaces: true
+        )
+
+        autoColorStatusLabel.isHidden = false
+        autoColorStatusLabel.textColor = .systemCyan
+        autoColorStatusLabel.stringValue = "Analisi 0/\(targets.count)..."
+        updateAutoColorButtons()
+
+        autoColorTask = Task.detached(priority: .userInitiated) { [weak self] in
+            let result = await AutoColorEngine.runAutoColor(clips: targets, options: opts) { cur, total, name in
+                DispatchQueue.main.async {
+                    self?.autoColorStatusLabel.stringValue = "Auto \(cur)/\(total): \(name)"
+                }
+            }
+            await MainActor.run {
+                guard let self = self else { return }
+                self.autoColorTask = nil
+                var changedIds: [UUID] = []
+                for rec in result.recommendations where rec.skippedReason == nil {
+                    let g = rec.grade
+                    if model.setVideoColorProperties(
+                        clipIds: [rec.clipId],
+                        exposureOffset: g.exposureOffset,
+                        shadows: g.shadows,
+                        highlights: g.highlights,
+                        wbTemp: g.wbTemp,
+                        wbTint: g.wbTint,
+                        notify: false
+                    ) {
+                        changedIds.append(rec.clipId)
+                    }
+                }
+                if !changedIds.isEmpty {
+                    model.onModelChanged?()
+                    self.onLiveColorPreviewChanged?(changedIds)
+                    self.refreshFromModel()
+                    (self.onCommittedColorEdit ?? self.onCommittedEdit)?("Auto-Color (\(changedIds.count) clip)")
+                }
+                let faceNote = result.faceAnchoredCount > 0 ? " • \(result.faceAnchoredCount) volti" : ""
+                let lowNote = result.lowConfidenceCount > 0 ? " • \(result.lowConfidenceCount) caute" : ""
+                self.autoColorStatusLabel.textColor = changedIds.isEmpty ? .systemOrange : .systemGreen
+                self.autoColorStatusLabel.stringValue = String(format: "Auto OK: %d clip (%.1fs)%@%@", changedIds.count, result.elapsedSeconds, faceNote, lowNote)
+                self.updateAutoColorButtons()
+                DebugLogger.shared.log(self.autoColorStatusLabel.stringValue, level: .info)
+            }
+        }
+    }
+
+    @objc private func onApplyRoomMatchClicked() {
+        guard autoColorTask == nil, let model = timelineModel, let refClip = matchReferenceClip else { return }
+        // Use the live version of the reference clip from the model if still present, so recent tweaks are included
+        let liveRef: TimelineClip = model.videoTracks.lazy.flatMap(\.clips).first(where: { $0.id == refClip.id }) ?? refClip
+        let targets = resolvedTargetVideoClips().filter { $0.id != liveRef.id }
+        guard !targets.isEmpty else {
+            autoColorStatusLabel.isHidden = false
+            autoColorStatusLabel.textColor = .systemOrange
+            autoColorStatusLabel.stringValue = "Seleziona altre clip da allineare al riferimento."
+            return
+        }
+
+        let opts = AutoColorEngine.Options(
+            intensity: autoColorIntensitySlider.doubleValue,
+            includeExposure: true,
+            includeWB: true,
+            includeTone: false,
+            protectFaces: true
+        )
+
+        autoColorStatusLabel.isHidden = false
+        autoColorStatusLabel.textColor = .systemCyan
+        autoColorStatusLabel.stringValue = "Match 0/\(targets.count)..."
+        updateAutoColorButtons()
+
+        autoColorTask = Task.detached(priority: .userInitiated) { [weak self] in
+            let result = await AutoColorEngine.runRoomMatch(referenceClip: liveRef, targetClips: targets, options: opts) { cur, total, name in
+                DispatchQueue.main.async {
+                    self?.autoColorStatusLabel.stringValue = "Match \(cur)/\(total): \(name)"
+                }
+            }
+            await MainActor.run {
+                guard let self = self else { return }
+                self.autoColorTask = nil
+                var changedIds: [UUID] = []
+                for rec in result.recommendations where rec.skippedReason == nil {
+                    let g = rec.grade
+                    if model.setVideoColorProperties(
+                        clipIds: [rec.clipId],
+                        exposureOffset: g.exposureOffset,
+                        wbTemp: g.wbTemp,
+                        wbTint: g.wbTint,
+                        notify: false
+                    ) {
+                        changedIds.append(rec.clipId)
+                    }
+                }
+                if !changedIds.isEmpty {
+                    model.onModelChanged?()
+                    self.onLiveColorPreviewChanged?(changedIds)
+                    self.refreshFromModel()
+                    (self.onCommittedColorEdit ?? self.onCommittedEdit)?("Match Stanza (\(changedIds.count) clip)")
+                }
+                let faceNote = result.faceAnchoredCount > 0 ? " • \(result.faceAnchoredCount) volti" : ""
+                self.autoColorStatusLabel.textColor = changedIds.isEmpty ? .systemOrange : .systemGreen
+                self.autoColorStatusLabel.stringValue = String(format: "Match OK: %d clip → %@ (%.1fs)%@", changedIds.count, liveRef.mediaItem.name, result.elapsedSeconds, faceNote)
+                self.updateAutoColorButtons()
+                DebugLogger.shared.log(self.autoColorStatusLabel.stringValue, level: .info)
+            }
+        }
     }
 
     private func commitColorSliderEnd(_ title: String) {
@@ -2248,10 +2622,10 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
 
     @objc private func onResetExposureClicked() {
         guard let model = timelineModel, !activeTargetVideoClipIds.isEmpty else { return }
-        if model.setVideoColorProperties(clipIds: activeTargetVideoClipIds, exposureOffset: 0.0) {
+        if model.setVideoColorProperties(clipIds: activeTargetVideoClipIds, exposureOffset: 0.0, shadows: 0.0, highlights: 0.0) {
             onLiveColorPreviewChanged?(activeTargetVideoClipIds)
             refreshFromModel()
-            (onCommittedColorEdit ?? onCommittedEdit)?("Ripristina Esposizione")
+            (onCommittedColorEdit ?? onCommittedEdit)?("Ripristina Esposizione e Ombre/Luci")
         }
     }
 
@@ -2297,6 +2671,8 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         if model.setVideoColorProperties(
             clipIds: activeTargetVideoClipIds,
             exposureOffset: 0.0,
+            shadows: 0.0,
+            highlights: 0.0,
             wbTemp: 0.0,
             wbTint: 0.0,
             contrastLum: 1.0,
@@ -2314,6 +2690,8 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
     private func currentGradeSnapshotForCopy() -> ClipColorGrade {
         ClipColorGrade(
             exposureOffset: exposureSlider.doubleValue,
+            shadows: shadowsSlider.doubleValue,
+            highlights: highlightsSlider.doubleValue,
             wbTemp: wbTempSlider.doubleValue,
             wbTint: wbTintSlider.doubleValue,
             contrastLum: conLumSlider.doubleValue,
@@ -2325,8 +2703,8 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
     @objc private func onCopyAllColorClicked() {
         guard !activeTargetVideoClipIds.isEmpty else { return }
         let g = currentGradeSnapshotForCopy()
-        ColorGradeClipboard.shared.copy(from: g, includeExposure: true, includeWB: true, includeContrast: true, includeSaturation: true)
-        DebugLogger.shared.log("Copiati tutti gli attributi colore (EXP + WB + CON + SAT).", level: .info)
+        ColorGradeClipboard.shared.copy(from: g, includeExposure: true, includeTone: true, includeWB: true, includeContrast: true, includeSaturation: true)
+        DebugLogger.shared.log("Copiati tutti gli attributi colore (EXP + SH/HI + WB + CON + SAT).", level: .info)
     }
 
     @objc private func onCopySubsetColorClicked(_ sender: NSView) {
@@ -2334,6 +2712,7 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         let menu = NSMenu()
         let items: [(String, Selector)] = [
             ("Copia solo Esposizione (EXP)", #selector(onCopyOnlyExposure)),
+            ("Copia solo Ombre / Luci (SH/HI)", #selector(onCopyOnlyTone)),
             ("Copia solo WB (Temp + Tinta)", #selector(onCopyOnlyWB)),
             ("Copia solo Saturazione (HSV)", #selector(onCopyOnlySaturation)),
             ("Copia solo Contrasto (Lum + Norm)", #selector(onCopyOnlyContrast)),
@@ -2349,8 +2728,14 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
 
     @objc private func onCopyOnlyExposure() {
         let g = currentGradeSnapshotForCopy()
-        ColorGradeClipboard.shared.copy(from: g, includeExposure: true, includeWB: false, includeContrast: false, includeSaturation: false)
+        ColorGradeClipboard.shared.copy(from: g, includeExposure: true, includeTone: false, includeWB: false, includeContrast: false, includeSaturation: false)
         DebugLogger.shared.log("Copiata Esposizione negli appunti colore.", level: .info)
+    }
+
+    @objc private func onCopyOnlyTone() {
+        let g = currentGradeSnapshotForCopy()
+        ColorGradeClipboard.shared.copy(from: g, includeExposure: false, includeTone: true, includeWB: false, includeContrast: false, includeSaturation: false)
+        DebugLogger.shared.log("Copiati Ombre e Luci negli appunti colore.", level: .info)
     }
 
     @objc private func onCopyOnlyWB() {
@@ -2417,6 +2802,8 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         let ids = activeTargetVideoClipIds
         let entry = ColorGradeClipboard.Entry(
             exposureOffset: grade.exposureOffset,
+            shadows: grade.shadows,
+            highlights: grade.highlights,
             wbTemp: grade.wbTemp,
             wbTint: grade.wbTint,
             contrastLum: grade.contrastLum,

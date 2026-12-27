@@ -87,7 +87,9 @@ public final class DaVinciResolveBridge {
         let name: String
         let sourceSeconds: Double
         let sourceFps: Double
+        let node1Slope: Double
         let exposureOffset: Double
+        let node1Power: Double
         let wbSlopeR: Double
         let wbSlopeG: Double
         let wbSlopeB: Double
@@ -129,7 +131,9 @@ public final class DaVinciResolveBridge {
         let fadeOutSeconds: Double
         let voiceIsolationEnabled: Bool
         let voiceIsolationAmount: Int
+        let node1Slope: Double
         let exposureOffset: Double
+        let node1Power: Double
         let wbSlopeR: Double
         let wbSlopeG: Double
         let wbSlopeB: Double
@@ -310,6 +314,7 @@ public final class DaVinciResolveBridge {
                 let rawURL = block.clip.mediaItem.url
                 let targetURL = fm.fileExists(atPath: rawURL.path) ? rawURL : block.clip.mediaItem.effectiveURL
                 let srcFps = Double(block.clip.mediaItem.frameRate > 0 ? block.clip.mediaItem.frameRate : Float(seqFps))
+                let n1 = block.clip.colorGrade.node1CDL
                 let slope = block.clip.colorGrade.wbLinearSlope
                 var resolvedClip = block.clip
                 resolvedClip.transformPrimary = timeline.resolvedTransform(for: block.clip, slot: slot)
@@ -319,7 +324,9 @@ public final class DaVinciResolveBridge {
                     name: block.clip.mediaItem.name,
                     sourceSeconds: max(0.0, block.markerSourceSeconds),
                     sourceFps: srcFps,
-                    exposureOffset: block.clip.exposureOffset,
+                    node1Slope: n1.slope,
+                    exposureOffset: n1.offset,
+                    node1Power: n1.power,
                     wbSlopeR: slope.r,
                     wbSlopeG: slope.g,
                     wbSlopeB: slope.b,
@@ -369,6 +376,7 @@ public final class DaVinciResolveBridge {
                     let rawURL = clip.mediaItem.url
                     let targetURL = fm.fileExists(atPath: rawURL.path) ? rawURL : clip.mediaItem.effectiveURL
                     let srcFps = Double(clip.mediaItem.frameRate > 0 ? clip.mediaItem.frameRate : Float(seqFps))
+                    let n1 = clip.colorGrade.node1CDL
                     let slope = clip.colorGrade.wbLinearSlope
                     let tf = resolveTransformPayloadValues(for: clip, seqWidth: seqWidth, seqHeight: seqHeight)
                     directPayloads.append(DirectClipPayload(
@@ -389,7 +397,9 @@ public final class DaVinciResolveBridge {
                         fadeOutSeconds: 0.0,
                         voiceIsolationEnabled: false,
                         voiceIsolationAmount: 0,
-                        exposureOffset: clip.exposureOffset,
+                        node1Slope: n1.slope,
+                        exposureOffset: n1.offset,
+                        node1Power: n1.power,
                         wbSlopeR: slope.r,
                         wbSlopeG: slope.g,
                         wbSlopeB: slope.b,
@@ -455,7 +465,9 @@ public final class DaVinciResolveBridge {
                         fadeOutSeconds: clip.fadeOutSeconds,
                         voiceIsolationEnabled: clip.voiceIsolation.isActive,
                         voiceIsolationAmount: clip.voiceIsolation.resolveAmountPercent,
+                        node1Slope: 1.0,
                         exposureOffset: 0.0,
+                        node1Power: 1.0,
                         wbSlopeR: 1.0,
                         wbSlopeG: 1.0,
                         wbSlopeB: 1.0,
@@ -1175,7 +1187,9 @@ def apply_color_pipeline(project, tl, video_pairs, payload):
             except Exception:
                 pass
 
+        n1_s = float(c_meta.get("node1Slope", 1.0) or 1.0)
         exp_off = float(c_meta.get("exposureOffset", 0.0) or 0.0)
+        n1_p = float(c_meta.get("node1Power", 1.0) or 1.0)
         sr = float(c_meta.get("wbSlopeR", 1.0) or 1.0)
         sg = float(c_meta.get("wbSlopeG", 1.0) or 1.0)
         sb = float(c_meta.get("wbSlopeB", 1.0) or 1.0)
@@ -1183,7 +1197,7 @@ def apply_color_pipeline(project, tl, video_pairs, payload):
         con_norm = float(c_meta.get("contrastNorm", 1.0) or 1.0)
         hsv_sat = float(c_meta.get("hsvSaturation", 1.0) or 1.0)
 
-        has_exp = abs(exp_off) > 0.0002
+        has_exp = abs(exp_off) > 0.0002 or abs(n1_s - 1.0) > 0.0005 or abs(n1_p - 1.0) > 0.0005
         has_wb = (abs(sr - 1.0) > 0.001 or abs(sg - 1.0) > 0.001 or abs(sb - 1.0) > 0.001)
         has_con_lum = abs(con_lum - 1.0) > 0.0005
         has_con_norm = abs(con_norm - 1.0) > 0.0005
@@ -1199,8 +1213,8 @@ def apply_color_pipeline(project, tl, video_pairs, payload):
                         if tl_item.SetCDL({
                             "NodeIndex": 1,
                             "Offset": f"{exp_off:.6f} {exp_off:.6f} {exp_off:.6f}",
-                            "Slope": "1.000000 1.000000 1.000000",
-                            "Power": "1.000000 1.000000 1.000000",
+                            "Slope": f"{n1_s:.6f} {n1_s:.6f} {n1_s:.6f}",
+                            "Power": f"{n1_p:.6f} {n1_p:.6f} {n1_p:.6f}",
                             "Saturation": "1.0"
                         }):
                             applied_any = True
@@ -1246,9 +1260,9 @@ def apply_color_pipeline(project, tl, video_pairs, payload):
                     if has_exp or has_wb:
                         if tl_item.SetCDL({
                             "NodeIndex": 1,
-                            "Slope": f"{sr:.6f} {sg:.6f} {sb:.6f}",
+                            "Slope": f"{(sr * n1_s):.6f} {(sg * n1_s):.6f} {(sb * n1_s):.6f}",
                             "Offset": f"{exp_off:.6f} {exp_off:.6f} {exp_off:.6f}",
-                            "Power": "1.000000 1.000000 1.000000",
+                            "Power": f"{n1_p:.6f} {n1_p:.6f} {n1_p:.6f}",
                             "Saturation": "1.0"
                         }):
                             applied_any = True

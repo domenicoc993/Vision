@@ -1583,6 +1583,8 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         }
         let entry = ColorGradeClipboard.Entry(
             exposureOffset: grade.exposureOffset,
+            shadows: grade.shadows,
+            highlights: grade.highlights,
             wbTemp: grade.wbTemp,
             wbTint: grade.wbTint,
             contrastLum: grade.contrastLum,

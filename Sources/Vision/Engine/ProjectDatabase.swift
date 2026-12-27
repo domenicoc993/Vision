@@ -115,6 +115,8 @@ public struct TimelineClipData: Codable {
     public var voiceIsolationEngine: String?
     public var voiceIsolationIntensity: Double?
     public var exposureOffset: Double?
+    public var shadows: Double?
+    public var highlights: Double?
     public var wbTemp: Double?
     public var wbTint: Double?
     public var contrastLum: Double?
@@ -168,6 +170,8 @@ public struct TimelineClipData: Codable {
             self.voiceIsolationIntensity = nil
         }
         self.exposureOffset = abs(clip.exposureOffset) > 0.0002 ? clip.exposureOffset : nil
+        self.shadows = abs(clip.shadows) > 0.1 ? clip.shadows : nil
+        self.highlights = abs(clip.highlights) > 0.1 ? clip.highlights : nil
         self.wbTemp = abs(clip.wbTemp) > 0.1 ? clip.wbTemp : nil
         self.wbTint = abs(clip.wbTint) > 0.1 ? clip.wbTint : nil
         self.contrastLum = abs(clip.contrastLum - 1.0) > 0.001 ? clip.contrastLum : nil
@@ -256,6 +260,8 @@ public struct TimelineClipData: Codable {
             fadeOutSeconds: fadeOutSeconds ?? 0.0,
             voiceIsolation: vi,
             exposureOffset: exposureOffset ?? 0.0,
+            shadows: shadows ?? 0.0,
+            highlights: highlights ?? 0.0,
             wbTemp: wbTemp ?? 0.0,
             wbTint: wbTint ?? 0.0,
             contrastLum: contrastLum ?? 1.0,

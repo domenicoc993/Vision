@@ -80,6 +80,8 @@ public struct TimelineClip: Identifiable, Hashable {
     public var fadeOutSeconds: Double // Durata fade-out audio (secondi)
     public var voiceIsolation: ClipVoiceIsolation // Isolamento vocale AI (Apple Neural / DeepFilterNet3)
     public var exposureOffset: Double // Exposure in ACEScct Offset (-0.25...+0.25, mappato su Nodo 1 EXP in Resolve)
+    public var shadows: Double // Ombre morbide ACEScct (-100...+100, mappato in ASC-CDL Nodo 1)
+    public var highlights: Double // Luci morbide ACEScct (-100...+100, mappato in ASC-CDL Nodo 1)
     public var wbTemp: Double // Temperatura WB (-100...+100, mappato su Slope Linear AP1 Nodo 2 in Resolve)
     public var wbTint: Double // Tinta WB (-100...+100, mappato su Slope Linear AP1 Nodo 2 in Resolve)
     public var contrastLum: Double // Contrasto Luminosity Pivot 0.435 (0.40...2.00, Nodo 3 CON Luminosity)
@@ -95,6 +97,8 @@ public struct TimelineClip: Identifiable, Hashable {
     public var colorGrade: ClipColorGrade {
         ClipColorGrade(
             exposureOffset: exposureOffset,
+            shadows: shadows,
+            highlights: highlights,
             wbTemp: wbTemp,
             wbTint: wbTint,
             contrastLum: contrastLum,
@@ -169,6 +173,8 @@ public struct TimelineClip: Identifiable, Hashable {
         fadeOutSeconds: Double = 0.0,
         voiceIsolation: ClipVoiceIsolation = .disabled,
         exposureOffset: Double = 0.0,
+        shadows: Double = 0.0,
+        highlights: Double = 0.0,
         wbTemp: Double = 0.0,
         wbTint: Double = 0.0,
         contrastLum: Double = 1.0,
@@ -206,6 +212,8 @@ public struct TimelineClip: Identifiable, Hashable {
         self.fadeOutSeconds = max(0.0, fadeOutSeconds)
         self.voiceIsolation = voiceIsolation.clamped()
         self.exposureOffset = max(-0.25, min(0.25, exposureOffset))
+        self.shadows = max(-100.0, min(100.0, shadows))
+        self.highlights = max(-100.0, min(100.0, highlights))
         self.wbTemp = max(-250.0, min(250.0, wbTemp))
         self.wbTint = max(-250.0, min(250.0, wbTint))
         self.contrastLum = max(0.40, min(2.00, contrastLum))
@@ -254,6 +262,8 @@ public struct TimelineClip: Identifiable, Hashable {
             fadeOutSeconds: fadeOutSeconds,
             voiceIsolation: voiceIsolation,
             exposureOffset: exposureOffset,
+            shadows: shadows,
+            highlights: highlights,
             wbTemp: wbTemp,
             wbTint: wbTint,
             contrastLum: contrastLum,

@@ -29,6 +29,8 @@ public struct ClipboardClipEntry {
     public let fadeOutSeconds: Double
     public let voiceIsolation: ClipVoiceIsolation
     public let exposureOffset: Double
+    public let shadows: Double
+    public let highlights: Double
     public let wbTemp: Double
     public let wbTint: Double
     public let contrastLum: Double
@@ -140,6 +142,8 @@ public struct DraggedTimelineSegmentPayload: Codable, Sendable {
     public let fadeOutSeconds: Double
     public let voiceIsolation: ClipVoiceIsolation?
     public let exposureOffset: Double
+    public let shadows: Double
+    public let highlights: Double
     public let wbTemp: Double
     public let wbTint: Double
     public let contrastLum: Double
@@ -1624,6 +1628,8 @@ public final class TimelineModel {
             fadeOutSeconds: vClip.fadeOutSeconds,
             voiceIsolation: vClip.voiceIsolation.isEnabled ? vClip.voiceIsolation : nil,
             exposureOffset: vClip.exposureOffset,
+            shadows: vClip.shadows,
+            highlights: vClip.highlights,
             wbTemp: vClip.wbTemp,
             wbTint: vClip.wbTint,
             contrastLum: vClip.contrastLum,
@@ -1684,6 +1690,8 @@ public final class TimelineModel {
                 fadeOutSeconds: aClip.fadeOutSeconds,
                 voiceIsolation: aClip.voiceIsolation.isEnabled ? aClip.voiceIsolation : nil,
                 exposureOffset: 0.0,
+                shadows: 0.0,
+                highlights: 0.0,
                 wbTemp: 0.0,
                 wbTint: 0.0,
                 contrastLum: 1.0,
@@ -1777,6 +1785,8 @@ public final class TimelineModel {
             fadeOutSeconds: payload.fadeOutSeconds,
             voiceIsolation: payload.voiceIsolation ?? .disabled,
             exposureOffset: payload.exposureOffset,
+            shadows: payload.shadows,
+            highlights: payload.highlights,
             wbTemp: payload.wbTemp,
             wbTint: payload.wbTint,
             contrastLum: payload.contrastLum,
@@ -2243,6 +2253,8 @@ public final class TimelineModel {
                 fadeOutSeconds: 0.0,
                 voiceIsolation: nil,
                 exposureOffset: 0.0,
+                shadows: 0.0,
+                highlights: 0.0,
                 wbTemp: 0.0,
                 wbTint: 0.0,
                 contrastLum: 1.0,
@@ -2414,6 +2426,8 @@ public final class TimelineModel {
                 fadeOutSeconds: clip.fadeOutSeconds,
                 voiceIsolation: clip.voiceIsolation,
                 exposureOffset: clip.exposureOffset,
+                shadows: clip.shadows,
+                highlights: clip.highlights,
                 wbTemp: clip.wbTemp,
                 wbTint: clip.wbTint,
                 contrastLum: clip.contrastLum,
@@ -2493,6 +2507,8 @@ public final class TimelineModel {
                 fadeOutSeconds: entry.fadeOutSeconds,
                 voiceIsolation: entry.voiceIsolation,
                 exposureOffset: entry.exposureOffset,
+                shadows: entry.shadows,
+                highlights: entry.highlights,
                 wbTemp: entry.wbTemp,
                 wbTint: entry.wbTint,
                 contrastLum: entry.contrastLum,
@@ -2701,6 +2717,8 @@ public final class TimelineModel {
                         fadeOutSeconds: min(clip.fadeOutSeconds, CMTimeGetSeconds(CMTimeSubtract(origEnd, newStart))),
                         voiceIsolation: clip.voiceIsolation,
                         exposureOffset: clip.exposureOffset,
+                        shadows: clip.shadows,
+                        highlights: clip.highlights,
                         wbTemp: clip.wbTemp,
                         wbTint: clip.wbTint,
                         contrastLum: clip.contrastLum,
@@ -3766,6 +3784,8 @@ public final class TimelineModel {
     public func setVideoColorProperties(
         clipIds: [UUID],
         exposureOffset: Double? = nil,
+        shadows: Double? = nil,
+        highlights: Double? = nil,
         wbTemp: Double? = nil,
         wbTint: Double? = nil,
         contrastLum: Double? = nil,
@@ -3783,6 +3803,20 @@ public final class TimelineModel {
                     let clamped = max(-0.25, min(0.25, exp))
                     if abs(videoTracks[tIdx].clips[cIdx].exposureOffset - clamped) > 0.0001 {
                         videoTracks[tIdx].clips[cIdx].exposureOffset = clamped
+                        changed = true
+                    }
+                }
+                if let sh = shadows {
+                    let clamped = max(-100.0, min(100.0, sh))
+                    if abs(videoTracks[tIdx].clips[cIdx].shadows - clamped) > 0.05 {
+                        videoTracks[tIdx].clips[cIdx].shadows = clamped
+                        changed = true
+                    }
+                }
+                if let hi = highlights {
+                    let clamped = max(-100.0, min(100.0, hi))
+                    if abs(videoTracks[tIdx].clips[cIdx].highlights - clamped) > 0.05 {
+                        videoTracks[tIdx].clips[cIdx].highlights = clamped
                         changed = true
                     }
                 }
@@ -3834,6 +3868,8 @@ public final class TimelineModel {
         setVideoColorProperties(
             clipIds: clipIds,
             exposureOffset: entry.exposureOffset,
+            shadows: entry.shadows,
+            highlights: entry.highlights,
             wbTemp: entry.wbTemp,
             wbTint: entry.wbTint,
             contrastLum: entry.contrastLum,
@@ -4624,6 +4660,8 @@ public final class TimelineModel {
                             fadeOutSeconds: 0.0,
                             voiceIsolation: clip.voiceIsolation,
                             exposureOffset: clip.exposureOffset,
+                            shadows: clip.shadows,
+                            highlights: clip.highlights,
                             wbTemp: clip.wbTemp,
                             wbTint: clip.wbTint,
                             contrastLum: clip.contrastLum,
@@ -4661,6 +4699,8 @@ public final class TimelineModel {
                             fadeOutSeconds: min(clip.fadeOutSeconds, rightDurSec),
                             voiceIsolation: clip.voiceIsolation,
                             exposureOffset: clip.exposureOffset,
+                            shadows: clip.shadows,
+                            highlights: clip.highlights,
                             wbTemp: clip.wbTemp,
                             wbTint: clip.wbTint,
                             contrastLum: clip.contrastLum,
@@ -7464,6 +7504,8 @@ public final class TimelineModel {
                 fadeOutSeconds: sClip.fadeOutSeconds,
                 voiceIsolation: sClip.voiceIsolation,
                 exposureOffset: sClip.exposureOffset,
+                shadows: sClip.shadows,
+                highlights: sClip.highlights,
                 wbTemp: sClip.wbTemp,
                 wbTint: sClip.wbTint,
                 contrastLum: sClip.contrastLum,
@@ -7536,6 +7578,8 @@ public final class TimelineModel {
                 fadeOutSeconds: sClip.fadeOutSeconds,
                 voiceIsolation: sClip.voiceIsolation,
                 exposureOffset: sClip.exposureOffset,
+                shadows: sClip.shadows,
+                highlights: sClip.highlights,
                 wbTemp: sClip.wbTemp,
                 wbTint: sClip.wbTint,
                 contrastLum: sClip.contrastLum,
@@ -9229,6 +9273,8 @@ public final class TimelineModel {
                     fadeOutSeconds: vClip.fadeOutSeconds,
                     voiceIsolation: vClip.voiceIsolation,
                     exposureOffset: vClip.exposureOffset,
+                    shadows: vClip.shadows,
+                    highlights: vClip.highlights,
                     wbTemp: vClip.wbTemp,
                     wbTint: vClip.wbTint,
                     contrastLum: vClip.contrastLum,
@@ -9464,6 +9510,8 @@ public final class TimelineModel {
                     isApproved: block.clip.isApproved,
                     colorTag: block.clip.colorTag,
                     exposureOffset: block.clip.exposureOffset,
+                    shadows: block.clip.shadows,
+                    highlights: block.clip.highlights,
                     wbTemp: block.clip.wbTemp,
                     wbTint: block.clip.wbTint,
                     contrastLum: block.clip.contrastLum,
@@ -10033,6 +10081,8 @@ public final class TimelineModel {
                     selectionSourceIn: rIn,
                     selectionSourceOut: rOut,
                     exposureOffset: rClip.exposureOffset,
+                    shadows: rClip.shadows,
+                    highlights: rClip.highlights,
                     wbTemp: rClip.wbTemp,
                     wbTint: rClip.wbTint,
                     contrastLum: rClip.contrastLum,

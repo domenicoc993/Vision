@@ -29,6 +29,8 @@ public enum LUTParameters: Sendable, Equatable {
 
 public struct ClipColorGrade: Equatable, Codable, Sendable {
     public var exposureOffset: Double
+    public var shadows: Double
+    public var highlights: Double
     public var wbTemp: Double
     public var wbTint: Double
     public var contrastLum: Double
@@ -39,6 +41,8 @@ public struct ClipColorGrade: Equatable, Codable, Sendable {
 
     public init(
         exposureOffset: Double = 0.0,
+        shadows: Double = 0.0,
+        highlights: Double = 0.0,
         wbTemp: Double = 0.0,
         wbTint: Double = 0.0,
         contrastLum: Double = 1.0,
@@ -46,6 +50,8 @@ public struct ClipColorGrade: Equatable, Codable, Sendable {
         hsvSaturation: Double = 1.0
     ) {
         self.exposureOffset = max(-0.25, min(0.25, exposureOffset))
+        self.shadows = max(-100.0, min(100.0, shadows))
+        self.highlights = max(-100.0, min(100.0, highlights))
         self.wbTemp = max(-250.0, min(250.0, wbTemp))
         self.wbTint = max(-250.0, min(250.0, wbTint))
         self.contrastLum = max(0.40, min(2.00, contrastLum))
@@ -53,8 +59,32 @@ public struct ClipColorGrade: Equatable, Codable, Sendable {
         self.hsvSaturation = max(0.0, min(5.0, hsvSaturation))
     }
 
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let exp = try c.decodeIfPresent(Double.self, forKey: .exposureOffset) ?? 0.0
+        let sh = try c.decodeIfPresent(Double.self, forKey: .shadows) ?? 0.0
+        let hi = try c.decodeIfPresent(Double.self, forKey: .highlights) ?? 0.0
+        let wt = try c.decodeIfPresent(Double.self, forKey: .wbTemp) ?? 0.0
+        let wti = try c.decodeIfPresent(Double.self, forKey: .wbTint) ?? 0.0
+        let cl = try c.decodeIfPresent(Double.self, forKey: .contrastLum) ?? 1.0
+        let cn = try c.decodeIfPresent(Double.self, forKey: .contrastNorm) ?? 1.0
+        let sat = try c.decodeIfPresent(Double.self, forKey: .hsvSaturation) ?? 1.0
+        self.init(
+            exposureOffset: exp,
+            shadows: sh,
+            highlights: hi,
+            wbTemp: wt,
+            wbTint: wti,
+            contrastLum: cl,
+            contrastNorm: cn,
+            hsvSaturation: sat
+        )
+    }
+
     public var isIdentity: Bool {
         abs(exposureOffset) <= 0.0002 &&
+        abs(shadows) <= 0.1 &&
+        abs(highlights) <= 0.1 &&
         abs(wbTemp) <= 0.1 &&
         abs(wbTint) <= 0.1 &&
         abs(contrastLum - 1.0) <= 0.001 &&
@@ -64,6 +94,35 @@ public struct ClipColorGrade: Equatable, Codable, Sendable {
 
     public var exposureStops: Double {
         exposureOffset * 17.52
+    }
+
+    /// Gentle two-anchor organic Shadows/Highlights curve in ACEScct expressed strictly as ASC-CDL (Slope, Offset, Power).
+    /// Anchored so Shadows (+100 ≈ +0.89 EV deep black, -0.01 EV white) and Highlights (-100 ≈ -0.67 EV white, +0.02 EV shadow)
+    /// stay silky, non-clipping, and 1:1 exact in DaVinci Resolve `SetCDL`.
+    public var toneCDL: (slope: Double, offset: Double, power: Double) {
+        let sh = max(-100.0, min(100.0, shadows)) / 100.0
+        let hi = max(-100.0, min(100.0, highlights)) / 100.0
+        if abs(sh) < 0.001 && abs(hi) < 0.001 {
+            return (1.0, 0.0, 1.0)
+        }
+        // Softer negative shadow pull so ACEScct black floor (~0.073) never clips even at -100.
+        let shEff = sh >= 0.0 ? sh : sh * 0.62
+        let p = max(0.76, min(1.32, exp(0.22 * shEff + 0.18 * hi)))
+        let x1 = 0.15
+        let x2 = 0.62
+        let y1 = max(0.05, 0.15 + 0.036 * shEff)
+        let y2 = max(0.20, 0.62 + 0.050 * hi)
+        let t1 = pow(y1, 1.0 / p)
+        let t2 = pow(y2, 1.0 / p)
+        let s = (t2 - t1) / (x2 - x1)
+        let o = t1 - s * x1
+        return (s, o, p)
+    }
+
+    /// Algebraically exact composition of `EXP (c + exposureOffset)` followed by `TONE (s, o, p)` on Node 1 (`SetCDL`).
+    public var node1CDL: (slope: Double, offset: Double, power: Double) {
+        let t = toneCDL
+        return (slope: t.slope, offset: exposureOffset * t.slope + t.offset, power: t.power)
     }
 
     public var wbLinearSlope: (r: Double, g: Double, b: Double) {
@@ -90,6 +149,8 @@ public final class ColorGradeClipboard: @unchecked Sendable {
 
     public struct Entry: Equatable, Sendable {
         public var exposureOffset: Double?
+        public var shadows: Double?
+        public var highlights: Double?
         public var wbTemp: Double?
         public var wbTint: Double?
         public var contrastLum: Double?
@@ -98,7 +159,7 @@ public final class ColorGradeClipboard: @unchecked Sendable {
         public var summaryLabel: String
 
         public var isEmpty: Bool {
-            exposureOffset == nil && wbTemp == nil && wbTint == nil && contrastLum == nil && contrastNorm == nil && hsvSaturation == nil
+            exposureOffset == nil && shadows == nil && highlights == nil && wbTemp == nil && wbTint == nil && contrastLum == nil && contrastNorm == nil && hsvSaturation == nil
         }
     }
 
@@ -111,14 +172,24 @@ public final class ColorGradeClipboard: @unchecked Sendable {
         return currentEntry
     }
 
-    public func copy(from grade: ClipColorGrade, includeExposure: Bool, includeWB: Bool, includeContrast: Bool, includeSaturation: Bool) {
+    public func copy(
+        from grade: ClipColorGrade,
+        includeExposure: Bool,
+        includeTone: Bool = false,
+        includeWB: Bool,
+        includeContrast: Bool,
+        includeSaturation: Bool
+    ) {
         var tags: [String] = []
         if includeExposure { tags.append("EXP") }
+        if includeTone { tags.append("SH/HI") }
         if includeWB { tags.append("WB") }
         if includeContrast { tags.append("CON") }
         if includeSaturation { tags.append("SAT") }
         let e = Entry(
             exposureOffset: includeExposure ? grade.exposureOffset : nil,
+            shadows: includeTone ? grade.shadows : nil,
+            highlights: includeTone ? grade.highlights : nil,
             wbTemp: includeWB ? grade.wbTemp : nil,
             wbTint: includeWB ? grade.wbTint : nil,
             contrastLum: includeContrast ? grade.contrastLum : nil,
@@ -181,9 +252,12 @@ public final class ColorGradeMemoryBank: @unchecked Sendable {
     public func summaryText(forSlot slot: Int) -> String? {
         guard let g = grade(forSlot: slot) else { return nil }
         let ev = g.exposureOffset * 17.52
+        let toneTag = (abs(g.shadows) > 0.1 || abs(g.highlights) > 0.1)
+            ? String(format: " • SH %+.0f/HI %+.0f", g.shadows, g.highlights)
+            : ""
         return String(
-            format: "EXP %+.2f EV • WB %.0f/%.0f • CON %.2f/%.2f • SAT %.2f×",
-            ev, g.wbTemp, g.wbTint, g.contrastLum, g.contrastNorm, g.hsvSaturation
+            format: "EXP %+.2f EV%@ • WB %.0f/%.0f • CON %.2f/%.2f • SAT %.2f×",
+            ev, toneTag, g.wbTemp, g.wbTint, g.contrastLum, g.contrastNorm, g.hsvSaturation
         )
     }
 
@@ -214,7 +288,9 @@ public final class ColorGradeMemoryBank: @unchecked Sendable {
 /// directly on raw camera V-Log code values (`workingColorSpace = NSNull`).
 private final class ACEScctGradeProcessor: CIImageProcessorKernel {
     private struct GradeUniforms {
+        var node1Slope: Float
         var offset: Float
+        var node1Power: Float
         var slopeR: Float
         var slopeG: Float
         var slopeB: Float
@@ -228,7 +304,9 @@ private final class ACEScctGradeProcessor: CIImageProcessorKernel {
     using namespace metal;
 
     struct GradeUniforms {
+        float node1Slope;
         float offset;
+        float node1Power;
         float slopeR;
         float slopeG;
         float slopeB;
@@ -281,10 +359,18 @@ private final class ACEScctGradeProcessor: CIImageProcessorKernel {
         float ap1_g = -0.0293906f * vlin.r + 1.1458044f * vlin.g - 0.1164137f * vlin.b;
         float ap1_b = -0.0033173f * vlin.r - 0.0056074f * vlin.g + 1.0089247f * vlin.b;
 
-        // Node 1 (EXP Offset in ACEScct) -> Node 2 (WB Slope in Linear AP1)
-        float lr = cctToLin(linToCCT(max(ap1_r, 0.0f)) + u.offset) * u.slopeR;
-        float lg = cctToLin(linToCCT(max(ap1_g, 0.0f)) + u.offset) * u.slopeG;
-        float lb = cctToLin(linToCCT(max(ap1_b, 0.0f)) + u.offset) * u.slopeB;
+        // Node 1 (EXP Offset + organic Shadows/Highlights ASC-CDL in ACEScct) -> Node 2 (WB Slope in Linear AP1)
+        float3 c1 = float3(
+            max(linToCCT(max(ap1_r, 0.0f)) * u.node1Slope + u.offset, 0.0f),
+            max(linToCCT(max(ap1_g, 0.0f)) * u.node1Slope + u.offset, 0.0f),
+            max(linToCCT(max(ap1_b, 0.0f)) * u.node1Slope + u.offset, 0.0f)
+        );
+        if (abs(u.node1Power - 1.0f) > 0.0005f) {
+            c1 = pow(c1, float3(u.node1Power));
+        }
+        float lr = cctToLin(c1.r) * u.slopeR;
+        float lg = cctToLin(c1.g) * u.slopeG;
+        float lb = cctToLin(c1.b) * u.slopeB;
 
         float3 cct = float3(linToCCT(max(lr, 0.0f)), linToCCT(max(lg, 0.0f)), linToCCT(max(lb, 0.0f)));
 
@@ -342,7 +428,9 @@ private final class ACEScctGradeProcessor: CIImageProcessorKernel {
               let pso = pipelineState else { return }
 
         var uniforms = GradeUniforms(
+            node1Slope: (arguments?["node1Slope"] as? Float) ?? 1.0,
             offset: (arguments?["offset"] as? Float) ?? 0.0,
+            node1Power: (arguments?["node1Power"] as? Float) ?? 1.0,
             slopeR: (arguments?["slopeR"] as? Float) ?? 1.0,
             slopeG: (arguments?["slopeG"] as? Float) ?? 1.0,
             slopeB: (arguments?["slopeB"] as? Float) ?? 1.0,
@@ -798,12 +886,15 @@ public final class LUTEngine: @unchecked Sendable {
 
     public static func applyGrade(_ grade: ClipColorGrade?, to image: CIImage) -> CIImage {
         guard let grade = grade, !grade.isIdentity else { return image }
+        let n1 = grade.node1CDL
         let slope = grade.wbLinearSlope
         if let graded = try? ACEScctGradeProcessor.apply(
             withExtent: image.extent,
             inputs: [image],
             arguments: [
-                "offset": Float(grade.exposureOffset),
+                "node1Slope": Float(n1.slope),
+                "offset": Float(n1.offset),
+                "node1Power": Float(n1.power),
                 "slopeR": Float(slope.r),
                 "slopeG": Float(slope.g),
                 "slopeB": Float(slope.b),
