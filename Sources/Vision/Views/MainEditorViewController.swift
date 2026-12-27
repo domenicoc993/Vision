@@ -19,6 +19,20 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
     private let coloreGridContainer = NSView()
     private let coloreGridScrollView = NSScrollView()
     private let coloreGridView = TimelineGridView()
+    private let dualBottomGridContainer = NSView()
+    private let dualBottomGridScrollView = NSScrollView()
+    private let dualBottomGridView = TimelineGridView()
+    private let dualBottomGridLinkBtn = IconActionButton(toolTip: "Link Timeline: attivo segue la timeline attiva; spento seleziona una timeline o selezione indipendente")
+    private let dualBottomGridTimelinePillBtn = TimelinePillButton()
+    private let dualBottomGridTrackPopUp = VisionDropdownButton()
+    private let dualBottomGridCagesBtn = IconActionButton(toolTip: "Vista Gabbie (Raccolta Punti numerata sulle gabbie della timeline)")
+    private let dualBottomGridInfoLabel = NSTextField(labelWithString: "")
+    private let dualBottomGridScaleSlider = VisionSlider(value: 0.90, minValue: 0.70, maxValue: 1.40, defaultValue: 0.90)
+    private var isDualBottomGridLinked: Bool = true
+    private var dualBottomCustomTimelineId: UUID? = nil
+    private var isDualBottomGridCageViewEnabled: Bool = false
+    private var savedMediaPoolWasGridBeforeDual: Bool = false
+    private var didAutoPickTopGridForDual: Bool = false
     private var workspaceMode: AudioInspectorViewController.WorkspaceMode = .montaggio
     private var savedInspectorVisibleBeforeColore: Bool = false
     private var isTimelineGridExpanded = false
@@ -26,6 +40,7 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
     private var savedNormalMainSplitRatio: CGFloat = 0.52
     private let bottomNavBar = NSView()
     private let montaggioModeBtn = FlatButton(title: "Montaggio")
+    private let grigliaModeBtn = FlatButton(title: "Griglia")
     private let coloreModeBtn = FlatButton(title: "Colore")
     private let activeModePill = NSView()
     private let activeModeLabel = NSTextField(labelWithString: "")
@@ -549,8 +564,10 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
 
         coloreGridContainer.addSubview(coloreHeader)
         coloreGridContainer.addSubview(coloreGridScrollView)
+        setupDualBottomGridUI()
         bottomPaneContainer.addSubview(timelineVC.view)
         bottomPaneContainer.addSubview(coloreGridContainer)
+        bottomPaneContainer.addSubview(dualBottomGridContainer)
 
         NSLayoutConstraint.activate([
             timelineVC.view.topAnchor.constraint(equalTo: bottomPaneContainer.topAnchor),
@@ -562,6 +579,11 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
             coloreGridContainer.leadingAnchor.constraint(equalTo: bottomPaneContainer.leadingAnchor),
             coloreGridContainer.trailingAnchor.constraint(equalTo: bottomPaneContainer.trailingAnchor),
             coloreGridContainer.bottomAnchor.constraint(equalTo: bottomPaneContainer.bottomAnchor),
+
+            dualBottomGridContainer.topAnchor.constraint(equalTo: bottomPaneContainer.topAnchor),
+            dualBottomGridContainer.leadingAnchor.constraint(equalTo: bottomPaneContainer.leadingAnchor),
+            dualBottomGridContainer.trailingAnchor.constraint(equalTo: bottomPaneContainer.trailingAnchor),
+            dualBottomGridContainer.bottomAnchor.constraint(equalTo: bottomPaneContainer.bottomAnchor),
 
             coloreHeader.topAnchor.constraint(equalTo: coloreGridContainer.topAnchor),
             coloreHeader.leadingAnchor.constraint(equalTo: coloreGridContainer.leadingAnchor),
@@ -1170,6 +1192,27 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
 
     @discardableResult
     private func performBackspaceOrRippleDelete(forceRipple: Bool? = nil) -> Bool {
+        if view.window?.firstResponder === self.dualBottomGridView,
+           self.workspaceMode == .griglia,
+           let gridTL = self.effectiveDualBottomGridTimelineModel,
+           !gridTL.selectedClipIds.isEmpty {
+            let useRippleGrid = forceRipple ?? false
+            if useRippleGrid {
+                if gridTL.selectedClipIds.count <= 1,
+                   let selId = gridTL.selectedClipId,
+                   !gridTL.activeCageIntervals().isEmpty,
+                   gridTL.slotRippleDelete(clipId: selId) {
+                    self.didEditTimelineGridModel(gridTL, actionTitle: "Elimina Clip Ritmica da Griglia")
+                    return true
+                }
+                gridTL.removeSelectedClips()
+                self.didEditTimelineGridModel(gridTL, actionTitle: "Elimina Clip (Ripple) da Griglia")
+            } else {
+                gridTL.removeSelectedClipsWithoutRipple()
+                self.didEditTimelineGridModel(gridTL, actionTitle: "Elimina Clip con Scarto da Griglia")
+            }
+            return true
+        }
         if view.window?.firstResponder === self.mediaPoolVC.timelineGridView,
            self.mediaPoolVC.isTimelineGridVisible,
            self.mediaPoolVC.isGridShowingDifferentTimeline,
@@ -1364,7 +1407,15 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
                 commitTimelineEdit(title: res.isNowLocked ? "Blocca Clip (L)" : "Sblocca Clip (L)", rebuild: false)
             }
         case .toggleClipEnabled:
-            if view.window?.firstResponder === mediaPoolVC.timelineGridView,
+            if view.window?.firstResponder === dualBottomGridView,
+               workspaceMode == .griglia,
+               let gridTL = effectiveDualBottomGridTimelineModel,
+               !gridTL.selectedClipIds.isEmpty {
+                let res = gridTL.toggleClipEnabled(ids: gridTL.selectedClipIds)
+                if res.toggledCount > 0 {
+                    didEditTimelineGridModel(gridTL, actionTitle: res.isNowEnabled ? "Abilita Clip in Griglia (D)" : "Disabilita Clip in Griglia (D)")
+                }
+            } else if view.window?.firstResponder === mediaPoolVC.timelineGridView,
                mediaPoolVC.isTimelineGridVisible,
                mediaPoolVC.isGridShowingDifferentTimeline,
                let gridTL = mediaPoolVC.effectiveGridTimelineModel,
@@ -1380,7 +1431,13 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
                 }
             }
         case .restoreDiscardedClip:
-            if view.window?.firstResponder === mediaPoolVC.timelineGridView,
+            if view.window?.firstResponder === dualBottomGridView,
+               workspaceMode == .griglia,
+               let gridTL = effectiveDualBottomGridTimelineModel,
+               gridTL.isRejectedSelection,
+               !gridTL.selectedClipIds.isEmpty {
+                performSmartRestore(from: gridTL, targetClipIds: gridTL.selectedClipIds)
+            } else if view.window?.firstResponder === mediaPoolVC.timelineGridView,
                mediaPoolVC.isTimelineGridVisible,
                mediaPoolVC.isGridShowingDifferentTimeline,
                let gridTL = mediaPoolVC.effectiveGridTimelineModel,
@@ -1629,13 +1686,21 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         divider.layer?.backgroundColor = NSColor(calibratedWhite: 0.18, alpha: 1.0).cgColor
         bottomNavBar.addSubview(divider)
 
-        // Center Workspace Mode Switcher ("Montaggio" | "Colore") + optional Temp Compare badge
+        // Center Workspace Mode Switcher ("Montaggio" | "Griglia" | "Colore") + optional Temp Compare badge
         montaggioModeBtn.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
         montaggioModeBtn.activeTintColor = .systemCyan
         montaggioModeBtn.target = self
         montaggioModeBtn.action = #selector(onMontaggioModeClicked)
         montaggioModeBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 82).isActive = true
         montaggioModeBtn.heightAnchor.constraint(equalToConstant: 24).isActive = true
+
+        grigliaModeBtn.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        grigliaModeBtn.activeTintColor = .systemCyan
+        grigliaModeBtn.toolTip = "Doppia Timeline Grid: organizza e copia clip trascinandole tra Selezione e Timeline"
+        grigliaModeBtn.target = self
+        grigliaModeBtn.action = #selector(onGrigliaModeClicked)
+        grigliaModeBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 66).isActive = true
+        grigliaModeBtn.heightAnchor.constraint(equalToConstant: 24).isActive = true
 
         coloreModeBtn.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
         coloreModeBtn.activeTintColor = .systemCyan
@@ -1662,7 +1727,7 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
             activeModePill.heightAnchor.constraint(equalToConstant: 24)
         ])
 
-        let modeSwitcherStack = NSStackView(views: [montaggioModeBtn, coloreModeBtn, activeModePill])
+        let modeSwitcherStack = NSStackView(views: [montaggioModeBtn, grigliaModeBtn, coloreModeBtn, activeModePill])
         modeSwitcherStack.orientation = .horizontal
         modeSwitcherStack.spacing = 6
         modeSwitcherStack.alignment = .centerY
@@ -1773,6 +1838,10 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         switchWorkspaceMode(to: .montaggio)
     }
 
+    @objc private func onGrigliaModeClicked() {
+        switchWorkspaceMode(to: .griglia)
+    }
+
     @objc private func onColoreModeClicked() {
         switchWorkspaceMode(to: .colore)
     }
@@ -1781,18 +1850,389 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         coloreGridView.cardScale = CGFloat(sender.doubleValue)
     }
 
+    // MARK: - Dual Timeline Grid Mode (Top Pool Grid + Bottom Independent Grid)
+
+    private var effectiveDualBottomGridTimelineModel: TimelineModel? {
+        if isDualBottomGridLinked {
+            return timelineModel
+        }
+        if let cid = dualBottomCustomTimelineId,
+           let match = EditorProject.shared.timelines.first(where: { $0.id == cid }) {
+            return match
+        }
+        return timelineModel
+    }
+
+    private var isDualBottomGridShowingDifferentTimeline: Bool {
+        guard let gridTL = effectiveDualBottomGridTimelineModel else { return false }
+        return gridTL.id != timelineModel.id
+    }
+
+    private func setupDualBottomGridUI() {
+        dualBottomGridContainer.translatesAutoresizingMaskIntoConstraints = false
+        dualBottomGridContainer.wantsLayer = true
+        dualBottomGridContainer.layer?.backgroundColor = NSColor(calibratedWhite: 0.08, alpha: 1.0).cgColor
+        dualBottomGridContainer.isHidden = true
+
+        let header = NSView()
+        header.translatesAutoresizingMaskIntoConstraints = false
+        header.wantsLayer = true
+        header.layer?.backgroundColor = NSColor(calibratedWhite: 0.105, alpha: 1.0).cgColor
+        dualBottomGridContainer.addSubview(header)
+
+        let titleLbl = NSTextField(labelWithString: "GRIGLIA INFERIORE")
+        titleLbl.translatesAutoresizingMaskIntoConstraints = false
+        titleLbl.font = NSFont.systemFont(ofSize: 9.5, weight: .bold)
+        titleLbl.textColor = NSColor(calibratedWhite: 0.58, alpha: 1.0)
+
+        dualBottomGridLinkBtn.translatesAutoresizingMaskIntoConstraints = false
+        dualBottomGridLinkBtn.image = Lucide.template(.link, size: 15)
+        dualBottomGridLinkBtn.activeTintColor = .systemCyan
+        dualBottomGridLinkBtn.isToggleActive = true
+        dualBottomGridLinkBtn.target = self
+        dualBottomGridLinkBtn.action = #selector(onDualBottomGridLinkToggleClicked)
+        dualBottomGridLinkBtn.widthAnchor.constraint(equalToConstant: 24).isActive = true
+        dualBottomGridLinkBtn.heightAnchor.constraint(equalToConstant: 24).isActive = true
+
+        dualBottomGridTimelinePillBtn.translatesAutoresizingMaskIntoConstraints = false
+        dualBottomGridTimelinePillBtn.onClicked = { [weak self] in
+            self?.onDualBottomGridTimelinePillClicked()
+        }
+
+        dualBottomGridTrackPopUp.translatesAutoresizingMaskIntoConstraints = false
+        dualBottomGridTrackPopUp.target = self
+        dualBottomGridTrackPopUp.action = #selector(onDualBottomGridTrackChanged)
+        dualBottomGridTrackPopUp.widthAnchor.constraint(greaterThanOrEqualToConstant: 64).isActive = true
+        dualBottomGridTrackPopUp.heightAnchor.constraint(equalToConstant: 22).isActive = true
+
+        dualBottomGridCagesBtn.translatesAutoresizingMaskIntoConstraints = false
+        dualBottomGridCagesBtn.image = Lucide.template(.tally3, size: 15)
+        dualBottomGridCagesBtn.activeTintColor = .systemCyan
+        dualBottomGridCagesBtn.isToggleActive = false
+        dualBottomGridCagesBtn.target = self
+        dualBottomGridCagesBtn.action = #selector(onDualBottomGridCagesToggleClicked)
+        dualBottomGridCagesBtn.widthAnchor.constraint(equalToConstant: 24).isActive = true
+        dualBottomGridCagesBtn.heightAnchor.constraint(equalToConstant: 24).isActive = true
+
+        dualBottomGridInfoLabel.translatesAutoresizingMaskIntoConstraints = false
+        dualBottomGridInfoLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .medium)
+        dualBottomGridInfoLabel.textColor = NSColor(calibratedWhite: 0.62, alpha: 1.0)
+
+        let leftStack = NSStackView(views: [
+            titleLbl,
+            dualBottomGridLinkBtn,
+            dualBottomGridTimelinePillBtn,
+            dualBottomGridTrackPopUp,
+            dualBottomGridCagesBtn,
+            dualBottomGridInfoLabel
+        ])
+        leftStack.translatesAutoresizingMaskIntoConstraints = false
+        leftStack.orientation = .horizontal
+        leftStack.alignment = .centerY
+        leftStack.spacing = 8
+        header.addSubview(leftStack)
+
+        let scaleIcon = NSImageView()
+        scaleIcon.translatesAutoresizingMaskIntoConstraints = false
+        scaleIcon.image = Lucide.template(.layoutGrid, size: 12)
+        scaleIcon.contentTintColor = .secondaryLabelColor
+        header.addSubview(scaleIcon)
+
+        dualBottomGridScaleSlider.translatesAutoresizingMaskIntoConstraints = false
+        dualBottomGridScaleSlider.target = self
+        dualBottomGridScaleSlider.action = #selector(onDualBottomGridScaleChanged(_:))
+        header.addSubview(dualBottomGridScaleSlider)
+
+        dualBottomGridView.cardScale = 0.90
+        dualBottomGridView.allowCrossTimelineDragOut = true
+        dualBottomGridView.showAllTracks = false
+        dualBottomGridView.translatesAutoresizingMaskIntoConstraints = false
+
+        dualBottomGridView.onClipSelected = { [weak self] clip in
+            guard let self = self else { return }
+            self.activeSection = .timeline
+            if self.isDualBottomGridShowingDifferentTimeline, let gridTL = self.effectiveDualBottomGridTimelineModel {
+                self.didSelectTimelineGridClipForPreview(clip, in: gridTL)
+            } else {
+                self.didSelectSeekToClip(clip)
+            }
+        }
+        dualBottomGridView.onSelectionChanged = { [weak self] in
+            self?.didChangeSelectionFromGrid()
+        }
+        dualBottomGridView.onReorderCommitted = { [weak self] in
+            guard let self = self, let gridTL = self.effectiveDualBottomGridTimelineModel else { return }
+            self.didEditTimelineGridModel(gridTL, actionTitle: "Riordina Clip in Griglia")
+        }
+        dualBottomGridView.onSectionActivated = { [weak self] in
+            self?.activeSection = .timeline
+        }
+        dualBottomGridView.onDropSegmentsAtSlot = { [weak self] payloads, slot, trackIdx in
+            guard let self = self, let gridTL = self.effectiveDualBottomGridTimelineModel else { return }
+            let resolved = self.mediaPoolVC.resolveSegmentPayloads(payloads)
+            if !resolved.isEmpty,
+               gridTL.insertSegmentPayloadsSequentially(resolved, atSlot: slot, trackIndex: trackIdx) {
+                self.didEditTimelineGridModel(gridTL, actionTitle: "Copia Spezzoni in Griglia")
+            }
+        }
+        dualBottomGridView.onDropSegmentsIntoCage = { [weak self] payloads, cageIdx, trackIdx in
+            guard let self = self, let gridTL = self.effectiveDualBottomGridTimelineModel else { return }
+            let resolved = self.mediaPoolVC.resolveSegmentPayloads(payloads)
+            if !resolved.isEmpty,
+               gridTL.insertSegmentPayloadsIntoCages(resolved, startingAtCageIndex: cageIdx, trackIndex: trackIdx) {
+                self.didEditTimelineGridModel(gridTL, actionTitle: "Copia Spezzone in Gabbia #\(cageIdx + 1)")
+            }
+        }
+        dualBottomGridView.onDropMediaIdsAtSlot = { [weak self] ids, slot, trackIdx in
+            guard let self = self, let gridTL = self.effectiveDualBottomGridTimelineModel else { return }
+            let items = ids.compactMap { self.mediaPoolVC.mediaItem(for: $0) }
+            if !items.isEmpty,
+               gridTL.insertMediaItemsSequentially(items, atSlot: slot, trackIndex: trackIdx) {
+                self.didEditTimelineGridModel(gridTL, actionTitle: "Inserisci Clip in Griglia")
+            }
+        }
+        dualBottomGridView.onDropMediaIdsIntoCage = { [weak self] ids, cageIdx, trackIdx in
+            guard let self = self, let gridTL = self.effectiveDualBottomGridTimelineModel else { return }
+            let items = ids.compactMap { self.mediaPoolVC.mediaItem(for: $0) }
+            if !items.isEmpty,
+               gridTL.insertMediaItemsIntoCages(items, startingAtCageIndex: cageIdx, trackIndex: trackIdx) {
+                self.didEditTimelineGridModel(gridTL, actionTitle: "Inserisci Clip in Gabbia #\(cageIdx + 1)")
+            }
+        }
+        dualBottomGridView.onDropURLsAtSlot = { [weak self] urls, slot, trackIdx in
+            guard let self = self else { return }
+            self.mediaPoolVC.importURLsForTimelineDrop(urls) { [weak self] items in
+                guard let self = self, !items.isEmpty, let gridTL = self.effectiveDualBottomGridTimelineModel else { return }
+                if gridTL.insertMediaItemsSequentially(items, atSlot: slot, trackIndex: trackIdx) {
+                    self.didEditTimelineGridModel(gridTL, actionTitle: "Importa Clip in Griglia")
+                }
+            }
+        }
+        dualBottomGridView.onDropURLsIntoCage = { [weak self] urls, cageIdx, trackIdx in
+            guard let self = self else { return }
+            self.mediaPoolVC.importURLsForTimelineDrop(urls) { [weak self] items in
+                guard let self = self, !items.isEmpty, let gridTL = self.effectiveDualBottomGridTimelineModel else { return }
+                if gridTL.insertMediaItemsIntoCages(items, startingAtCageIndex: cageIdx, trackIndex: trackIdx) {
+                    self.didEditTimelineGridModel(gridTL, actionTitle: "Importa Clip in Gabbia #\(cageIdx + 1)")
+                }
+            }
+        }
+        dualBottomGridView.onDropSelectionAtSlot = { [weak self] selId, slot, trackIdx in
+            guard let self = self,
+                  let gridTL = self.effectiveDualBottomGridTimelineModel,
+                  let sel = EditorProject.shared.selectionTimelines.first(where: { $0.id == selId }) else { return }
+            let selClips = sel.videoTracks.first?.clips ?? []
+            let payloads = sel.makeSegmentPayloads(for: selClips.map(\.id))
+            let resolved = self.mediaPoolVC.resolveSegmentPayloads(payloads, fallbackClips: selClips)
+            if !resolved.isEmpty,
+               gridTL.insertSegmentPayloadsSequentially(resolved, atSlot: slot, trackIndex: trackIdx) {
+                self.didEditTimelineGridModel(gridTL, actionTitle: "Copia Selezione in Griglia")
+            }
+        }
+        dualBottomGridView.onDropSelectionIntoCage = { [weak self] selId, cageIdx, trackIdx in
+            guard let self = self,
+                  let gridTL = self.effectiveDualBottomGridTimelineModel,
+                  let sel = EditorProject.shared.selectionTimelines.first(where: { $0.id == selId }) else { return }
+            let selClips = sel.videoTracks.first?.clips ?? []
+            let payloads = sel.makeSegmentPayloads(for: selClips.map(\.id))
+            let resolved = self.mediaPoolVC.resolveSegmentPayloads(payloads, fallbackClips: selClips)
+            if !resolved.isEmpty,
+               gridTL.insertSegmentPayloadsIntoCages(resolved, startingAtCageIndex: cageIdx, trackIndex: trackIdx) {
+                self.didEditTimelineGridModel(gridTL, actionTitle: "Copia Selezione in Gabbia #\(cageIdx + 1)")
+            }
+        }
+        dualBottomGridView.onMoveClipIntoCage = { [weak self] clipId, targetCageIdx, trackIdx in
+            guard let self = self, let gridTL = self.effectiveDualBottomGridTimelineModel else { return false }
+            if gridTL.moveClipToEmptyGridCage(clipId: clipId, toCageIndex: targetCageIdx, trackIndex: trackIdx) {
+                self.didEditTimelineGridModel(gridTL, actionTitle: "Sposta Clip in Gabbia #\(targetCageIdx + 1)")
+                return true
+            }
+            return false
+        }
+        dualBottomGridView.onOptionDuplicateAtSlot = { [weak self] clipIds, slot, trackIdx in
+            guard let self = self, let gridTL = self.effectiveDualBottomGridTimelineModel else { return false }
+            if gridTL.duplicateClipsSequentiallyFromGrid(clipIds: clipIds, atSlot: slot, trackIndex: trackIdx) {
+                self.didEditTimelineGridModel(gridTL, actionTitle: "Copia Clip in Griglia (⌥+Drag)")
+                return true
+            }
+            return false
+        }
+        dualBottomGridView.onOptionDuplicateIntoCage = { [weak self] clipId, targetCageIdx, trackIdx in
+            guard let self = self, let gridTL = self.effectiveDualBottomGridTimelineModel else { return false }
+            if gridTL.duplicateClipIntoEmptyGridCage(clipId: clipId, toCageIndex: targetCageIdx, trackIndex: trackIdx) {
+                self.didEditTimelineGridModel(gridTL, actionTitle: "Copia Clip in Gabbia #\(targetCageIdx + 1) (⌥+Drag)")
+                return true
+            }
+            return false
+        }
+        dualBottomGridView.onDeleteSelectedFromGrid = { [weak self] in
+            guard let self = self, let gridTL = self.effectiveDualBottomGridTimelineModel else { return }
+            gridTL.removeSelectedClipsWithoutRipple()
+            self.didEditTimelineGridModel(gridTL, actionTitle: "Elimina Clip con Scarto da Griglia")
+        }
+        dualBottomGridView.onClipContextMenuRequested = { [weak self] clip, event, sourceView, extraItems in
+            self?.didRequestClipContextMenuFromGrid(clip, event: event, sourceView: sourceView, extraItems: extraItems)
+        }
+
+        dualBottomGridScrollView.translatesAutoresizingMaskIntoConstraints = false
+        dualBottomGridScrollView.drawsBackground = false
+        dualBottomGridScrollView.hasVerticalScroller = true
+        dualBottomGridScrollView.autohidesScrollers = true
+        dualBottomGridScrollView.borderType = .noBorder
+        dualBottomGridScrollView.documentView = dualBottomGridView
+
+        dualBottomGridContainer.addSubview(dualBottomGridScrollView)
+
+        NSLayoutConstraint.activate([
+            header.topAnchor.constraint(equalTo: dualBottomGridContainer.topAnchor),
+            header.leadingAnchor.constraint(equalTo: dualBottomGridContainer.leadingAnchor),
+            header.trailingAnchor.constraint(equalTo: dualBottomGridContainer.trailingAnchor),
+            header.heightAnchor.constraint(equalToConstant: 32),
+
+            leftStack.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 12),
+            leftStack.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            leftStack.trailingAnchor.constraint(lessThanOrEqualTo: scaleIcon.leadingAnchor, constant: -10),
+
+            dualBottomGridScaleSlider.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -12),
+            dualBottomGridScaleSlider.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            dualBottomGridScaleSlider.widthAnchor.constraint(equalToConstant: 86),
+            dualBottomGridScaleSlider.heightAnchor.constraint(equalToConstant: 18),
+
+            scaleIcon.trailingAnchor.constraint(equalTo: dualBottomGridScaleSlider.leadingAnchor, constant: -6),
+            scaleIcon.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            scaleIcon.widthAnchor.constraint(equalToConstant: 13),
+            scaleIcon.heightAnchor.constraint(equalToConstant: 13),
+
+            dualBottomGridScrollView.topAnchor.constraint(equalTo: header.bottomAnchor),
+            dualBottomGridScrollView.leadingAnchor.constraint(equalTo: dualBottomGridContainer.leadingAnchor),
+            dualBottomGridScrollView.trailingAnchor.constraint(equalTo: dualBottomGridContainer.trailingAnchor),
+            dualBottomGridScrollView.bottomAnchor.constraint(equalTo: dualBottomGridContainer.bottomAnchor),
+
+            dualBottomGridView.topAnchor.constraint(equalTo: dualBottomGridScrollView.contentView.topAnchor),
+            dualBottomGridView.leadingAnchor.constraint(equalTo: dualBottomGridScrollView.contentView.leadingAnchor),
+            dualBottomGridView.widthAnchor.constraint(equalTo: dualBottomGridScrollView.contentView.widthAnchor)
+        ])
+    }
+
+    @objc private func onDualBottomGridLinkToggleClicked() {
+        activeSection = .timeline
+        isDualBottomGridLinked.toggle()
+        if isDualBottomGridLinked {
+            dualBottomCustomTimelineId = timelineModel.id
+        } else if dualBottomCustomTimelineId == nil || dualBottomCustomTimelineId == timelineModel.id {
+            if let alternate = EditorProject.shared.timelines.first(where: { $0.id != timelineModel.id }) {
+                dualBottomCustomTimelineId = alternate.id
+            } else {
+                dualBottomCustomTimelineId = timelineModel.id
+            }
+        }
+        refreshDualBottomGrid()
+    }
+
+    private func onDualBottomGridTimelinePillClicked() {
+        activeSection = .timeline
+        let currentGridId = effectiveDualBottomGridTimelineModel?.id
+        let menuItems: [VisionMenuItem] = EditorProject.shared.timelines.map { tl in
+            .action(
+                title: tl.isSelection ? "\(tl.name) (Selezione)" : tl.name,
+                icon: tl.isSelection ? .sparkles : .clapperboard,
+                iconColor: tl.isSelection ? .systemPurple : .systemCyan,
+                isSelected: tl.id == currentGridId
+            ) { [weak self] in
+                guard let self = self else { return }
+                self.isDualBottomGridLinked = false
+                self.dualBottomCustomTimelineId = tl.id
+                self.refreshDualBottomGrid()
+            }
+        }
+        VisionMenu(items: menuItems).show(below: dualBottomGridTimelinePillBtn)
+    }
+
+    @objc private func onDualBottomGridTrackChanged() {
+        let idx = dualBottomGridTrackPopUp.selectedIndex
+        if idx >= 0 {
+            dualBottomGridView.selectedTrackIndex = idx
+            dualBottomGridView.reloadData()
+            refreshDualBottomGridInfo()
+        }
+    }
+
+    @objc private func onDualBottomGridCagesToggleClicked() {
+        activeSection = .timeline
+        let canUseCages = !(effectiveDualBottomGridTimelineModel?.isSelection ?? true)
+        isDualBottomGridCageViewEnabled = canUseCages ? !isDualBottomGridCageViewEnabled : false
+        refreshDualBottomGrid()
+    }
+
+    @objc private func onDualBottomGridScaleChanged(_ sender: VisionSlider) {
+        dualBottomGridView.cardScale = CGFloat(sender.doubleValue)
+    }
+
+    private func refreshDualBottomGridInfo() {
+        if dualBottomGridView.isShowingCageGrid {
+            let slots = dualBottomGridView.currentCageSlots
+            let occupied = slots.filter { $0.clip != nil }.count
+            dualBottomGridInfoLabel.stringValue = "\(occupied)/\(slots.count) gabbie piene"
+            return
+        }
+        guard let gridTL = effectiveDualBottomGridTimelineModel else {
+            dualBottomGridInfoLabel.stringValue = ""
+            return
+        }
+        let trackIdx = min(dualBottomGridView.selectedTrackIndex, max(0, gridTL.videoTracks.count - 1))
+        let count = trackIdx < gridTL.videoTracks.count ? gridTL.videoTracks[trackIdx].clips.count : 0
+        dualBottomGridInfoLabel.stringValue = "\(count) clip"
+    }
+
+    private func refreshDualBottomGrid() {
+        guard let gridTL = effectiveDualBottomGridTimelineModel else { return }
+        if gridTL.isSelection && isDualBottomGridCageViewEnabled {
+            isDualBottomGridCageViewEnabled = false
+        }
+
+        dualBottomGridLinkBtn.isToggleActive = isDualBottomGridLinked
+        dualBottomGridTimelinePillBtn.configure(
+            name: gridTL.name,
+            isSelection: gridTL.isSelection,
+            isCompare: gridTL.isTemporaryCompare,
+            showDropdownIndicator: true
+        )
+
+        if dualBottomGridView.selectedTrackIndex >= gridTL.videoTracks.count {
+            dualBottomGridView.selectedTrackIndex = max(0, gridTL.videoTracks.count - 1)
+        }
+        dualBottomGridTrackPopUp.setItems(gridTL.videoTracks.map { $0.name })
+        if gridTL.videoTracks.count > dualBottomGridView.selectedTrackIndex {
+            dualBottomGridTrackPopUp.selectItem(at: dualBottomGridView.selectedTrackIndex)
+        }
+
+        dualBottomGridCagesBtn.isEnabled = !gridTL.isSelection
+        dualBottomGridCagesBtn.isToggleActive = isDualBottomGridCageViewEnabled && !gridTL.isSelection
+        dualBottomGridView.isCageViewActive = isDualBottomGridCageViewEnabled && !gridTL.isSelection
+        dualBottomGridView.timelineModel = gridTL
+        dualBottomGridView.reloadData()
+        dualBottomGridView.updateLayoutForCurrentWidth()
+        refreshDualBottomGridInfo()
+    }
+
     private func switchWorkspaceMode(to mode: AudioInspectorViewController.WorkspaceMode) {
         guard workspaceMode != mode else { return }
         let prevMode = workspaceMode
         workspaceMode = mode
+
+        if prevMode == .montaggio {
+            savedMediaPoolWasGridBeforeDual = mediaPoolVC.isTimelineGridVisible
+        }
 
         if mode == .colore {
             savedInspectorVisibleBeforeColore = isInspectorVisible
             if isTimelineGridExpanded {
                 didToggleTimelineGridExpanded(false)
             }
+            mediaPoolVC.forceAllowCrossTimelineDragOut = false
             mediaPoolVC.view.isHidden = true
             timelineVC.view.isHidden = true
+            dualBottomGridContainer.isHidden = true
             coloreGridContainer.isHidden = false
             coloreGridView.timelineModel = timelineModel
             coloreGridView.reloadData()
@@ -1802,10 +2242,52 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
             inspectorBtn.isToggleActive = true
             audioInspectorVC.view.isHidden = false
             inspectorWidthConstraint?.constant = 286
+        } else if mode == .griglia {
+            if isTimelineGridExpanded {
+                didToggleTimelineGridExpanded(false)
+            }
+            mediaPoolVC.view.isHidden = false
+            timelineVC.view.isHidden = true
+            coloreGridContainer.isHidden = true
+            dualBottomGridContainer.isHidden = false
+
+            // On first entry, pair Selection on top + Timeline on bottom automatically when possible
+            if !didAutoPickTopGridForDual && mediaPoolVC.isLinkedToActiveTimeline {
+                didAutoPickTopGridForDual = true
+                let alternate: TimelineModel?
+                if timelineModel.isSelection {
+                    alternate = EditorProject.shared.timelines.first(where: { !$0.isSelection && $0.id != timelineModel.id })
+                } else {
+                    alternate = EditorProject.shared.selectionTimelines.first(where: { $0.id != timelineModel.id })
+                }
+                if let alt = alternate {
+                    mediaPoolVC.setLinkedToActiveTimeline(false, customTimelineId: alt.id)
+                }
+            }
+
+            mediaPoolVC.forceAllowCrossTimelineDragOut = true
+            mediaPoolVC.setTimelineGridVisible(true)
+            refreshDualBottomGrid()
+
+            audioInspectorVC.setWorkspaceMode(.montaggio)
+            if prevMode == .colore {
+                setAudioInspectorVisible(savedInspectorVisibleBeforeColore)
+            }
+            let totalW = topSplit.bounds.width
+            if totalW > 560 {
+                let targetX = max(360, min(totalW - 280 - topSplit.dividerThickness, totalW * 0.56))
+                topSplit.setPosition(targetX, ofDividerAt: 0)
+            }
         } else {
             mediaPoolVC.view.isHidden = false
             timelineVC.view.isHidden = false
             coloreGridContainer.isHidden = true
+            dualBottomGridContainer.isHidden = true
+
+            mediaPoolVC.forceAllowCrossTimelineDragOut = false
+            if prevMode == .griglia && !savedMediaPoolWasGridBeforeDual {
+                mediaPoolVC.setTimelineGridVisible(false)
+            }
 
             audioInspectorVC.setWorkspaceMode(.montaggio)
             if prevMode == .colore {
@@ -1823,6 +2305,7 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
 
     private func updateActiveTimelinePill() {
         montaggioModeBtn.isAccentActive = (workspaceMode == .montaggio)
+        grigliaModeBtn.isAccentActive = (workspaceMode == .griglia)
         coloreModeBtn.isAccentActive = (workspaceMode == .colore)
         if timelineModel.isTemporaryCompare {
             activeModePill.isHidden = false
@@ -1935,6 +2418,8 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         mediaPoolVC.refreshTimelineGrid()
         if workspaceMode == .colore {
             coloreGridView.reloadData()
+        } else if workspaceMode == .griglia {
+            refreshDualBottomGrid()
         }
         audioInspectorVC.refreshFromModel()
         if rebuild {
@@ -2033,6 +2518,8 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         self.coloreGridView.timelineModel = timeline
         if self.workspaceMode == .colore {
             self.coloreGridView.reloadData()
+        } else if self.workspaceMode == .griglia {
+            self.refreshDualBottomGrid()
         }
         self.audioInspectorVC.timelineModel = timeline
         self.syncHybridViewerAndInspector(for: timeline)
@@ -2403,6 +2890,9 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         }
         playerVC.refreshGridTimelinePreviewIfActive(timeline: gridTimeline)
         mediaPoolVC.refreshTimelineGrid()
+        if workspaceMode == .griglia {
+            refreshDualBottomGrid()
+        }
         if !gridTimeline.isTemporaryCompare {
             HistoryManager.shared.record(title: actionTitle, project: EditorProject.shared, mediaItems: mediaPoolVC.mediaItems)
             updateHistoryNavButtons()
@@ -2976,6 +3466,9 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         self.mediaPoolVC.updateTimelinePopUp()
         self.mediaPoolVC.updateFolderPopUp()
         self.mediaPoolVC.refreshTimelineGrid()
+        if self.workspaceMode == .griglia {
+            self.refreshDualBottomGrid()
+        }
         self.syncHybridViewerAndInspector(for: self.timelineModel)
         self.playerVC.updateProxyUI()
         self.updateActiveTimelinePill()

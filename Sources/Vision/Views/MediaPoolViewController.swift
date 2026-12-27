@@ -229,6 +229,7 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
         !timelineGridContainer.isHidden
     }
 
+    public var forceAllowCrossTimelineDragOut: Bool = false
     public private(set) var isLinkedToActiveTimeline: Bool = true
     private var customGridTimelineId: UUID? = nil
     public private(set) var isGridCageViewEnabled: Bool = false
@@ -1924,7 +1925,7 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
     }
 
     // MARK: - Tab & View Mode Actions
-    private func setTimelineGridVisible(_ showGrid: Bool) {
+    public func setTimelineGridVisible(_ showGrid: Bool) {
         poolTabSwitchBtn.image = Lucide.template(showGrid ? .galleryHorizontalEnd : .fileVideoCamera, size: 17)
         poolTabSwitchBtn.isToggleActive = showGrid
         poolTabSwitchBtn.toolTip = showGrid
@@ -4031,7 +4032,7 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
         VisionMenu(items: menuItems).show(below: gridTimelinePillBtn)
     }
 
-    private func resolveSegmentPayloads(
+    public func resolveSegmentPayloads(
         _ payloads: [DraggedTimelineSegmentPayload],
         fallbackClips: [TimelineClip] = []
     ) -> [(payload: DraggedTimelineSegmentPayload, mediaItem: MediaItem)] {
@@ -4088,7 +4089,7 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
 
         timelineGridView.timelineModel = gridTL
         timelineGridView.isCageViewActive = isGridCageViewEnabled && showCagesToggle
-        timelineGridView.allowCrossTimelineDragOut = isGridShowingDifferentTimeline
+        timelineGridView.allowCrossTimelineDragOut = isGridShowingDifferentTimeline || forceAllowCrossTimelineDragOut
 
         updateTrackPopUp()
         timelineGridView.reloadData()

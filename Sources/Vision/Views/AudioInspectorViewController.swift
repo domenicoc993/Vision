@@ -148,6 +148,7 @@ private final class InspectorNumberField: NSTextField, NSTextFieldDelegate {
 public final class AudioInspectorViewController: NSViewController, NSTextFieldDelegate {
     public enum WorkspaceMode {
         case montaggio
+        case griglia
         case colore
     }
 
