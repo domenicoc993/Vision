@@ -69,6 +69,20 @@ public struct ClipTransform: Codable, Hashable, Sendable {
     public var cropRight: Double
     public var cropTop: Double
     public var cropBottom: Double
+    /// Correzione prospettiva verticale (Pitch / keystone su/giù) in gradi (`-15...+15`).
+    public var perspectivePitch: Double
+    /// Correzione prospettiva orizzontale (Yaw / keystone sx/dx) in gradi (`-15...+15`).
+    public var perspectiveYaw: Double
+    /// Scala automaticamente per nascondere eventuali bordi neri introdotti da Pitch/Yaw/Rotazione.
+    public var autoPerspectiveZoom: Bool
+    /// Dynamic Zoom automatico lungo la durata della clip.
+    public var dynamicZoomEnabled: Bool
+    /// Fattore finale di Dynamic Zoom (`0.70...1.50`, es. `1.08` = zoom-in +8%, `0.93` = zoom-out -7%).
+    public var dynamicZoomScale: Double
+    /// Velocità/progressione del Dynamic Zoom rispetto alla durata della clip (`0.25...2.50`, `1.0` = sull'intera clip).
+    public var dynamicZoomSpeed: Double
+    /// Curva Dynamic Zoom: `0` = Lineare, `1` = Morbida (Ease In-Out).
+    public var dynamicZoomEase: Int
 
     public static let identity = ClipTransform()
 
@@ -87,7 +101,14 @@ public struct ClipTransform: Codable, Hashable, Sendable {
         cropLeft: Double = 0.0,
         cropRight: Double = 0.0,
         cropTop: Double = 0.0,
-        cropBottom: Double = 0.0
+        cropBottom: Double = 0.0,
+        perspectivePitch: Double = 0.0,
+        perspectiveYaw: Double = 0.0,
+        autoPerspectiveZoom: Bool = true,
+        dynamicZoomEnabled: Bool = false,
+        dynamicZoomScale: Double = 1.08,
+        dynamicZoomSpeed: Double = 1.0,
+        dynamicZoomEase: Int = 1
     ) {
         self.scalingMode = scalingMode
         self.zoomX = zoomX
@@ -104,7 +125,42 @@ public struct ClipTransform: Codable, Hashable, Sendable {
         self.cropRight = cropRight
         self.cropTop = cropTop
         self.cropBottom = cropBottom
+        self.perspectivePitch = perspectivePitch
+        self.perspectiveYaw = perspectiveYaw
+        self.autoPerspectiveZoom = autoPerspectiveZoom
+        self.dynamicZoomEnabled = dynamicZoomEnabled
+        self.dynamicZoomScale = dynamicZoomScale
+        self.dynamicZoomSpeed = dynamicZoomSpeed
+        self.dynamicZoomEase = dynamicZoomEase
         self.clampValues()
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            scalingMode: try c.decodeIfPresent(ClipScalingMode.self, forKey: .scalingMode) ?? .fit,
+            zoomX: try c.decodeIfPresent(Double.self, forKey: .zoomX) ?? 1.0,
+            zoomY: try c.decodeIfPresent(Double.self, forKey: .zoomY) ?? 1.0,
+            linkZoom: try c.decodeIfPresent(Bool.self, forKey: .linkZoom) ?? true,
+            positionX: try c.decodeIfPresent(Double.self, forKey: .positionX) ?? 0.0,
+            positionY: try c.decodeIfPresent(Double.self, forKey: .positionY) ?? 0.0,
+            rotationDegrees: try c.decodeIfPresent(Double.self, forKey: .rotationDegrees) ?? 0.0,
+            anchorX: try c.decodeIfPresent(Double.self, forKey: .anchorX) ?? 0.0,
+            anchorY: try c.decodeIfPresent(Double.self, forKey: .anchorY) ?? 0.0,
+            flipHorizontal: try c.decodeIfPresent(Bool.self, forKey: .flipHorizontal) ?? false,
+            flipVertical: try c.decodeIfPresent(Bool.self, forKey: .flipVertical) ?? false,
+            cropLeft: try c.decodeIfPresent(Double.self, forKey: .cropLeft) ?? 0.0,
+            cropRight: try c.decodeIfPresent(Double.self, forKey: .cropRight) ?? 0.0,
+            cropTop: try c.decodeIfPresent(Double.self, forKey: .cropTop) ?? 0.0,
+            cropBottom: try c.decodeIfPresent(Double.self, forKey: .cropBottom) ?? 0.0,
+            perspectivePitch: try c.decodeIfPresent(Double.self, forKey: .perspectivePitch) ?? 0.0,
+            perspectiveYaw: try c.decodeIfPresent(Double.self, forKey: .perspectiveYaw) ?? 0.0,
+            autoPerspectiveZoom: try c.decodeIfPresent(Bool.self, forKey: .autoPerspectiveZoom) ?? true,
+            dynamicZoomEnabled: try c.decodeIfPresent(Bool.self, forKey: .dynamicZoomEnabled) ?? false,
+            dynamicZoomScale: try c.decodeIfPresent(Double.self, forKey: .dynamicZoomScale) ?? 1.08,
+            dynamicZoomSpeed: try c.decodeIfPresent(Double.self, forKey: .dynamicZoomSpeed) ?? 1.0,
+            dynamicZoomEase: try c.decodeIfPresent(Int.self, forKey: .dynamicZoomEase) ?? 1
+        )
     }
 
     public static func defaultForSecondary(scaling: ClipScalingMode) -> ClipTransform {
@@ -125,6 +181,14 @@ public struct ClipTransform: Codable, Hashable, Sendable {
         cropLeft > 0.001 || cropRight > 0.001 || cropTop > 0.001 || cropBottom > 0.001
     }
 
+    public var hasPerspective: Bool {
+        abs(perspectivePitch) > 0.05 || abs(perspectiveYaw) > 0.05
+    }
+
+    public var hasDynamicZoom: Bool {
+        dynamicZoomEnabled && abs(dynamicZoomScale - 1.0) > 0.002
+    }
+
     public var hasGeometricAdjustments: Bool {
         abs(zoomX - 1.0) > 0.0005 ||
         abs(zoomY - 1.0) > 0.0005 ||
@@ -134,7 +198,58 @@ public struct ClipTransform: Codable, Hashable, Sendable {
         abs(anchorX) > 0.05 ||
         abs(anchorY) > 0.05 ||
         flipHorizontal ||
-        flipVertical
+        flipVertical ||
+        hasPerspective ||
+        hasDynamicZoom
+    }
+
+    /// Fattore zoom dinamico al progresso temporale normalizzato `u ∈ [0, 1]`.
+    public func dynamicZoomFactor(atNormalizedProgress u: Double) -> Double {
+        guard hasDynamicZoom else { return 1.0 }
+        let clampedU = max(0.0, min(1.0, u))
+        let p = max(0.0, min(1.0, clampedU * max(0.25, min(2.50, dynamicZoomSpeed))))
+        let eased = (dynamicZoomEase == 0) ? p : (p * p * (3.0 - 2.0 * p))
+        return 1.0 + (dynamicZoomScale - 1.0) * eased
+    }
+
+    /// Calcola i 4 angoli di `CIPerspectiveTransform` in coordinate immagine `(0...w, 0...h)` (origine bottom-left).
+    public func perspectiveCorners(for size: CGSize) -> (tl: CGPoint, tr: CGPoint, bl: CGPoint, br: CGPoint) {
+        let w = size.width
+        let h = size.height
+        let dxPitch = CGFloat(perspectivePitch / 15.0) * w * 0.14
+        let dyYaw = CGFloat(perspectiveYaw / 15.0) * h * 0.14
+        // Pitch > 0: allarga la parte alta (raddrizza edifici/pareti che convergono in alto)
+        // Yaw > 0: allarga il lato sinistro (compensa ripresa angolata verso destra)
+        return (
+            tl: CGPoint(x: -dxPitch, y: h + dyYaw),
+            tr: CGPoint(x: w + dxPitch, y: h - dyYaw),
+            bl: CGPoint(x: dxPitch, y: -dyYaw),
+            br: CGPoint(x: w - dxPitch, y: dyYaw)
+        )
+    }
+
+    /// Zoom minimo di sicurezza per evitare triangoli neri ai bordi con Pitch/Yaw/Rotazione.
+    public func autoZoomScaleFactor(for size: CGSize) -> Double {
+        guard autoPerspectiveZoom else { return 1.0 }
+        let w = max(1.0, Double(size.width))
+        let h = max(1.0, Double(size.height))
+        var scale = 1.0
+        if hasPerspective {
+            let pInset = abs(perspectivePitch / 15.0) * 0.14
+            let yInset = abs(perspectiveYaw / 15.0) * 0.14
+            // Inscribed rectangle inside trapezoid margins
+            let sx = 1.0 / max(0.55, 1.0 - 2.0 * pInset)
+            let sy = 1.0 / max(0.55, 1.0 - 2.0 * yInset)
+            scale = max(scale, max(sx, sy))
+        }
+        if abs(rotationDegrees) > 0.05 && abs(rotationDegrees) < 45.0 {
+            let rad = abs(rotationDegrees) * .pi / 180.0
+            let c = cos(rad), s = sin(rad)
+            let sx = c + s * (h / w)
+            let sy = c + s * (w / h)
+            scale = max(scale, max(sx, sy))
+        }
+        return min(1.55, scale)
     }
 
     public mutating func clampValues() {
@@ -145,6 +260,11 @@ public struct ClipTransform: Codable, Hashable, Sendable {
         rotationDegrees = max(-360.0, min(360.0, rotationDegrees.isFinite ? rotationDegrees : 0.0))
         anchorX = max(-8000.0, min(8000.0, anchorX.isFinite ? anchorX : 0.0))
         anchorY = max(-8000.0, min(8000.0, anchorY.isFinite ? anchorY : 0.0))
+        perspectivePitch = max(-15.0, min(15.0, perspectivePitch.isFinite ? perspectivePitch : 0.0))
+        perspectiveYaw = max(-15.0, min(15.0, perspectiveYaw.isFinite ? perspectiveYaw : 0.0))
+        dynamicZoomScale = max(0.70, min(1.50, dynamicZoomScale.isFinite ? dynamicZoomScale : 1.08))
+        dynamicZoomSpeed = max(0.25, min(2.50, dynamicZoomSpeed.isFinite ? dynamicZoomSpeed : 1.0))
+        dynamicZoomEase = (dynamicZoomEase == 0) ? 0 : 1
 
         cropLeft = max(0.0, min(49.5, cropLeft.isFinite ? cropLeft : 0.0))
         cropRight = max(0.0, min(49.5, cropRight.isFinite ? cropRight : 0.0))

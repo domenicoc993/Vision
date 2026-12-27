@@ -22,17 +22,17 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
     private let dualBottomGridContainer = NSView()
     private let dualBottomGridScrollView = NSScrollView()
     private let dualBottomGridView = TimelineGridView()
+    private let dualBottomGridSwitchBtn = IconActionButton(toolTip: "Torna alla Timeline classica")
     private let dualBottomGridLinkBtn = IconActionButton(toolTip: "Link Timeline: attivo segue la timeline attiva; spento seleziona una timeline o selezione indipendente")
     private let dualBottomGridTimelinePillBtn = TimelinePillButton()
     private let dualBottomGridTrackPopUp = VisionDropdownButton()
     private let dualBottomGridCagesBtn = IconActionButton(toolTip: "Vista Gabbie (Raccolta Punti numerata sulle gabbie della timeline)")
     private let dualBottomGridInfoLabel = NSTextField(labelWithString: "")
     private let dualBottomGridScaleSlider = VisionSlider(value: 0.90, minValue: 0.70, maxValue: 1.40, defaultValue: 0.90)
+    private var isBottomTimelineGridVisible: Bool = false
     private var isDualBottomGridLinked: Bool = true
     private var dualBottomCustomTimelineId: UUID? = nil
     private var isDualBottomGridCageViewEnabled: Bool = false
-    private var savedMediaPoolWasGridBeforeDual: Bool = false
-    private var didAutoPickTopGridForDual: Bool = false
     private var workspaceMode: AudioInspectorViewController.WorkspaceMode = .montaggio
     private var savedInspectorVisibleBeforeColore: Bool = false
     private var isTimelineGridExpanded = false
@@ -40,7 +40,6 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
     private var savedNormalMainSplitRatio: CGFloat = 0.52
     private let bottomNavBar = NSView()
     private let montaggioModeBtn = FlatButton(title: "Montaggio")
-    private let grigliaModeBtn = FlatButton(title: "Griglia")
     private let coloreModeBtn = FlatButton(title: "Colore")
     private let activeModePill = NSView()
     private let activeModeLabel = NSTextField(labelWithString: "")
@@ -248,6 +247,9 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         }
         timelineVC.onRevealInMediaPoolRequested = { [weak self] item in
             self?.mediaPoolVC.revealMediaItemInPool(item)
+        }
+        timelineVC.onTimelineGridToggleClicked = { [weak self] in
+            self?.setBottomTimelineGridVisible(true)
         }
         timelineVC.onApplyAutoDetectedOrientations = { [weak self] orientationsById in
             self?.mediaPoolVC.applyAutoDetectedMediaOrientations(orientationsById)
@@ -1193,7 +1195,7 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
     @discardableResult
     private func performBackspaceOrRippleDelete(forceRipple: Bool? = nil) -> Bool {
         if view.window?.firstResponder === self.dualBottomGridView,
-           self.workspaceMode == .griglia,
+           self.isBottomTimelineGridVisible,
            let gridTL = self.effectiveDualBottomGridTimelineModel,
            !gridTL.selectedClipIds.isEmpty {
             let useRippleGrid = forceRipple ?? false
@@ -1408,7 +1410,7 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
             }
         case .toggleClipEnabled:
             if view.window?.firstResponder === dualBottomGridView,
-               workspaceMode == .griglia,
+               isBottomTimelineGridVisible,
                let gridTL = effectiveDualBottomGridTimelineModel,
                !gridTL.selectedClipIds.isEmpty {
                 let res = gridTL.toggleClipEnabled(ids: gridTL.selectedClipIds)
@@ -1432,7 +1434,7 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
             }
         case .restoreDiscardedClip:
             if view.window?.firstResponder === dualBottomGridView,
-               workspaceMode == .griglia,
+               isBottomTimelineGridVisible,
                let gridTL = effectiveDualBottomGridTimelineModel,
                gridTL.isRejectedSelection,
                !gridTL.selectedClipIds.isEmpty {
@@ -1686,21 +1688,13 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         divider.layer?.backgroundColor = NSColor(calibratedWhite: 0.18, alpha: 1.0).cgColor
         bottomNavBar.addSubview(divider)
 
-        // Center Workspace Mode Switcher ("Montaggio" | "Griglia" | "Colore") + optional Temp Compare badge
+        // Center Workspace Mode Switcher ("Montaggio" | "Colore") + optional Temp Compare badge
         montaggioModeBtn.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
         montaggioModeBtn.activeTintColor = .systemCyan
         montaggioModeBtn.target = self
         montaggioModeBtn.action = #selector(onMontaggioModeClicked)
         montaggioModeBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 82).isActive = true
         montaggioModeBtn.heightAnchor.constraint(equalToConstant: 24).isActive = true
-
-        grigliaModeBtn.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
-        grigliaModeBtn.activeTintColor = .systemCyan
-        grigliaModeBtn.toolTip = "Doppia Timeline Grid: organizza e copia clip trascinandole tra Selezione e Timeline"
-        grigliaModeBtn.target = self
-        grigliaModeBtn.action = #selector(onGrigliaModeClicked)
-        grigliaModeBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 66).isActive = true
-        grigliaModeBtn.heightAnchor.constraint(equalToConstant: 24).isActive = true
 
         coloreModeBtn.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
         coloreModeBtn.activeTintColor = .systemCyan
@@ -1727,7 +1721,7 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
             activeModePill.heightAnchor.constraint(equalToConstant: 24)
         ])
 
-        let modeSwitcherStack = NSStackView(views: [montaggioModeBtn, grigliaModeBtn, coloreModeBtn, activeModePill])
+        let modeSwitcherStack = NSStackView(views: [montaggioModeBtn, coloreModeBtn, activeModePill])
         modeSwitcherStack.orientation = .horizontal
         modeSwitcherStack.spacing = 6
         modeSwitcherStack.alignment = .centerY
@@ -1838,12 +1832,28 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         switchWorkspaceMode(to: .montaggio)
     }
 
-    @objc private func onGrigliaModeClicked() {
-        switchWorkspaceMode(to: .griglia)
-    }
-
     @objc private func onColoreModeClicked() {
         switchWorkspaceMode(to: .colore)
+    }
+
+    private func setBottomTimelineGridVisible(_ visible: Bool) {
+        isBottomTimelineGridVisible = visible
+        timelineVC.setTimelineGridToggleActive(visible)
+        guard workspaceMode == .montaggio else { return }
+
+        timelineVC.view.isHidden = visible
+        dualBottomGridContainer.isHidden = !visible
+        mediaPoolVC.forceAllowCrossTimelineDragOut = visible
+
+        if visible {
+            refreshDualBottomGrid()
+        }
+        mediaPoolVC.refreshTimelineGrid()
+        view.layoutSubtreeIfNeeded()
+    }
+
+    @objc private func onDualBottomGridSwitchBackClicked() {
+        setBottomTimelineGridVisible(false)
     }
 
     @objc private func onColoreGridScaleChanged(_ sender: VisionSlider) {
@@ -1880,10 +1890,19 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         header.layer?.backgroundColor = NSColor(calibratedWhite: 0.105, alpha: 1.0).cgColor
         dualBottomGridContainer.addSubview(header)
 
-        let titleLbl = NSTextField(labelWithString: "GRIGLIA INFERIORE")
+        let titleLbl = NSTextField(labelWithString: "TIMELINE GRID")
         titleLbl.translatesAutoresizingMaskIntoConstraints = false
         titleLbl.font = NSFont.systemFont(ofSize: 9.5, weight: .bold)
         titleLbl.textColor = NSColor(calibratedWhite: 0.58, alpha: 1.0)
+
+        dualBottomGridSwitchBtn.translatesAutoresizingMaskIntoConstraints = false
+        dualBottomGridSwitchBtn.image = Lucide.template(.layoutGrid, size: 15)
+        dualBottomGridSwitchBtn.activeTintColor = .systemCyan
+        dualBottomGridSwitchBtn.isToggleActive = true
+        dualBottomGridSwitchBtn.target = self
+        dualBottomGridSwitchBtn.action = #selector(onDualBottomGridSwitchBackClicked)
+        dualBottomGridSwitchBtn.widthAnchor.constraint(equalToConstant: 24).isActive = true
+        dualBottomGridSwitchBtn.heightAnchor.constraint(equalToConstant: 24).isActive = true
 
         dualBottomGridLinkBtn.translatesAutoresizingMaskIntoConstraints = false
         dualBottomGridLinkBtn.image = Lucide.template(.link, size: 15)
@@ -1919,6 +1938,7 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         dualBottomGridInfoLabel.textColor = NSColor(calibratedWhite: 0.62, alpha: 1.0)
 
         let leftStack = NSStackView(views: [
+            dualBottomGridSwitchBtn,
             titleLbl,
             dualBottomGridLinkBtn,
             dualBottomGridTimelinePillBtn,
@@ -2220,10 +2240,6 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         let prevMode = workspaceMode
         workspaceMode = mode
 
-        if prevMode == .montaggio {
-            savedMediaPoolWasGridBeforeDual = mediaPoolVC.isTimelineGridVisible
-        }
-
         if mode == .colore {
             savedInspectorVisibleBeforeColore = isInspectorVisible
             if isTimelineGridExpanded {
@@ -2242,51 +2258,14 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
             inspectorBtn.isToggleActive = true
             audioInspectorVC.view.isHidden = false
             inspectorWidthConstraint?.constant = 286
-        } else if mode == .griglia {
-            if isTimelineGridExpanded {
-                didToggleTimelineGridExpanded(false)
-            }
-            mediaPoolVC.view.isHidden = false
-            timelineVC.view.isHidden = true
-            coloreGridContainer.isHidden = true
-            dualBottomGridContainer.isHidden = false
-
-            // On first entry, pair Selection on top + Timeline on bottom automatically when possible
-            if !didAutoPickTopGridForDual && mediaPoolVC.isLinkedToActiveTimeline {
-                didAutoPickTopGridForDual = true
-                let alternate: TimelineModel?
-                if timelineModel.isSelection {
-                    alternate = EditorProject.shared.timelines.first(where: { !$0.isSelection && $0.id != timelineModel.id })
-                } else {
-                    alternate = EditorProject.shared.selectionTimelines.first(where: { $0.id != timelineModel.id })
-                }
-                if let alt = alternate {
-                    mediaPoolVC.setLinkedToActiveTimeline(false, customTimelineId: alt.id)
-                }
-            }
-
-            mediaPoolVC.forceAllowCrossTimelineDragOut = true
-            mediaPoolVC.setTimelineGridVisible(true)
-            refreshDualBottomGrid()
-
-            audioInspectorVC.setWorkspaceMode(.montaggio)
-            if prevMode == .colore {
-                setAudioInspectorVisible(savedInspectorVisibleBeforeColore)
-            }
-            let totalW = topSplit.bounds.width
-            if totalW > 560 {
-                let targetX = max(360, min(totalW - 280 - topSplit.dividerThickness, totalW * 0.56))
-                topSplit.setPosition(targetX, ofDividerAt: 0)
-            }
         } else {
             mediaPoolVC.view.isHidden = false
-            timelineVC.view.isHidden = false
             coloreGridContainer.isHidden = true
-            dualBottomGridContainer.isHidden = true
-
-            mediaPoolVC.forceAllowCrossTimelineDragOut = false
-            if prevMode == .griglia && !savedMediaPoolWasGridBeforeDual {
-                mediaPoolVC.setTimelineGridVisible(false)
+            timelineVC.view.isHidden = isBottomTimelineGridVisible
+            dualBottomGridContainer.isHidden = !isBottomTimelineGridVisible
+            mediaPoolVC.forceAllowCrossTimelineDragOut = isBottomTimelineGridVisible
+            if isBottomTimelineGridVisible {
+                refreshDualBottomGrid()
             }
 
             audioInspectorVC.setWorkspaceMode(.montaggio)
@@ -2305,7 +2284,6 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
 
     private func updateActiveTimelinePill() {
         montaggioModeBtn.isAccentActive = (workspaceMode == .montaggio)
-        grigliaModeBtn.isAccentActive = (workspaceMode == .griglia)
         coloreModeBtn.isAccentActive = (workspaceMode == .colore)
         if timelineModel.isTemporaryCompare {
             activeModePill.isHidden = false
@@ -2418,8 +2396,14 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         mediaPoolVC.refreshTimelineGrid()
         if workspaceMode == .colore {
             coloreGridView.reloadData()
-        } else if workspaceMode == .griglia {
+        } else if isBottomTimelineGridVisible {
             refreshDualBottomGrid()
+        }
+        if !timelineModel.selectedClipIds.isEmpty {
+            let selVideos = timelineModel.videoTracks.flatMap(\.clips).filter { timelineModel.selectedClipIds.contains($0.id) }
+            if !selVideos.isEmpty {
+                VideoStabilizationEngine.shared.ensureCacheExtendedForEditedClips(selVideos)
+            }
         }
         audioInspectorVC.refreshFromModel()
         if rebuild {
@@ -2518,7 +2502,7 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         self.coloreGridView.timelineModel = timeline
         if self.workspaceMode == .colore {
             self.coloreGridView.reloadData()
-        } else if self.workspaceMode == .griglia {
+        } else if self.isBottomTimelineGridVisible {
             self.refreshDualBottomGrid()
         }
         self.audioInspectorVC.timelineModel = timeline
@@ -2802,6 +2786,9 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
     }
 
     public func didSelectSeekToClip(_ clip: TimelineClip) {
+        if playerVC.isSourcePreviewActive {
+            playerVC.hideSourcePreview()
+        }
         timelineVC.preserveSelectionForNextSeek()
         playbackController.seek(to: clip.timelineStart, frameAccurate: true)
         timelineVC.reloadTimelineUI()
@@ -2890,7 +2877,7 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         }
         playerVC.refreshGridTimelinePreviewIfActive(timeline: gridTimeline)
         mediaPoolVC.refreshTimelineGrid()
-        if workspaceMode == .griglia {
+        if isBottomTimelineGridVisible {
             refreshDualBottomGrid()
         }
         if !gridTimeline.isTemporaryCompare {
@@ -3466,7 +3453,7 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         self.mediaPoolVC.updateTimelinePopUp()
         self.mediaPoolVC.updateFolderPopUp()
         self.mediaPoolVC.refreshTimelineGrid()
-        if self.workspaceMode == .griglia {
+        if self.isBottomTimelineGridVisible {
             self.refreshDualBottomGrid()
         }
         self.syncHybridViewerAndInspector(for: self.timelineModel)

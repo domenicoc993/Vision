@@ -3790,10 +3790,11 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner, NSDraggingSou
                 isOptionCopyDrag = wantsOptionCopy
             }
 
-            let deltaX = localPoint.x - dragInitialPoint.x
+            let isShiftVerticalLock = event.modifierFlags.contains(.shift)
+            let deltaX = isShiftVerticalLock ? 0.0 : (localPoint.x - dragInitialPoint.x)
             let deltaSeconds = Double(deltaX) / pixelsPerSecond
             let rawSeconds = max(0, CMTimeGetSeconds(dragInitialStartTime) + deltaSeconds)
-            var newTime = CMTime(seconds: rawSeconds, preferredTimescale: 600)
+            var newTime = isShiftVerticalLock ? dragInitialStartTime : CMTime(seconds: rawSeconds, preferredTimescale: 600)
 
             var clipDuration = CMTime(seconds: 1.0, preferredTimescale: 600)
             var draggedClipObj: TimelineClip? = nil
@@ -3837,7 +3838,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner, NSDraggingSou
             if let cId = linkedCompanionId { excludedSnapIds.insert(cId) }
 
             let engageThreshold = (model.isCageLockActive ? 7.5 : 5.5) / pixelsPerSecond
-            if model.isSnappingActive {
+            if model.isSnappingActive && !isShiftVerticalLock {
                 let hyst = applySnapHysteresis(rawTimeSec: rawSeconds, engageThresholdSec: engageThreshold) { thresh in
                     let snapRes = model.snap(
                         startTime: newTime,
@@ -5525,6 +5526,7 @@ public final class TimelineViewController: NSViewController {
     public var onRelinkMediaItemRequested: ((MediaItem) -> Void)?
     public var onRevealInMediaPoolRequested: ((MediaItem) -> Void)?
     public var onApplyAutoDetectedOrientations: (([UUID: ClipOrientation]) -> Void)?
+    public var onTimelineGridToggleClicked: (() -> Void)?
     public var onRestoreDiscardedClips: ((Set<UUID>) -> Void)?
     public var onSelectionChanged: (() -> Void)?
     public var canStartCrossTimelineDragOutAtScreenPoint: ((NSPoint) -> Bool)?
@@ -5533,6 +5535,7 @@ public final class TimelineViewController: NSViewController {
     private let scrollView = NSScrollView()
     private let timelineScrollbar = TimelineHorizontalScrollbarView()
     private let timelineIndicatorBtn = TimelinePillButton()
+    private let timelineGridSwitchBtn = IconActionButton(toolTip: "Timeline Grid — Clicca per alternare tra Timeline classica e vista Griglia")
     private let albumModeButton = IconActionButton(toolTip: "Modalità Album (blocchi fotografici dai marcatori M video a max risoluzione, senza play)")
     private let shareButton = IconActionButton(toolTip: "Esporta Video / XML / Invia a DaVinci Resolve", isToggleMode: false)
     private let timecodeLabel = NSTextField(labelWithString: "00:00:00:00")
@@ -5973,6 +5976,16 @@ public final class TimelineViewController: NSViewController {
             self?.onTimelineIndicatorClicked()
         }
         leftStack.addArrangedSubview(timelineIndicatorBtn)
+
+        timelineGridSwitchBtn.translatesAutoresizingMaskIntoConstraints = false
+        timelineGridSwitchBtn.image = Lucide.template(.layoutGrid, size: 15)
+        timelineGridSwitchBtn.activeTintColor = .systemCyan
+        timelineGridSwitchBtn.isToggleActive = false
+        timelineGridSwitchBtn.target = self
+        timelineGridSwitchBtn.action = #selector(onTimelineGridSwitchBtnClicked)
+        timelineGridSwitchBtn.widthAnchor.constraint(equalToConstant: 24).isActive = true
+        timelineGridSwitchBtn.heightAnchor.constraint(equalToConstant: 24).isActive = true
+        leftStack.addArrangedSubview(timelineGridSwitchBtn)
 
         albumModeButton.translatesAutoresizingMaskIntoConstraints = false
         albumModeButton.image = Lucide.template(.galleryHorizontalEnd, size: 16)
@@ -6418,6 +6431,14 @@ public final class TimelineViewController: NSViewController {
 
     public func deleteSelectedMarker() -> Bool {
         canvasView.deleteSelectedMarker()
+    }
+
+    @objc private func onTimelineGridSwitchBtnClicked() {
+        onTimelineGridToggleClicked?()
+    }
+
+    public func setTimelineGridToggleActive(_ active: Bool) {
+        timelineGridSwitchBtn.isToggleActive = active
     }
 
     @objc private func onTimelineIndicatorClicked() {

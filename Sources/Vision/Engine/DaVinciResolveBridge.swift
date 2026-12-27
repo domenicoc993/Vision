@@ -111,6 +111,9 @@ public final class DaVinciResolveBridge {
         let cropRight: Double
         let cropTop: Double
         let cropBottom: Double
+        let pitch: Double
+        let yaw: Double
+        let dynamicZoomEase: Int
     }
 
     private struct DirectClipPayload: Encodable {
@@ -155,6 +158,9 @@ public final class DaVinciResolveBridge {
         let cropRight: Double
         let cropTop: Double
         let cropBottom: Double
+        let pitch: Double
+        let yaw: Double
+        let dynamicZoomEase: Int
     }
 
     private struct ScriptPayload: Encodable {
@@ -347,7 +353,10 @@ public final class DaVinciResolveBridge {
                     cropLeft: tf.cropLeft,
                     cropRight: tf.cropRight,
                     cropTop: tf.cropTop,
-                    cropBottom: tf.cropBottom
+                    cropBottom: tf.cropBottom,
+                    pitch: resolvedClip.transformPrimary.perspectivePitch,
+                    yaw: resolvedClip.transformPrimary.perspectiveYaw,
+                    dynamicZoomEase: resolvedClip.transformPrimary.dynamicZoomEnabled ? resolvedClip.transformPrimary.dynamicZoomEase : -1
                 ))
             }
         } else {
@@ -420,7 +429,10 @@ public final class DaVinciResolveBridge {
                         cropLeft: tf.cropLeft,
                         cropRight: tf.cropRight,
                         cropTop: tf.cropTop,
-                        cropBottom: tf.cropBottom
+                        cropBottom: tf.cropBottom,
+                        pitch: clip.transformPrimary.perspectivePitch,
+                        yaw: clip.transformPrimary.perspectiveYaw,
+                        dynamicZoomEase: clip.transformPrimary.dynamicZoomEnabled ? clip.transformPrimary.dynamicZoomEase : -1
                     ))
                 }
             }
@@ -488,7 +500,10 @@ public final class DaVinciResolveBridge {
                         cropLeft: 0.0,
                         cropRight: 0.0,
                         cropTop: 0.0,
-                        cropBottom: 0.0
+                        cropBottom: 0.0,
+                        pitch: 0.0,
+                        yaw: 0.0,
+                        dynamicZoomEase: -1
                     ))
                 }
             }
@@ -1096,6 +1111,18 @@ def apply_video_transform_props(tl_item, c_meta):
     rot = float(c_meta.get("rotationAngle", 0.0) or 0.0)
     if abs(rot) > 0.01:
         safe_set("RotationAngle", max(-360.0, min(360.0, rot)))
+
+    pitch = float(c_meta.get("pitch", 0.0) or 0.0)
+    yaw = float(c_meta.get("yaw", 0.0) or 0.0)
+    if abs(pitch) > 0.05:
+        safe_set("Pitch", max(-1.5, min(1.5, pitch / 15.0)))
+    if abs(yaw) > 0.05:
+        safe_set("Yaw", max(-1.5, min(1.5, yaw / 15.0)))
+
+    dz_ease = int(c_meta.get("dynamicZoomEase", -1))
+    if dz_ease in (0, 1):
+        # Best-effort Dynamic Zoom ease in DaVinci Resolve (0=Linear, 3=Ease In & Out)
+        safe_set("DynamicZoomEase", 0 if dz_ease == 0 else 3)
 
     anc_x = float(c_meta.get("anchorPointX", 0.0) or 0.0)
     anc_y = float(c_meta.get("anchorPointY", 0.0) or 0.0)

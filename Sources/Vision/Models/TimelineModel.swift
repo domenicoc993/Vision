@@ -176,6 +176,14 @@ public struct GridCageSlot {
     public let cage: RhythmicCage
     public let clip: TimelineClip?
     public let isContinuation: Bool
+    public let isAppendedTail: Bool
+
+    public init(cage: RhythmicCage, clip: TimelineClip?, isContinuation: Bool, isAppendedTail: Bool = false) {
+        self.cage = cage
+        self.clip = clip
+        self.isContinuation = isContinuation
+        self.isAppendedTail = isAppendedTail
+    }
 }
 
 public struct QuickFillMarkerSegment {
@@ -1505,9 +1513,15 @@ public final class TimelineModel {
         }
         var clips = videoTracks[trackIndex].clips
         let clampedSlot = max(0, min(clips.count, slot))
-        let insertStart: CMTime = clampedSlot == 0
+        var insertStart: CMTime = clampedSlot == 0
             ? (clips.isEmpty || isSelection ? .zero : max(.zero, clips[0].timelineStart))
             : CMTimeAdd(clips[clampedSlot - 1].timelineStart, clips[clampedSlot - 1].duration)
+        if clampedSlot == clips.count, !isSelection, let lastCageEnd = activeCageIntervals().last?.endSeconds {
+            let minTail = CMTime(seconds: lastCageEnd, preferredTimescale: 600)
+            if CMTimeCompare(insertStart, minTail) < 0 {
+                insertStart = minTail
+            }
+        }
 
         var newVideoClips: [TimelineClip] = []
         var newAudioClips: [TimelineClip] = []
@@ -1911,9 +1925,15 @@ public final class TimelineModel {
         }
         var clips = videoTracks[trackIndex].clips
         let clampedSlot = max(0, min(clips.count, slot))
-        let insertStart: CMTime = clampedSlot == 0
+        var insertStart: CMTime = clampedSlot == 0
             ? (clips.isEmpty || isSelection ? .zero : max(.zero, clips[0].timelineStart))
             : CMTimeAdd(clips[clampedSlot - 1].timelineStart, clips[clampedSlot - 1].duration)
+        if clampedSlot == clips.count, !isSelection, let lastCageEnd = activeCageIntervals().last?.endSeconds {
+            let minTail = CMTime(seconds: lastCageEnd, preferredTimescale: 600)
+            if CMTimeCompare(insertStart, minTail) < 0 {
+                insertStart = minTail
+            }
+        }
 
         var newVideoClips: [TimelineClip] = []
         var newAudioClips: [TimelineClip] = []
@@ -1971,15 +1991,27 @@ public final class TimelineModel {
         let cages = overrideCages ?? activeCageIntervals()
         guard !cages.isEmpty, trackIndex >= 0, trackIndex < videoTracks.count else { return [] }
         let trackClips = videoTracks[trackIndex].clips
-        return cages.map { cage in
+        var slots = cages.map { cage -> GridCageSlot in
             let match = trackClips.first { clip in
                 let cs = CMTimeGetSeconds(clip.timelineStart)
                 let ce = CMTimeGetSeconds(clip.timelineEnd)
                 return min(ce, cage.endSeconds) - max(cs, cage.startSeconds) > 0.02
             }
             let isCont = match.map { CMTimeGetSeconds($0.timelineStart) < cage.startSeconds - 0.02 } ?? false
-            return GridCageSlot(cage: cage, clip: match, isContinuation: isCont)
+            return GridCageSlot(cage: cage, clip: match, isContinuation: isCont, isAppendedTail: false)
         }
+        // Include any clips placed after the last rhythmic cage as extra appended grid cards.
+        if let lastCageEnd = cages.last?.endSeconds {
+            let tailClips = trackClips.filter { CMTimeGetSeconds($0.timelineStart) >= lastCageEnd - 0.02 }
+                .sorted { CMTimeCompare($0.timelineStart, $1.timelineStart) < 0 }
+            for (offset, clip) in tailClips.enumerated() {
+                let s = CMTimeGetSeconds(clip.timelineStart)
+                let e = CMTimeGetSeconds(clip.timelineEnd)
+                let tailCage = RhythmicCage(index: cages.count + offset, startSeconds: s, durationSeconds: max(0.05, e - s))
+                slots.append(GridCageSlot(cage: tailCage, clip: clip, isContinuation: false, isAppendedTail: true))
+            }
+        }
+        return slots
     }
 
     public func canDropIntoGridCages(

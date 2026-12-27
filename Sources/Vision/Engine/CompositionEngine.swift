@@ -274,6 +274,19 @@ public final class VisionLUTCompositor: NSObject, AVVideoCompositing, @unchecked
                 img = img.cropped(to: cropRect)
             }
 
+            // 1b. Prospettiva (Pitch / Yaw) in spazio upright prima del transform finale
+            if t.hasPerspective, let pFilter = CIFilter(name: "CIPerspectiveTransform") {
+                let corners = t.perspectiveCorners(for: CGSize(width: orientedW, height: orientedH))
+                pFilter.setValue(img, forKey: kCIInputImageKey)
+                pFilter.setValue(CIVector(cgPoint: corners.tl), forKey: "inputTopLeft")
+                pFilter.setValue(CIVector(cgPoint: corners.tr), forKey: "inputTopRight")
+                pFilter.setValue(CIVector(cgPoint: corners.bl), forKey: "inputBottomLeft")
+                pFilter.setValue(CIVector(cgPoint: corners.br), forKey: "inputBottomRight")
+                if let pOut = pFilter.outputImage {
+                    img = pOut.cropped(to: CGRect(x: 0, y: 0, width: orientedW, height: orientedH))
+                }
+            }
+
             // 2. Scaling base verso logicalSize
             let fitX = lw / orientedW
             let fitY = lh / orientedH
@@ -297,12 +310,18 @@ public final class VisionLUTCompositor: NSObject, AVVideoCompositing, @unchecked
             }
 
             // 3. Transform utente in spazio bottom-left (coerente con Resolve: +X destra, +Y su, +angle antiorario)
+            let autoZoom = CGFloat(t.autoZoomScaleFactor(for: CGSize(width: orientedW, height: orientedH)))
+            let segDurSec = max(0.001, CMTimeGetSeconds(CMTimeSubtract(seg.end, seg.start)))
+            let segElapsed = max(0.0, CMTimeGetSeconds(CMTimeSubtract(compTime, seg.start)))
+            let dynZoom = CGFloat(t.dynamicZoomFactor(atNormalizedProgress: segElapsed / segDurSec))
+            let combinedExtraZoom = autoZoom * dynZoom
+
             let ax = CGFloat(t.anchorX)
             let ay = CGFloat(t.anchorY)
             let px = CGFloat(t.positionX)
             let py = CGFloat(t.positionY)
-            let zx = CGFloat(t.zoomX) * (t.flipHorizontal ? -1.0 : 1.0)
-            let zy = CGFloat(t.zoomY) * (t.flipVertical ? -1.0 : 1.0)
+            let zx = CGFloat(t.zoomX) * combinedExtraZoom * (t.flipHorizontal ? -1.0 : 1.0)
+            let zy = CGFloat(t.zoomY) * combinedExtraZoom * (t.flipVertical ? -1.0 : 1.0)
             let rotRad = CGFloat(t.rotationDegrees * .pi / 180.0)
 
             var logicalT = CGAffineTransform(translationX: -orientedW * 0.5, y: -orientedH * 0.5)

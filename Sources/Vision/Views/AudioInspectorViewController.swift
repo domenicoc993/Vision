@@ -148,7 +148,6 @@ private final class InspectorNumberField: NSTextField, NSTextFieldDelegate {
 public final class AudioInspectorViewController: NSViewController, NSTextFieldDelegate {
     public enum WorkspaceMode {
         case montaggio
-        case griglia
         case colore
     }
 
@@ -346,8 +345,29 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
     private var stabRollingShutterRow: NSView?
 
     private let stabAnalyzeBtn = FlatButton(title: "Analizza Stabilizzazione")
+    private let stabPreAnalyzeBtn = FlatButton(title: "Pre-Analizza (OFF)")
     private let stabProgressBar = NSProgressIndicator()
     private let stabStatusLabel = NSTextField(wrappingLabelWithString: "")
+
+    // Perspective & Auto-Level controls (batch-capable)
+    private let perspectivePitchSlider = VisionSlider(value: 0.0, minValue: -15.0, maxValue: 15.0, defaultValue: 0.0)
+    private let perspectivePitchLabel = NSTextField(labelWithString: "0.0°")
+    private let perspectiveYawSlider = VisionSlider(value: 0.0, minValue: -15.0, maxValue: 15.0, defaultValue: 0.0)
+    private let perspectiveYawLabel = NSTextField(labelWithString: "0.0°")
+    private let perspectiveAutoZoomCheck = NSButton(checkboxWithTitle: "Auto-Zoom bordi", target: nil, action: nil)
+    private let perspectiveAutoBtn = FlatButton(title: "Auto")
+    private let perspectiveResetBtn = FlatButton(title: "")
+    private let perspectiveStatusLabel = NSTextField(labelWithString: "")
+    private var perspectiveAutoTask: Task<Void, Never>? = nil
+
+    // Dynamic Zoom controls (batch-capable)
+    private let dynamicZoomToggleBtn = FlatButton(title: "OFF")
+    private let dynamicZoomScaleSlider = VisionSlider(value: 1.08, minValue: 0.75, maxValue: 1.45, defaultValue: 1.08)
+    private let dynamicZoomScaleLabel = NSTextField(labelWithString: "+8%")
+    private let dynamicZoomSpeedSlider = VisionSlider(value: 1.0, minValue: 0.25, maxValue: 2.0, defaultValue: 1.0)
+    private let dynamicZoomSpeedLabel = NSTextField(labelWithString: "1.00×")
+    private let dynamicZoomEasePopUp = VisionDropdownButton()
+    private let dynamicZoomResetBtn = FlatButton(title: "")
 
     private let contentScroll = NSScrollView()
     private let controlsStack = NSStackView()
@@ -1692,6 +1712,8 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
            exposureSlider.isTrackingDrag || shadowsSlider.isTrackingDrag || highlightsSlider.isTrackingDrag ||
            wbTempSlider.isTrackingDrag || wbTintSlider.isTrackingDrag ||
            hsvSatSlider.isTrackingDrag || conLumSlider.isTrackingDrag || conNormSlider.isTrackingDrag ||
+           perspectivePitchSlider.isTrackingDrag || perspectiveYawSlider.isTrackingDrag ||
+           dynamicZoomScaleSlider.isTrackingDrag || dynamicZoomSpeedSlider.isTrackingDrag ||
            zoomXField.isScrubbing || zoomYField.isScrubbing ||
            posXField.isScrubbing || posYField.isScrubbing ||
            rotField.isScrubbing || anchorXField.isScrubbing || anchorYField.isScrubbing ||
@@ -3332,10 +3354,14 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
             view.widthAnchor.constraint(equalTo: cropBody.widthAnchor).isActive = true
         }
 
-        // 5) Stabilization Card
+        // 5) Perspective & Dynamic Zoom Cards
+        let perspectiveCard = makePerspectiveCard()
+        let dynamicZoomCard = makeDynamicZoomCard()
+
+        // 6) Stabilization Card
         let stabCard = makeStabilizationCard()
 
-        // 6) Propagation Card
+        // 7) Propagation Card
         let (propCard, propBody) = makeVideoCard(title: "PROPAGAZIONE TRASFORMAZIONE")
         copyTransformBtn.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
         pasteTransformBtn.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
@@ -3362,9 +3388,393 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         resetVideoTransformBtn.widthAnchor.constraint(equalTo: propBody.widthAnchor).isActive = true
         resetVideoTransformBtn.heightAnchor.constraint(equalToConstant: 22).isActive = true
 
-        for card in [hybridSlotCard, scalingCard, transformCard, cropCard, stabCard, propCard] {
+        for card in [hybridSlotCard, scalingCard, transformCard, perspectiveCard, dynamicZoomCard, cropCard, stabCard, propCard] {
             videoControlsStack.addArrangedSubview(card)
             card.widthAnchor.constraint(equalTo: videoControlsStack.widthAnchor).isActive = true
+        }
+    }
+
+    private func makePerspectiveCard() -> NSView {
+        let card = NSView()
+        card.translatesAutoresizingMaskIntoConstraints = false
+        card.wantsLayer = true
+        card.layer?.backgroundColor = NSColor(calibratedWhite: 0.12, alpha: 1.0).cgColor
+        card.layer?.borderColor = NSColor(calibratedWhite: 0.20, alpha: 1.0).cgColor
+        card.layer?.borderWidth = 1.0
+        card.layer?.cornerRadius = 6
+
+        let titleLbl = NSTextField(labelWithString: "PROSPETTIVA")
+        titleLbl.translatesAutoresizingMaskIntoConstraints = false
+        titleLbl.font = NSFont.systemFont(ofSize: 9.5, weight: .bold)
+        titleLbl.textColor = NSColor(calibratedWhite: 0.62, alpha: 1.0)
+        card.addSubview(titleLbl)
+
+        perspectiveAutoBtn.translatesAutoresizingMaskIntoConstraints = false
+        perspectiveAutoBtn.font = NSFont.systemFont(ofSize: 9.5, weight: .bold)
+        perspectiveAutoBtn.toolTip = "Auto-livellamento su primo frame (linee verticali/orizzontali + rotazione) su tutte le clip selezionate"
+        perspectiveAutoBtn.target = self
+        perspectiveAutoBtn.action = #selector(onPerspectiveAutoClicked)
+        card.addSubview(perspectiveAutoBtn)
+
+        perspectiveResetBtn.translatesAutoresizingMaskIntoConstraints = false
+        styleResetIconButton(perspectiveResetBtn, toolTip: "Ripristina Pitch/Yaw")
+        perspectiveResetBtn.target = self
+        perspectiveResetBtn.action = #selector(onPerspectiveResetClicked)
+        card.addSubview(perspectiveResetBtn)
+
+        let pLbl = NSTextField(labelWithString: "Pitch")
+        pLbl.translatesAutoresizingMaskIntoConstraints = false
+        pLbl.font = NSFont.systemFont(ofSize: 9.5, weight: .medium)
+        pLbl.textColor = NSColor(calibratedWhite: 0.68, alpha: 1.0)
+        card.addSubview(pLbl)
+
+        perspectivePitchSlider.translatesAutoresizingMaskIntoConstraints = false
+        perspectivePitchSlider.isContinuous = true
+        perspectivePitchSlider.isBipolar = true
+        perspectivePitchSlider.target = self
+        perspectivePitchSlider.action = #selector(onPerspectivePitchChanged(_:))
+        perspectivePitchSlider.onDragEnded = { [weak self] in
+            self?.commitPerspectiveSliderEnd("Prospettiva Pitch")
+        }
+        perspectivePitchSlider.onDoubleClickReset = { [weak self] _ in
+            self?.commitPerspectiveSliderEnd("Ripristina Pitch")
+        }
+        card.addSubview(perspectivePitchSlider)
+
+        perspectivePitchLabel.translatesAutoresizingMaskIntoConstraints = false
+        perspectivePitchLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .semibold)
+        perspectivePitchLabel.alignment = .right
+        card.addSubview(perspectivePitchLabel)
+
+        let yLbl = NSTextField(labelWithString: "Yaw")
+        yLbl.translatesAutoresizingMaskIntoConstraints = false
+        yLbl.font = NSFont.systemFont(ofSize: 9.5, weight: .medium)
+        yLbl.textColor = NSColor(calibratedWhite: 0.68, alpha: 1.0)
+        card.addSubview(yLbl)
+
+        perspectiveYawSlider.translatesAutoresizingMaskIntoConstraints = false
+        perspectiveYawSlider.isContinuous = true
+        perspectiveYawSlider.isBipolar = true
+        perspectiveYawSlider.target = self
+        perspectiveYawSlider.action = #selector(onPerspectiveYawChanged(_:))
+        perspectiveYawSlider.onDragEnded = { [weak self] in
+            self?.commitPerspectiveSliderEnd("Prospettiva Yaw")
+        }
+        perspectiveYawSlider.onDoubleClickReset = { [weak self] _ in
+            self?.commitPerspectiveSliderEnd("Ripristina Yaw")
+        }
+        card.addSubview(perspectiveYawSlider)
+
+        perspectiveYawLabel.translatesAutoresizingMaskIntoConstraints = false
+        perspectiveYawLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .semibold)
+        perspectiveYawLabel.alignment = .right
+        card.addSubview(perspectiveYawLabel)
+
+        perspectiveAutoZoomCheck.translatesAutoresizingMaskIntoConstraints = false
+        perspectiveAutoZoomCheck.font = NSFont.systemFont(ofSize: 9.5, weight: .medium)
+        perspectiveAutoZoomCheck.target = self
+        perspectiveAutoZoomCheck.action = #selector(onPerspectiveAutoZoomToggled)
+        card.addSubview(perspectiveAutoZoomCheck)
+
+        perspectiveStatusLabel.translatesAutoresizingMaskIntoConstraints = false
+        perspectiveStatusLabel.font = NSFont.systemFont(ofSize: 9.0, weight: .regular)
+        perspectiveStatusLabel.textColor = NSColor(calibratedWhite: 0.56, alpha: 1.0)
+        perspectiveStatusLabel.lineBreakMode = .byTruncatingMiddle
+        card.addSubview(perspectiveStatusLabel)
+
+        NSLayoutConstraint.activate([
+            titleLbl.topAnchor.constraint(equalTo: card.topAnchor, constant: 8),
+            titleLbl.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
+
+            perspectiveResetBtn.centerYAnchor.constraint(equalTo: titleLbl.centerYAnchor),
+            perspectiveResetBtn.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -6),
+            perspectiveResetBtn.widthAnchor.constraint(equalToConstant: 20),
+            perspectiveResetBtn.heightAnchor.constraint(equalToConstant: 18),
+
+            perspectiveAutoBtn.centerYAnchor.constraint(equalTo: titleLbl.centerYAnchor),
+            perspectiveAutoBtn.trailingAnchor.constraint(equalTo: perspectiveResetBtn.leadingAnchor, constant: -4),
+            perspectiveAutoBtn.widthAnchor.constraint(equalToConstant: 44),
+            perspectiveAutoBtn.heightAnchor.constraint(equalToConstant: 18),
+
+            pLbl.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
+            pLbl.centerYAnchor.constraint(equalTo: perspectivePitchSlider.centerYAnchor),
+            pLbl.widthAnchor.constraint(equalToConstant: 32),
+
+            perspectivePitchSlider.topAnchor.constraint(equalTo: titleLbl.bottomAnchor, constant: 8),
+            perspectivePitchSlider.leadingAnchor.constraint(equalTo: pLbl.trailingAnchor, constant: 4),
+            perspectivePitchSlider.trailingAnchor.constraint(equalTo: perspectivePitchLabel.leadingAnchor, constant: -4),
+            perspectivePitchSlider.heightAnchor.constraint(equalToConstant: 16),
+
+            perspectivePitchLabel.centerYAnchor.constraint(equalTo: perspectivePitchSlider.centerYAnchor),
+            perspectivePitchLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
+            perspectivePitchLabel.widthAnchor.constraint(equalToConstant: 34),
+
+            yLbl.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
+            yLbl.centerYAnchor.constraint(equalTo: perspectiveYawSlider.centerYAnchor),
+            yLbl.widthAnchor.constraint(equalToConstant: 32),
+
+            perspectiveYawSlider.topAnchor.constraint(equalTo: perspectivePitchSlider.bottomAnchor, constant: 6),
+            perspectiveYawSlider.leadingAnchor.constraint(equalTo: yLbl.trailingAnchor, constant: 4),
+            perspectiveYawSlider.trailingAnchor.constraint(equalTo: perspectiveYawLabel.leadingAnchor, constant: -4),
+            perspectiveYawSlider.heightAnchor.constraint(equalToConstant: 16),
+
+            perspectiveYawLabel.centerYAnchor.constraint(equalTo: perspectiveYawSlider.centerYAnchor),
+            perspectiveYawLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
+            perspectiveYawLabel.widthAnchor.constraint(equalToConstant: 34),
+
+            perspectiveAutoZoomCheck.topAnchor.constraint(equalTo: perspectiveYawSlider.bottomAnchor, constant: 6),
+            perspectiveAutoZoomCheck.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
+
+            perspectiveStatusLabel.centerYAnchor.constraint(equalTo: perspectiveAutoZoomCheck.centerYAnchor),
+            perspectiveStatusLabel.leadingAnchor.constraint(equalTo: perspectiveAutoZoomCheck.trailingAnchor, constant: 6),
+            perspectiveStatusLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
+            perspectiveAutoZoomCheck.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -8)
+        ])
+
+        return card
+    }
+
+    private func makeDynamicZoomCard() -> NSView {
+        let card = NSView()
+        card.translatesAutoresizingMaskIntoConstraints = false
+        card.wantsLayer = true
+        card.layer?.backgroundColor = NSColor(calibratedWhite: 0.12, alpha: 1.0).cgColor
+        card.layer?.borderColor = NSColor(calibratedWhite: 0.20, alpha: 1.0).cgColor
+        card.layer?.borderWidth = 1.0
+        card.layer?.cornerRadius = 6
+
+        let titleLbl = NSTextField(labelWithString: "DYNAMIC ZOOM")
+        titleLbl.translatesAutoresizingMaskIntoConstraints = false
+        titleLbl.font = NSFont.systemFont(ofSize: 9.5, weight: .bold)
+        titleLbl.textColor = NSColor(calibratedWhite: 0.62, alpha: 1.0)
+        card.addSubview(titleLbl)
+
+        dynamicZoomToggleBtn.translatesAutoresizingMaskIntoConstraints = false
+        dynamicZoomToggleBtn.font = NSFont.systemFont(ofSize: 9.5, weight: .bold)
+        dynamicZoomToggleBtn.activeTintColor = .systemCyan
+        dynamicZoomToggleBtn.target = self
+        dynamicZoomToggleBtn.action = #selector(onDynamicZoomToggleClicked)
+        card.addSubview(dynamicZoomToggleBtn)
+
+        dynamicZoomResetBtn.translatesAutoresizingMaskIntoConstraints = false
+        styleResetIconButton(dynamicZoomResetBtn, toolTip: "Ripristina Dynamic Zoom")
+        dynamicZoomResetBtn.target = self
+        dynamicZoomResetBtn.action = #selector(onDynamicZoomResetClicked)
+        card.addSubview(dynamicZoomResetBtn)
+
+        let zLbl = NSTextField(labelWithString: "Zoom")
+        zLbl.translatesAutoresizingMaskIntoConstraints = false
+        zLbl.font = NSFont.systemFont(ofSize: 9.5, weight: .medium)
+        zLbl.textColor = NSColor(calibratedWhite: 0.68, alpha: 1.0)
+        card.addSubview(zLbl)
+
+        dynamicZoomScaleSlider.translatesAutoresizingMaskIntoConstraints = false
+        dynamicZoomScaleSlider.isContinuous = true
+        dynamicZoomScaleSlider.isBipolar = false
+        dynamicZoomScaleSlider.toolTip = "Zoom finale (>1.00 = Zoom In, <1.00 = Zoom Out)"
+        dynamicZoomScaleSlider.target = self
+        dynamicZoomScaleSlider.action = #selector(onDynamicZoomScaleChanged(_:))
+        dynamicZoomScaleSlider.onDragEnded = { [weak self] in
+            self?.commitPerspectiveSliderEnd("Dynamic Zoom")
+        }
+        card.addSubview(dynamicZoomScaleSlider)
+
+        dynamicZoomScaleLabel.translatesAutoresizingMaskIntoConstraints = false
+        dynamicZoomScaleLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .semibold)
+        dynamicZoomScaleLabel.alignment = .right
+        card.addSubview(dynamicZoomScaleLabel)
+
+        let sLbl = NSTextField(labelWithString: "Vel.")
+        sLbl.translatesAutoresizingMaskIntoConstraints = false
+        sLbl.font = NSFont.systemFont(ofSize: 9.5, weight: .medium)
+        sLbl.textColor = NSColor(calibratedWhite: 0.68, alpha: 1.0)
+        card.addSubview(sLbl)
+
+        dynamicZoomSpeedSlider.translatesAutoresizingMaskIntoConstraints = false
+        dynamicZoomSpeedSlider.isContinuous = true
+        dynamicZoomSpeedSlider.toolTip = "Velocità/progressione del Dynamic Zoom sulla durata della clip"
+        dynamicZoomSpeedSlider.target = self
+        dynamicZoomSpeedSlider.action = #selector(onDynamicZoomSpeedChanged(_:))
+        dynamicZoomSpeedSlider.onDragEnded = { [weak self] in
+            self?.commitPerspectiveSliderEnd("Velocità Dynamic Zoom")
+        }
+        card.addSubview(dynamicZoomSpeedSlider)
+
+        dynamicZoomSpeedLabel.translatesAutoresizingMaskIntoConstraints = false
+        dynamicZoomSpeedLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .semibold)
+        dynamicZoomSpeedLabel.alignment = .right
+        card.addSubview(dynamicZoomSpeedLabel)
+
+        let eLbl = NSTextField(labelWithString: "Curva")
+        eLbl.translatesAutoresizingMaskIntoConstraints = false
+        eLbl.font = NSFont.systemFont(ofSize: 9.5, weight: .medium)
+        eLbl.textColor = NSColor(calibratedWhite: 0.68, alpha: 1.0)
+        card.addSubview(eLbl)
+
+        dynamicZoomEasePopUp.translatesAutoresizingMaskIntoConstraints = false
+        dynamicZoomEasePopUp.setItems(["Lineare", "Morbida (Ease)"])
+        dynamicZoomEasePopUp.target = self
+        dynamicZoomEasePopUp.action = #selector(onDynamicZoomEaseChanged)
+        card.addSubview(dynamicZoomEasePopUp)
+
+        NSLayoutConstraint.activate([
+            titleLbl.topAnchor.constraint(equalTo: card.topAnchor, constant: 8),
+            titleLbl.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
+
+            dynamicZoomResetBtn.centerYAnchor.constraint(equalTo: titleLbl.centerYAnchor),
+            dynamicZoomResetBtn.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -6),
+            dynamicZoomResetBtn.widthAnchor.constraint(equalToConstant: 20),
+            dynamicZoomResetBtn.heightAnchor.constraint(equalToConstant: 18),
+
+            dynamicZoomToggleBtn.centerYAnchor.constraint(equalTo: titleLbl.centerYAnchor),
+            dynamicZoomToggleBtn.trailingAnchor.constraint(equalTo: dynamicZoomResetBtn.leadingAnchor, constant: -4),
+            dynamicZoomToggleBtn.widthAnchor.constraint(equalToConstant: 42),
+            dynamicZoomToggleBtn.heightAnchor.constraint(equalToConstant: 18),
+
+            zLbl.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
+            zLbl.centerYAnchor.constraint(equalTo: dynamicZoomScaleSlider.centerYAnchor),
+            zLbl.widthAnchor.constraint(equalToConstant: 36),
+
+            dynamicZoomScaleSlider.topAnchor.constraint(equalTo: titleLbl.bottomAnchor, constant: 8),
+            dynamicZoomScaleSlider.leadingAnchor.constraint(equalTo: zLbl.trailingAnchor, constant: 4),
+            dynamicZoomScaleSlider.trailingAnchor.constraint(equalTo: dynamicZoomScaleLabel.leadingAnchor, constant: -4),
+            dynamicZoomScaleSlider.heightAnchor.constraint(equalToConstant: 16),
+
+            dynamicZoomScaleLabel.centerYAnchor.constraint(equalTo: dynamicZoomScaleSlider.centerYAnchor),
+            dynamicZoomScaleLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
+            dynamicZoomScaleLabel.widthAnchor.constraint(equalToConstant: 34),
+
+            sLbl.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
+            sLbl.centerYAnchor.constraint(equalTo: dynamicZoomSpeedSlider.centerYAnchor),
+            sLbl.widthAnchor.constraint(equalToConstant: 36),
+
+            dynamicZoomSpeedSlider.topAnchor.constraint(equalTo: dynamicZoomScaleSlider.bottomAnchor, constant: 6),
+            dynamicZoomSpeedSlider.leadingAnchor.constraint(equalTo: sLbl.trailingAnchor, constant: 4),
+            dynamicZoomSpeedSlider.trailingAnchor.constraint(equalTo: dynamicZoomSpeedLabel.leadingAnchor, constant: -4),
+            dynamicZoomSpeedSlider.heightAnchor.constraint(equalToConstant: 16),
+
+            dynamicZoomSpeedLabel.centerYAnchor.constraint(equalTo: dynamicZoomSpeedSlider.centerYAnchor),
+            dynamicZoomSpeedLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
+            dynamicZoomSpeedLabel.widthAnchor.constraint(equalToConstant: 34),
+
+            eLbl.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
+            eLbl.centerYAnchor.constraint(equalTo: dynamicZoomEasePopUp.centerYAnchor),
+            eLbl.widthAnchor.constraint(equalToConstant: 36),
+
+            dynamicZoomEasePopUp.topAnchor.constraint(equalTo: dynamicZoomSpeedSlider.bottomAnchor, constant: 6),
+            dynamicZoomEasePopUp.leadingAnchor.constraint(equalTo: eLbl.trailingAnchor, constant: 4),
+            dynamicZoomEasePopUp.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
+            dynamicZoomEasePopUp.heightAnchor.constraint(equalToConstant: 20),
+            dynamicZoomEasePopUp.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -8)
+        ])
+
+        return card
+    }
+
+    private func commitPerspectiveSliderEnd(_ title: String) {
+        guard !isRefreshingUI, !activeTargetVideoClipIds.isEmpty else { return }
+        onLiveTransformPreviewChanged?(activeTargetVideoClipIds, currentVideoSlot)
+        (onCommittedTransformEdit ?? onCommittedEdit)?(title)
+    }
+
+    @objc private func onPerspectivePitchChanged(_ sender: VisionSlider) {
+        mutateVideoTransformLive { $0.perspectivePitch = sender.doubleValue }
+    }
+
+    @objc private func onPerspectiveYawChanged(_ sender: VisionSlider) {
+        mutateVideoTransformLive { $0.perspectiveYaw = sender.doubleValue }
+    }
+
+    @objc private func onPerspectiveAutoZoomToggled() {
+        let on = perspectiveAutoZoomCheck.state == .on
+        mutateAndCommitVideoTransform(title: on ? "Attiva Auto-Zoom Prospettiva" : "Disattiva Auto-Zoom Prospettiva") {
+            $0.autoPerspectiveZoom = on
+        }
+    }
+
+    @objc private func onPerspectiveResetClicked() {
+        mutateAndCommitVideoTransform(title: "Ripristina Prospettiva") {
+            $0.perspectivePitch = 0.0
+            $0.perspectiveYaw = 0.0
+        }
+    }
+
+    @objc private func onPerspectiveAutoClicked() {
+        guard perspectiveAutoTask == nil, let model = timelineModel else { return }
+        let clips = model.resolvedInspectorVideoClips(playhead: currentPlayheadProvider?())
+        guard !clips.isEmpty else { return }
+        let slot = currentVideoSlot
+        perspectiveAutoBtn.isEnabled = false
+        perspectiveStatusLabel.stringValue = "Analisi 0/\(clips.count)..."
+        perspectiveStatusLabel.textColor = .systemCyan
+
+        perspectiveAutoTask = Task.detached(priority: .userInitiated) { [weak self] in
+            let suggestions = await PerspectiveAutoLevelEngine.analyzeBatch(clips: clips) { cur, total, _ in
+                DispatchQueue.main.async {
+                    self?.perspectiveStatusLabel.stringValue = "\(cur)/\(total)..."
+                }
+            }
+            await MainActor.run {
+                guard let self = self else { return }
+                self.perspectiveAutoTask = nil
+                self.perspectiveAutoBtn.isEnabled = true
+                var changedIds: [UUID] = []
+                for s in suggestions where s.confidence >= 0.12 {
+                    let changed = model.setVideoTransform(clipIds: [s.clipId], slot: slot, notify: false) {
+                        $0.rotationDegrees = s.rotationDegrees
+                        $0.perspectivePitch = s.perspectivePitch
+                        $0.perspectiveYaw = s.perspectiveYaw
+                        $0.autoPerspectiveZoom = true
+                    }
+                    if changed { changedIds.append(s.clipId) }
+                }
+                if !changedIds.isEmpty {
+                    model.onModelChanged?()
+                    self.onLiveTransformPreviewChanged?(changedIds, slot)
+                    self.refreshFromModel()
+                    (self.onCommittedTransformEdit ?? self.onCommittedEdit)?("Auto-Prospettiva (\(changedIds.count) clip)")
+                }
+                self.perspectiveStatusLabel.textColor = changedIds.isEmpty ? .systemOrange : .systemGreen
+                self.perspectiveStatusLabel.stringValue = changedIds.isEmpty ? "Già dritte" : "OK (\(changedIds.count))"
+            }
+        }
+    }
+
+    @objc private func onDynamicZoomToggleClicked() {
+        guard let model = timelineModel, !activeTargetVideoClipIds.isEmpty else { return }
+        let first = model.resolvedInspectorVideoClips(playhead: currentPlayheadProvider?()).first
+        let cur = first.map { model.resolvedTransform(for: $0, slot: currentVideoSlot).dynamicZoomEnabled } ?? false
+        mutateAndCommitVideoTransform(title: !cur ? "Attiva Dynamic Zoom" : "Disattiva Dynamic Zoom") {
+            $0.dynamicZoomEnabled = !cur
+        }
+    }
+
+    @objc private func onDynamicZoomScaleChanged(_ sender: VisionSlider) {
+        let v = sender.doubleValue
+        mutateVideoTransformLive {
+            $0.dynamicZoomEnabled = true
+            $0.dynamicZoomScale = v
+        }
+    }
+
+    @objc private func onDynamicZoomSpeedChanged(_ sender: VisionSlider) {
+        let v = sender.doubleValue
+        mutateVideoTransformLive { $0.dynamicZoomSpeed = v }
+    }
+
+    @objc private func onDynamicZoomEaseChanged() {
+        let ease = dynamicZoomEasePopUp.selectedIndex == 0 ? 0 : 1
+        mutateAndCommitVideoTransform(title: "Curva Dynamic Zoom") {
+            $0.dynamicZoomEase = ease
+        }
+    }
+
+    @objc private func onDynamicZoomResetClicked() {
+        mutateAndCommitVideoTransform(title: "Ripristina Dynamic Zoom") {
+            $0.dynamicZoomEnabled = false
+            $0.dynamicZoomScale = 1.08
+            $0.dynamicZoomSpeed = 1.0
+            $0.dynamicZoomEase = 1
         }
     }
 
@@ -3380,6 +3790,25 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         if !cropRightField.isScrubbing { cropRightField.value = t.cropRight }
         if !cropTopField.isScrubbing { cropTopField.value = t.cropTop }
         if !cropBottomField.isScrubbing { cropBottomField.value = t.cropBottom }
+
+        if !perspectivePitchSlider.isTrackingDrag { perspectivePitchSlider.doubleValue = t.perspectivePitch }
+        perspectivePitchLabel.stringValue = String(format: "%+.1f°", t.perspectivePitch)
+        perspectivePitchLabel.textColor = abs(t.perspectivePitch) > 0.05 ? .systemCyan : .white
+        if !perspectiveYawSlider.isTrackingDrag { perspectiveYawSlider.doubleValue = t.perspectiveYaw }
+        perspectiveYawLabel.stringValue = String(format: "%+.1f°", t.perspectiveYaw)
+        perspectiveYawLabel.textColor = abs(t.perspectiveYaw) > 0.05 ? .systemCyan : .white
+        perspectiveAutoZoomCheck.state = t.autoPerspectiveZoom ? .on : .off
+
+        dynamicZoomToggleBtn.title = t.dynamicZoomEnabled ? "ON" : "OFF"
+        dynamicZoomToggleBtn.isAccentActive = t.dynamicZoomEnabled
+        if !dynamicZoomScaleSlider.isTrackingDrag { dynamicZoomScaleSlider.doubleValue = t.dynamicZoomScale }
+        let dzPct = (t.dynamicZoomScale - 1.0) * 100.0
+        dynamicZoomScaleLabel.stringValue = String(format: "%+.0f%%", dzPct)
+        dynamicZoomScaleLabel.textColor = t.dynamicZoomEnabled ? .systemCyan : .white
+        if !dynamicZoomSpeedSlider.isTrackingDrag { dynamicZoomSpeedSlider.doubleValue = t.dynamicZoomSpeed }
+        dynamicZoomSpeedLabel.stringValue = String(format: "%.2f×", t.dynamicZoomSpeed)
+        dynamicZoomSpeedLabel.textColor = abs(t.dynamicZoomSpeed - 1.0) > 0.02 ? .systemCyan : .white
+        dynamicZoomEasePopUp.selectItem(at: t.dynamicZoomEase == 0 ? 0 : 1)
     }
 
     private func updateTransformClipboardButtons() {
@@ -3739,6 +4168,18 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         stabAnalyzeBtn.target = self
         stabAnalyzeBtn.action = #selector(onStabAnalyzeClicked)
 
+        stabPreAnalyzeBtn.translatesAutoresizingMaskIntoConstraints = false
+        stabPreAnalyzeBtn.font = NSFont.systemFont(ofSize: 10.0, weight: .semibold)
+        stabPreAnalyzeBtn.toolTip = "Scansiona in batch le clip selezionate lasciando la stabilizzazione DISATTIVATA: potrai attivarla istantaneamente dopo senza riscansionare"
+        stabPreAnalyzeBtn.target = self
+        stabPreAnalyzeBtn.action = #selector(onStabPreAnalyzeClicked)
+
+        let stabBtnRow = NSStackView(views: [stabAnalyzeBtn, stabPreAnalyzeBtn])
+        stabBtnRow.translatesAutoresizingMaskIntoConstraints = false
+        stabBtnRow.orientation = .horizontal
+        stabBtnRow.distribution = .fillEqually
+        stabBtnRow.spacing = 6
+
         stabProgressBar.translatesAutoresizingMaskIntoConstraints = false
         stabProgressBar.style = .bar
         stabProgressBar.isIndeterminate = false
@@ -3752,12 +4193,12 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         stabStatusLabel.textColor = NSColor(calibratedWhite: 0.56, alpha: 1.0)
         stabStatusLabel.maximumNumberOfLines = 2
 
-        for v in [modeRow, cropRatioRow, smoothRow, strengthRow, rsRow, flagRow, stabAnalyzeBtn, stabProgressBar, stabStatusLabel] {
+        for v in [modeRow, cropRatioRow, smoothRow, strengthRow, rsRow, flagRow, stabBtnRow, stabProgressBar, stabStatusLabel] {
             body.addArrangedSubview(v)
             v.widthAnchor.constraint(equalTo: body.widthAnchor).isActive = true
         }
         flagRow.heightAnchor.constraint(equalToConstant: 22).isActive = true
-        stabAnalyzeBtn.heightAnchor.constraint(equalToConstant: 24).isActive = true
+        stabBtnRow.heightAnchor.constraint(equalToConstant: 24).isActive = true
 
         NSLayoutConstraint.activate([
             titleLbl.topAnchor.constraint(equalTo: card.topAnchor, constant: 8),
@@ -4031,5 +4472,16 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
             VideoStabilizationEngine.shared.analyzeClip(clip, forceRecompute: allReady)
         }
         refreshFromModel()
+    }
+
+    @objc private func onStabPreAnalyzeClicked() {
+        guard let model = timelineModel, !activeTargetVideoClipIds.isEmpty else { return }
+        let clips = model.resolvedInspectorVideoClips(playhead: currentPlayheadProvider?())
+        guard !clips.isEmpty else { return }
+        let res = VideoStabilizationEngine.shared.preanalyzeClips(clips)
+        stabStatusLabel.textColor = .systemCyan
+        stabStatusLabel.stringValue = "Pre-analisi: \(res.queued) in coda, \(res.alreadyCached) già pronte (OFF)."
+        DebugLogger.shared.log(stabStatusLabel.stringValue, level: .info)
+        refreshStabilizationStatusUI()
     }
 }

@@ -250,6 +250,64 @@ public final class VideoStabilizationEngine: @unchecked Sendable {
 
     // MARK: - Background Analysis & Export Pre-Warm
 
+    /// Pre-analizza in batch una lista di clip mantenendo `stabilization.isEnabled` invariato (disattivato):
+    /// così l'utente potrà attivarla istantaneamente in seguito senza attendere una nuova scansione.
+    @discardableResult
+    public func preanalyzeClips(_ clips: [TimelineClip]) -> (queued: Int, alreadyCached: Int) {
+        var queued = 0
+        var alreadyCached = 0
+        for clip in clips where clip.mediaType == .video && !clip.isOrphan {
+            let url = sourceVideoURL(for: clip)
+            guard FileManager.default.fileExists(atPath: url.path),
+                  let fp = sourceFingerprint(for: url) else {
+                continue
+            }
+            let key = makeJobKey(for: clip, fingerprint: fp)
+            let sIn = max(0.0, CMTimeGetSeconds(clip.sourceIn))
+            let sOut = max(sIn, CMTimeGetSeconds(clip.sourceOut))
+            if findCoveringTrack(fingerprint: fp, startSec: sIn, endSec: sOut, orientationKey: key.orientationKey) != nil {
+                alreadyCached += 1
+            } else {
+                enqueueSerialJob(
+                    key: key,
+                    sourceURL: url,
+                    orientationRadians: clip.orientation.radians,
+                    clipName: clip.mediaItem.name,
+                    forceRecompute: false
+                )
+                queued += 1
+            }
+        }
+        return (queued, alreadyCached)
+    }
+
+    /// Dopo un trim/slip/allungamento: se una clip ha già un file `.vstab` in cache (o la stabilizzazione attiva)
+    /// ma il nuovo intervallo `[sourceIn, sourceOut]` esce dalla porzione già analizzata, avvia l'analisi in background.
+    public func ensureCacheExtendedForEditedClips(_ clips: [TimelineClip]) {
+        for clip in clips where clip.mediaType == .video && !clip.isOrphan {
+            let url = sourceVideoURL(for: clip)
+            guard FileManager.default.fileExists(atPath: url.path),
+                  let fp = sourceFingerprint(for: url) else { continue }
+            lock.lock()
+            let hasAnyCachedFile = !(diskIndex[fp] ?? []).isEmpty
+            lock.unlock()
+            guard clip.stabilization.isEnabled || hasAnyCachedFile else { continue }
+
+            let key = makeJobKey(for: clip, fingerprint: fp)
+            let sIn = max(0.0, CMTimeGetSeconds(clip.sourceIn))
+            let sOut = max(sIn, CMTimeGetSeconds(clip.sourceOut))
+            if findCoveringTrack(fingerprint: fp, startSec: sIn, endSec: sOut, orientationKey: key.orientationKey) == nil {
+                enqueueSerialJob(
+                    key: key,
+                    sourceURL: url,
+                    orientationRadians: clip.orientation.radians,
+                    clipName: clip.mediaItem.name,
+                    forceRecompute: false
+                )
+            }
+        }
+    }
+
     public func analyzeClip(_ clip: TimelineClip, forceRecompute: Bool = false) {
         let url = sourceVideoURL(for: clip)
         guard FileManager.default.fileExists(atPath: url.path),

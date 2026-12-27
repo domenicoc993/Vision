@@ -72,6 +72,7 @@ public final class TimelineGridView: NSView, NSDraggingSource {
     }
     private var activeCageDropIndex: Int? = nil
     private var activeCageDropBlocked: Bool = false
+    private var activeCageAppendDrop: Bool = false
 
     private var thumbObserver: Any?
     private var selectionObserver: Any?
@@ -473,7 +474,11 @@ public final class TimelineGridView: NSView, NSDraggingSource {
                 } else if let clip = slot.clip {
                     let isSelected = selectedIds.contains(clip.id)
                     drawCard(clip: clip, frame: frame, sequenceNum: slot.cage.index + 1, isSelected: isSelected, alpha: 1.0, ctx: ctx)
-                    drawCageNumberBadge(cage: slot.cage, clip: clip, isContinuation: slot.isContinuation, in: frame, ctx: ctx)
+                    if slot.isAppendedTail {
+                        drawCageStatusPill(text: "+ Coda", color: .systemCyan, frame: frame, ctx: ctx)
+                    } else {
+                        drawCageNumberBadge(cage: slot.cage, clip: clip, isContinuation: slot.isContinuation, in: frame, ctx: ctx)
+                    }
                 } else {
                     let isHighlighted = (isDragging || isExternalDragOver) && activeCageDropIndex == idx
                     let isBlocked = isHighlighted && activeCageDropBlocked
@@ -487,6 +492,14 @@ public final class TimelineGridView: NSView, NSDraggingSource {
                     warnPath.stroke()
                     drawCageStatusPill(text: "Occupata", color: .systemRed, frame: frame, ctx: ctx)
                 }
+            }
+
+            if isExternalDragOver && activeCageAppendDrop, let lastFrame = cardFrames.last {
+                let beamX = min(bounds.maxX - 4, lastFrame.maxX + spacing * 0.5)
+                let beamRect = NSRect(x: beamX - 2, y: lastFrame.minY, width: 4, height: lastFrame.height)
+                ctx.setFillColor(NSColor.systemCyan.cgColor)
+                let path = NSBezierPath(roundedRect: beamRect, xRadius: 2, yRadius: 2)
+                path.fill()
             }
 
             if isDragging, let idx = draggedIndex, idx < cachedCageSlots.count, let clip = cachedCageSlots[idx].clip {
@@ -1815,7 +1828,10 @@ public final class TimelineGridView: NSView, NSDraggingSource {
 
         if isShowingCageGrid {
             activeInsertionSlot = nil
-            if let cageIdx = cageSlotIndex(at: localPt), cageIdx < cachedCageSlots.count {
+            if let cageIdx = cageSlotIndex(at: localPt),
+               cageIdx < cachedCageSlots.count,
+               !cachedCageSlots[cageIdx].isAppendedTail {
+                activeCageAppendDrop = false
                 activeCageDropIndex = cageIdx
                 let count = max(1, externalDropItemCount(from: pboard))
                 let allowed = timelineModel?.canDropIntoGridCages(count: count, startingAtCageIndex: cageIdx, trackIndex: selectedTrackIndex) ?? false
@@ -1823,14 +1839,17 @@ public final class TimelineGridView: NSView, NSDraggingSource {
                 needsDisplay = true
                 return allowed
             } else {
+                // Empty space (or after the last rhythmic cage): always allow append!
                 activeCageDropIndex = nil
                 activeCageDropBlocked = false
+                activeCageAppendDrop = true
                 needsDisplay = true
-                return false
+                return true
             }
         } else {
             activeCageDropIndex = nil
             activeCageDropBlocked = false
+            activeCageAppendDrop = false
             activeInsertionSlot = findInsertionSlot(at: localPt, sourceIndex: -1)
             needsDisplay = true
             return true
@@ -1846,17 +1865,50 @@ public final class TimelineGridView: NSView, NSDraggingSource {
             activeInsertionSlot = nil
             activeCageDropIndex = nil
             activeCageDropBlocked = false
+            activeCageAppendDrop = false
             needsDisplay = true
             return false
         }
 
         if isShowingCageGrid {
             let cageIdx = cageSlotIndex(at: localPt)
+            let isTailOrEmpty = activeCageAppendDrop || cageIdx == nil || (cageIdx! < cachedCageSlots.count && cachedCageSlots[cageIdx!].isAppendedTail)
             isExternalDragOver = false
             activeInsertionSlot = nil
             activeCageDropIndex = nil
             activeCageDropBlocked = false
+            activeCageAppendDrop = false
             needsDisplay = true
+
+            if isTailOrEmpty {
+                let appendSlot = currentClips.count
+                if !segs.isEmpty {
+                    onDropSegmentsAtSlot?(segs, appendSlot, selectedTrackIndex)
+                    return true
+                }
+                if let selIdStr = pboard.string(forType: kSelectionPasteboardType), let selId = UUID(uuidString: selIdStr) {
+                    onDropSelectionAtSlot?(selId, appendSlot, selectedTrackIndex)
+                    return true
+                }
+                var mediaIds: [UUID] = []
+                if let pbItems = pboard.pasteboardItems {
+                    for item in pbItems {
+                        if let str = item.string(forType: kMediaItemPasteboardType), let uuid = UUID(uuidString: str) {
+                            mediaIds.append(uuid)
+                        }
+                    }
+                }
+                if !mediaIds.isEmpty {
+                    onDropMediaIdsAtSlot?(mediaIds, appendSlot, selectedTrackIndex)
+                    return true
+                }
+                let urls = MediaPoolViewController.extractFileURLs(from: pboard)
+                if !urls.isEmpty {
+                    onDropURLsAtSlot?(urls, appendSlot, selectedTrackIndex)
+                    return true
+                }
+                return false
+            }
 
             guard let targetCageIdx = cageIdx, targetCageIdx < cachedCageSlots.count else { return false }
             let count = max(1, externalDropItemCount(from: pboard))
