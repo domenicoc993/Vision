@@ -3949,6 +3949,76 @@ public final class TimelineModel {
         )
     }
 
+    /// Applica uno shift relativo (`delta`) sopra il grade di partenza (`baseGrades`) di ciascuna clip,
+    /// preservando il bilanciamento relativo tra clip diverse (es. `0 / +1 / -1` + `Δ +1` → `+1 / +2 / 0`).
+    @discardableResult
+    public func applyColorGradeDelta(
+        baseGrades: [UUID: ClipColorGrade],
+        exposureDelta: Double = 0.0,
+        shadowsDelta: Double = 0.0,
+        highlightsDelta: Double = 0.0,
+        wbTempDelta: Double = 0.0,
+        wbTintDelta: Double = 0.0,
+        contrastLumDelta: Double = 0.0,
+        contrastNormDelta: Double = 0.0,
+        hsvSatDelta: Double = 0.0,
+        notify: Bool = true
+    ) -> Bool {
+        guard !baseGrades.isEmpty else { return false }
+        var changed = false
+        for tIdx in 0..<videoTracks.count where !videoTracks[tIdx].isLocked {
+            for cIdx in 0..<videoTracks[tIdx].clips.count {
+                let id = videoTracks[tIdx].clips[cIdx].id
+                guard let base = baseGrades[id] else { continue }
+                let nextExp = max(-0.25, min(0.25, base.exposureOffset + exposureDelta))
+                let nextSh = max(-100.0, min(100.0, base.shadows + shadowsDelta))
+                let nextHi = max(-100.0, min(100.0, base.highlights + highlightsDelta))
+                let nextTemp = max(-250.0, min(250.0, base.wbTemp + wbTempDelta))
+                let nextTint = max(-250.0, min(250.0, base.wbTint + wbTintDelta))
+                let nextConL = max(0.40, min(2.00, base.contrastLum + contrastLumDelta))
+                let nextConN = max(0.40, min(2.00, base.contrastNorm + contrastNormDelta))
+                let nextSat = max(0.0, min(5.0, base.hsvSaturation + hsvSatDelta))
+
+                if abs(videoTracks[tIdx].clips[cIdx].exposureOffset - nextExp) > 0.0001 {
+                    videoTracks[tIdx].clips[cIdx].exposureOffset = nextExp
+                    changed = true
+                }
+                if abs(videoTracks[tIdx].clips[cIdx].shadows - nextSh) > 0.05 {
+                    videoTracks[tIdx].clips[cIdx].shadows = nextSh
+                    changed = true
+                }
+                if abs(videoTracks[tIdx].clips[cIdx].highlights - nextHi) > 0.05 {
+                    videoTracks[tIdx].clips[cIdx].highlights = nextHi
+                    changed = true
+                }
+                if abs(videoTracks[tIdx].clips[cIdx].wbTemp - nextTemp) > 0.05 {
+                    videoTracks[tIdx].clips[cIdx].wbTemp = nextTemp
+                    changed = true
+                }
+                if abs(videoTracks[tIdx].clips[cIdx].wbTint - nextTint) > 0.05 {
+                    videoTracks[tIdx].clips[cIdx].wbTint = nextTint
+                    changed = true
+                }
+                if abs(videoTracks[tIdx].clips[cIdx].contrastLum - nextConL) > 0.0005 {
+                    videoTracks[tIdx].clips[cIdx].contrastLum = nextConL
+                    changed = true
+                }
+                if abs(videoTracks[tIdx].clips[cIdx].contrastNorm - nextConN) > 0.0005 {
+                    videoTracks[tIdx].clips[cIdx].contrastNorm = nextConN
+                    changed = true
+                }
+                if abs(videoTracks[tIdx].clips[cIdx].hsvSaturation - nextSat) > 0.001 {
+                    videoTracks[tIdx].clips[cIdx].hsvSaturation = nextSat
+                    changed = true
+                }
+            }
+        }
+        if changed && notify {
+            onModelChanged?()
+        }
+        return changed
+    }
+
     @discardableResult
     public func setVideoTransform(
         clipIds: [UUID],

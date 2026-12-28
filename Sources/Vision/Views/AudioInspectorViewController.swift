@@ -212,6 +212,10 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
     private let resetAllBtn = FlatButton(title: "Reset Audio")
 
     // Video Color controls (ACEScct Offset + soft Shadows/Highlights CDL + Linear AP1 WB)
+    private var isColorShiftMode: Bool = false
+    private var shiftBaseGrades: [UUID: ClipColorGrade] = [:]
+    private let colorModeAbsBtn = FlatButton(title: "Assoluto")
+    private let colorModeShiftBtn = FlatButton(title: "Δ Shift")
     private let exposureValueLabel = NSTextField(labelWithString: "+0.00 EV (+0.000)")
     private let exposureSlider = VisionSlider(value: 0.0, minValue: -0.20, maxValue: 0.20, defaultValue: 0.0)
     private let resetExposureButton = FlatButton(title: "")
@@ -1535,6 +1539,45 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         resetColorBtn.action = #selector(onResetColorClicked)
         resetColorBtn.translatesAutoresizingMaskIntoConstraints = false
 
+        // Compact Mode Toggle: Assoluto vs Δ Shift (relative multi-clip nudge)
+        let modeBar = NSView()
+        modeBar.translatesAutoresizingMaskIntoConstraints = false
+        modeBar.wantsLayer = true
+        modeBar.layer?.backgroundColor = NSColor(calibratedWhite: 0.12, alpha: 1.0).cgColor
+        modeBar.layer?.borderColor = NSColor(calibratedWhite: 0.20, alpha: 1.0).cgColor
+        modeBar.layer?.borderWidth = 1.0
+        modeBar.layer?.cornerRadius = 6
+
+        colorModeAbsBtn.font = NSFont.systemFont(ofSize: 10.0, weight: .semibold)
+        colorModeAbsBtn.activeTintColor = .systemCyan
+        colorModeAbsBtn.isAccentActive = true
+        colorModeAbsBtn.toolTip = "Modalità Assoluto: imposta lo stesso valore su tutte le clip selezionate"
+        colorModeAbsBtn.target = self
+        colorModeAbsBtn.action = #selector(onColorModeAbsClicked)
+
+        colorModeShiftBtn.font = NSFont.systemFont(ofSize: 10.0, weight: .semibold)
+        colorModeShiftBtn.activeTintColor = .systemOrange
+        colorModeShiftBtn.isAccentActive = false
+        colorModeShiftBtn.toolTip = "Modalità Δ Shift: somma/sottrae lo spostamento sopra i valori già esistenti di ogni clip (es. 0/+1/−1 + Δ1 → +1/+2/0)"
+        colorModeShiftBtn.target = self
+        colorModeShiftBtn.action = #selector(onColorModeShiftClicked)
+
+        let modeStack = NSStackView(views: [colorModeAbsBtn, colorModeShiftBtn])
+        modeStack.translatesAutoresizingMaskIntoConstraints = false
+        modeStack.orientation = .horizontal
+        modeStack.distribution = .fillEqually
+        modeStack.spacing = 4
+        modeBar.addSubview(modeStack)
+
+        NSLayoutConstraint.activate([
+            modeStack.topAnchor.constraint(equalTo: modeBar.topAnchor, constant: 4),
+            modeStack.leadingAnchor.constraint(equalTo: modeBar.leadingAnchor, constant: 6),
+            modeStack.trailingAnchor.constraint(equalTo: modeBar.trailingAnchor, constant: -6),
+            modeStack.bottomAnchor.constraint(equalTo: modeBar.bottomAnchor, constant: -4),
+            modeStack.heightAnchor.constraint(equalToConstant: 22)
+        ])
+
+        colorControlsStack.addArrangedSubview(modeBar)
         colorControlsStack.addArrangedSubview(expCard)
         colorControlsStack.addArrangedSubview(wbCard)
         colorControlsStack.addArrangedSubview(satCard)
@@ -1543,6 +1586,8 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         colorControlsStack.addArrangedSubview(autoCard)
         colorControlsStack.addArrangedSubview(propCard)
         colorControlsStack.addArrangedSubview(resetColorBtn)
+
+        modeBar.widthAnchor.constraint(equalTo: colorControlsStack.widthAnchor).isActive = true
 
         expCard.widthAnchor.constraint(equalTo: colorControlsStack.widthAnchor).isActive = true
         wbCard.widthAnchor.constraint(equalTo: colorControlsStack.widthAnchor).isActive = true
@@ -1880,25 +1925,49 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
             }
 
             isRefreshingUI = true
-            exposureSlider.doubleValue = max(-0.20, min(0.20, first.exposureOffset))
-            shadowsSlider.doubleValue = max(-100.0, min(100.0, first.shadows))
-            highlightsSlider.doubleValue = max(-100.0, min(100.0, first.highlights))
-            wbTempSlider.doubleValue = max(-250.0, min(250.0, first.wbTemp))
-            wbTintSlider.doubleValue = max(-250.0, min(250.0, first.wbTint))
-            hsvSatSlider.doubleValue = max(0.0, min(3.5, first.hsvSaturation))
-            conLumSlider.doubleValue = max(0.50, min(1.75, first.contrastLum))
-            conNormSlider.doubleValue = max(0.50, min(1.75, first.contrastNorm))
-            autoWBSatBoostBtn.isAccentActive = LUTEngine.shared.autoSatBoostOnWB
-            updateColorReadouts(
-                exposureOffset: first.exposureOffset,
-                shadows: first.shadows,
-                highlights: first.highlights,
-                wbTemp: first.wbTemp,
-                wbTint: first.wbTint,
-                hsvSat: first.hsvSaturation,
-                conLum: first.contrastLum,
-                conNorm: first.contrastNorm
-            )
+            colorModeAbsBtn.isAccentActive = !isColorShiftMode
+            colorModeShiftBtn.isAccentActive = isColorShiftMode
+            if isColorShiftMode {
+                exposureSlider.doubleValue = 0.0
+                shadowsSlider.doubleValue = 0.0
+                highlightsSlider.doubleValue = 0.0
+                wbTempSlider.doubleValue = 0.0
+                wbTintSlider.doubleValue = 0.0
+                hsvSatSlider.doubleValue = 1.0
+                conLumSlider.doubleValue = 1.0
+                conNormSlider.doubleValue = 1.0
+                autoWBSatBoostBtn.isAccentActive = LUTEngine.shared.autoSatBoostOnWB
+                updateColorReadouts(
+                    exposureOffset: 0.0,
+                    shadows: 0.0,
+                    highlights: 0.0,
+                    wbTemp: 0.0,
+                    wbTint: 0.0,
+                    hsvSat: 1.0,
+                    conLum: 1.0,
+                    conNorm: 1.0
+                )
+            } else {
+                exposureSlider.doubleValue = max(-0.20, min(0.20, first.exposureOffset))
+                shadowsSlider.doubleValue = max(-100.0, min(100.0, first.shadows))
+                highlightsSlider.doubleValue = max(-100.0, min(100.0, first.highlights))
+                wbTempSlider.doubleValue = max(-250.0, min(250.0, first.wbTemp))
+                wbTintSlider.doubleValue = max(-250.0, min(250.0, first.wbTint))
+                hsvSatSlider.doubleValue = max(0.0, min(3.5, first.hsvSaturation))
+                conLumSlider.doubleValue = max(0.50, min(1.75, first.contrastLum))
+                conNormSlider.doubleValue = max(0.50, min(1.75, first.contrastNorm))
+                autoWBSatBoostBtn.isAccentActive = LUTEngine.shared.autoSatBoostOnWB
+                updateColorReadouts(
+                    exposureOffset: first.exposureOffset,
+                    shadows: first.shadows,
+                    highlights: first.highlights,
+                    wbTemp: first.wbTemp,
+                    wbTint: first.wbTint,
+                    hsvSat: first.hsvSaturation,
+                    conLum: first.contrastLum,
+                    conNorm: first.contrastNorm
+                )
+            }
             updatePropagationButtons()
             updateAutoColorButtons()
             isRefreshingUI = false
@@ -1988,6 +2057,39 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         conNorm: Double
     ) {
         let ev = exposureOffset * 17.52
+        if isColorShiftMode {
+            exposureValueLabel.stringValue = String(format: "Δ %+.2f EV (%+.3f)", ev, exposureOffset)
+            exposureValueLabel.textColor = abs(exposureOffset) > 0.0005 ? .systemOrange : NSColor(calibratedWhite: 0.72, alpha: 1.0)
+
+            shadowsValueLabel.stringValue = String(format: "Δ%+.0f", shadows)
+            shadowsValueLabel.textColor = abs(shadows) > 0.5 ? .systemOrange : NSColor(calibratedWhite: 0.72, alpha: 1.0)
+
+            highlightsValueLabel.stringValue = String(format: "Δ%+.0f", highlights)
+            highlightsValueLabel.textColor = abs(highlights) > 0.5 ? .systemOrange : NSColor(calibratedWhite: 0.72, alpha: 1.0)
+
+            wbTempValueLabel.stringValue = String(format: "Δ%+.0f", wbTemp)
+            wbTempValueLabel.textColor = abs(wbTemp) > 0.5 ? .systemOrange : NSColor(calibratedWhite: 0.72, alpha: 1.0)
+
+            wbTintValueLabel.stringValue = String(format: "Δ%+.0f", wbTint)
+            wbTintValueLabel.textColor = abs(wbTint) > 0.5 ? .systemOrange : NSColor(calibratedWhite: 0.72, alpha: 1.0)
+
+            if LUTEngine.shared.isTemporaryWBSatBoostActive {
+                hsvSatValueLabel.stringValue = String(format: "Δ%+.2f× (BOOST ×5)", hsvSat - 1.0)
+                hsvSatValueLabel.textColor = .systemOrange
+            } else {
+                hsvSatValueLabel.stringValue = String(format: "Δ%+.2f×", hsvSat - 1.0)
+                hsvSatValueLabel.textColor = abs(hsvSat - 1.0) > 0.01 ? .systemOrange : NSColor(calibratedWhite: 0.72, alpha: 1.0)
+            }
+
+            conLumValueLabel.stringValue = String(format: "Δ%+.2f×", conLum - 1.0)
+            conLumValueLabel.textColor = abs(conLum - 1.0) > 0.005 ? .systemOrange : NSColor(calibratedWhite: 0.72, alpha: 1.0)
+
+            conNormValueLabel.stringValue = String(format: "Δ%+.2f×", conNorm - 1.0)
+            conNormValueLabel.textColor = abs(conNorm - 1.0) > 0.005 ? .systemOrange : NSColor(calibratedWhite: 0.72, alpha: 1.0)
+
+            wbSlopeReadoutLabel.stringValue = "Modalità Shift attivo • ogni slider somma un delta"
+            return
+        }
         exposureValueLabel.stringValue = String(format: "%+.2f EV (%+.3f)", ev, exposureOffset)
         exposureValueLabel.textColor = abs(exposureOffset) > 0.0005 ? .systemCyan : .white
 
@@ -2410,16 +2512,52 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         )
     }
 
+    @objc private func onColorModeAbsClicked() {
+        isColorShiftMode = false
+        shiftBaseGrades.removeAll()
+        refreshFromModel()
+    }
+
+    @objc private func onColorModeShiftClicked() {
+        isColorShiftMode = true
+        shiftBaseGrades.removeAll()
+        refreshFromModel()
+    }
+
+    private func ensureShiftBaseGradesSnapshot() -> [UUID: ClipColorGrade] {
+        if !shiftBaseGrades.isEmpty { return shiftBaseGrades }
+        guard let model = timelineModel else { return [:] }
+        let idSet = Set(activeTargetVideoClipIds)
+        var snap: [UUID: ClipColorGrade] = [:]
+        for track in model.videoTracks {
+            for clip in track.clips where idSet.contains(clip.id) {
+                snap[clip.id] = clip.colorGrade
+            }
+        }
+        shiftBaseGrades = snap
+        return snap
+    }
+
     @objc private func onShadowsSliderChanged(_ sender: VisionSlider) {
         guard !isRefreshingUI, let model = timelineModel, !activeTargetVideoClipIds.isEmpty else { return }
-        model.setVideoColorProperties(clipIds: activeTargetVideoClipIds, shadows: sender.doubleValue, notify: false)
+        if isColorShiftMode {
+            let base = ensureShiftBaseGradesSnapshot()
+            model.applyColorGradeDelta(baseGrades: base, shadowsDelta: sender.doubleValue, notify: false)
+        } else {
+            model.setVideoColorProperties(clipIds: activeTargetVideoClipIds, shadows: sender.doubleValue, notify: false)
+        }
         updateColorReadoutsFromSliders()
         onLiveColorPreviewChanged?(activeTargetVideoClipIds)
     }
 
     @objc private func onHighlightsSliderChanged(_ sender: VisionSlider) {
         guard !isRefreshingUI, let model = timelineModel, !activeTargetVideoClipIds.isEmpty else { return }
-        model.setVideoColorProperties(clipIds: activeTargetVideoClipIds, highlights: sender.doubleValue, notify: false)
+        if isColorShiftMode {
+            let base = ensureShiftBaseGradesSnapshot()
+            model.applyColorGradeDelta(baseGrades: base, highlightsDelta: sender.doubleValue, notify: false)
+        } else {
+            model.setVideoColorProperties(clipIds: activeTargetVideoClipIds, highlights: sender.doubleValue, notify: false)
+        }
         updateColorReadoutsFromSliders()
         onLiveColorPreviewChanged?(activeTargetVideoClipIds)
     }
@@ -2589,8 +2727,16 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
 
     private func commitColorSliderEnd(_ title: String) {
         guard !isRefreshingUI, !activeTargetVideoClipIds.isEmpty else { return }
+        let wasShift = isColorShiftMode
+        if wasShift {
+            shiftBaseGrades.removeAll()
+        }
         onLiveColorPreviewChanged?(activeTargetVideoClipIds)
-        (onCommittedColorEdit ?? onCommittedEdit)?(title)
+        let label = wasShift ? "Shift \(title) (\(activeTargetVideoClipIds.count) clip)" : title
+        (onCommittedColorEdit ?? onCommittedEdit)?(label)
+        if wasShift {
+            refreshFromModel()
+        }
     }
 
     private func endWBSatBoostAndCommit(_ title: String) {
@@ -2599,15 +2745,28 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
             LUTEngine.shared.endTemporaryWBSatBoost()
             updateColorReadoutsFromSliders()
         }
+        let wasShift = isColorShiftMode
+        if wasShift {
+            shiftBaseGrades.removeAll()
+        }
         guard !isRefreshingUI, !activeTargetVideoClipIds.isEmpty else { return }
         onLiveColorPreviewChanged?(activeTargetVideoClipIds)
-        (onCommittedColorEdit ?? onCommittedEdit)?(title)
+        let label = wasShift ? "Shift \(title) (\(activeTargetVideoClipIds.count) clip)" : title
+        (onCommittedColorEdit ?? onCommittedEdit)?(label)
+        if wasShift {
+            refreshFromModel()
+        }
     }
 
     @objc private func onExposureSliderChanged(_ sender: VisionSlider) {
         guard !isRefreshingUI, let model = timelineModel, !activeTargetVideoClipIds.isEmpty else { return }
         let exp = sender.doubleValue
-        model.setVideoColorProperties(clipIds: activeTargetVideoClipIds, exposureOffset: exp, notify: false)
+        if isColorShiftMode {
+            let base = ensureShiftBaseGradesSnapshot()
+            model.applyColorGradeDelta(baseGrades: base, exposureDelta: exp, notify: false)
+        } else {
+            model.setVideoColorProperties(clipIds: activeTargetVideoClipIds, exposureOffset: exp, notify: false)
+        }
         updateColorReadoutsFromSliders()
         onLiveColorPreviewChanged?(activeTargetVideoClipIds)
     }
@@ -2620,7 +2779,12 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
             LUTEngine.shared.endTemporaryWBSatBoost()
         }
         let temp = sender.doubleValue
-        model.setVideoColorProperties(clipIds: activeTargetVideoClipIds, wbTemp: temp, notify: false)
+        if isColorShiftMode {
+            let base = ensureShiftBaseGradesSnapshot()
+            model.applyColorGradeDelta(baseGrades: base, wbTempDelta: temp, notify: false)
+        } else {
+            model.setVideoColorProperties(clipIds: activeTargetVideoClipIds, wbTemp: temp, notify: false)
+        }
         updateColorReadoutsFromSliders()
         onLiveColorPreviewChanged?(activeTargetVideoClipIds)
     }
@@ -2633,7 +2797,12 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
             LUTEngine.shared.endTemporaryWBSatBoost()
         }
         let tint = sender.doubleValue
-        model.setVideoColorProperties(clipIds: activeTargetVideoClipIds, wbTint: tint, notify: false)
+        if isColorShiftMode {
+            let base = ensureShiftBaseGradesSnapshot()
+            model.applyColorGradeDelta(baseGrades: base, wbTintDelta: tint, notify: false)
+        } else {
+            model.setVideoColorProperties(clipIds: activeTargetVideoClipIds, wbTint: tint, notify: false)
+        }
         updateColorReadoutsFromSliders()
         onLiveColorPreviewChanged?(activeTargetVideoClipIds)
     }
@@ -2641,7 +2810,12 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
     @objc private func onHSVSatSliderChanged(_ sender: VisionSlider) {
         guard !isRefreshingUI, let model = timelineModel, !activeTargetVideoClipIds.isEmpty else { return }
         let sat = sender.doubleValue
-        model.setVideoColorProperties(clipIds: activeTargetVideoClipIds, hsvSaturation: sat, notify: false)
+        if isColorShiftMode {
+            let base = ensureShiftBaseGradesSnapshot()
+            model.applyColorGradeDelta(baseGrades: base, hsvSatDelta: sat - 1.0, notify: false)
+        } else {
+            model.setVideoColorProperties(clipIds: activeTargetVideoClipIds, hsvSaturation: sat, notify: false)
+        }
         updateColorReadoutsFromSliders()
         onLiveColorPreviewChanged?(activeTargetVideoClipIds)
     }
@@ -2649,7 +2823,12 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
     @objc private func onConLumSliderChanged(_ sender: VisionSlider) {
         guard !isRefreshingUI, let model = timelineModel, !activeTargetVideoClipIds.isEmpty else { return }
         let conL = sender.doubleValue
-        model.setVideoColorProperties(clipIds: activeTargetVideoClipIds, contrastLum: conL, notify: false)
+        if isColorShiftMode {
+            let base = ensureShiftBaseGradesSnapshot()
+            model.applyColorGradeDelta(baseGrades: base, contrastLumDelta: conL - 1.0, notify: false)
+        } else {
+            model.setVideoColorProperties(clipIds: activeTargetVideoClipIds, contrastLum: conL, notify: false)
+        }
         updateColorReadoutsFromSliders()
         onLiveColorPreviewChanged?(activeTargetVideoClipIds)
     }
@@ -2657,7 +2836,12 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
     @objc private func onConNormSliderChanged(_ sender: VisionSlider) {
         guard !isRefreshingUI, let model = timelineModel, !activeTargetVideoClipIds.isEmpty else { return }
         let conN = sender.doubleValue
-        model.setVideoColorProperties(clipIds: activeTargetVideoClipIds, contrastNorm: conN, notify: false)
+        if isColorShiftMode {
+            let base = ensureShiftBaseGradesSnapshot()
+            model.applyColorGradeDelta(baseGrades: base, contrastNormDelta: conN - 1.0, notify: false)
+        } else {
+            model.setVideoColorProperties(clipIds: activeTargetVideoClipIds, contrastNorm: conN, notify: false)
+        }
         updateColorReadoutsFromSliders()
         onLiveColorPreviewChanged?(activeTargetVideoClipIds)
     }
