@@ -1157,10 +1157,12 @@ public final class CompositionEngine {
                 let offRanges = offlineVideoRanges[firstTrack.key] ?? []
                 layers.append(VisionLUTInstruction.TrackLayer(trackID: firstTrack.value.trackID, segments: [], offlineRanges: offRanges))
             }
+            // Unified 1-13-1 (Rec.709 Primaries + IEC_sRGB gamma 2.2 Transfer + Rec.709 Matrix) across BOTH live viewer and offline export
+            // so Vision, QuickTime Player, Safari, iPhone, YouTube, Instagram, and VLC all match identically.
+            vComp.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
+            vComp.colorTransferFunction = LUTEngine.unifiedTransferFunctionString
+            vComp.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
             if case .offlineExport = renderMode {
-                vComp.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
-                vComp.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
-                vComp.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
                 vComp.customVideoCompositorClass = useHighBitDepthCompositor
                     ? VisionHighBitDepthCompositor.self
                     : VisionLUTCompositor.self

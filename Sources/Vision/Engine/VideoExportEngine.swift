@@ -584,7 +584,7 @@ public final class VideoExportEngine: @unchecked Sendable {
     ) -> [String: Any] {
         let colorProperties: [String: Any] = [
             AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
-            AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+            AVVideoTransferFunctionKey: LUTEngine.unifiedTransferFunctionString,
             AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2
         ]
 

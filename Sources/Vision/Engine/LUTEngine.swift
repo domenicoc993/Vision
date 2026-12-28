@@ -517,10 +517,7 @@ public final class LUTEngine: @unchecked Sendable {
     }
 
     public static var displayOutputColorSpace: CGColorSpace {
-        if shared.matchQuickTimeRec709Viewer {
-            return CGColorSpace(name: CGColorSpace.itur_709) ?? CGColorSpaceCreateDeviceRGB()
-        }
-        return CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
     }
 
     public static func makeUnColorManagedImage(cvPixelBuffer: CVPixelBuffer) -> CIImage {
@@ -531,19 +528,22 @@ public final class LUTEngine: @unchecked Sendable {
         CIImage(cgImage: cgImage, options: [.colorSpace: NSNull()])
     }
 
+    /// Transfer function unificata per preview ed export web/macOS (`1-13-1`: Primaries Rec.709 + Transfer IEC_sRGB gamma 2.2 + Matrix Rec.709).
+    /// Evita il gamma shift `1.96` di QuickTime Player su `1-1-1` mantenendo contrasto e densità identici tra Vision, QuickTime, Safari, YouTube, Instagram e VLC.
+    public static var unifiedTransferFunctionString: String {
+        kCVImageBufferTransferFunction_sRGB as String
+    }
+
     public static func applyOutputColorAttachments(to pixelBuffer: CVPixelBuffer) {
-        let transfer = shared.matchQuickTimeRec709Viewer
-            ? kCVImageBufferTransferFunction_ITU_R_709_2
-            : kCVImageBufferTransferFunction_sRGB
         CVBufferSetAttachment(pixelBuffer, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
         CVBufferSetAttachment(pixelBuffer, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, .shouldPropagate)
-        CVBufferSetAttachment(pixelBuffer, kCVImageBufferTransferFunctionKey, transfer, .shouldPropagate)
+        CVBufferSetAttachment(pixelBuffer, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_sRGB, .shouldPropagate)
     }
 
     public static func applyRec709ExportColorAttachments(to pixelBuffer: CVPixelBuffer) {
         CVBufferSetAttachment(pixelBuffer, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
         CVBufferSetAttachment(pixelBuffer, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, .shouldPropagate)
-        CVBufferSetAttachment(pixelBuffer, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2, .shouldPropagate)
+        CVBufferSetAttachment(pixelBuffer, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_sRGB, .shouldPropagate)
     }
 
     public var isEnabled: Bool = false {
