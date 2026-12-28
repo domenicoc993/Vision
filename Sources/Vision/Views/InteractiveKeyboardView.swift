@@ -989,7 +989,7 @@ public final class InteractiveKeyboardView: NSView {
         for txt in key.texts {
             let viewPt = txt.position.applying(transform)
             let scaledFontSize = max(5.5, txt.fontSize * scale)
-            let font = NSFont.systemFont(ofSize: scaledFontSize, weight: txt.isBold ? .semibold : .medium)
+            let font = VisionFont.ui(size: scaledFontSize, weight: txt.isBold ? .semibold : .medium)
             let color: NSColor = (isSelected || isActiveModFilter || (hasQuery && hasAnyRelevant))
                 ? .white
                 : txt.fill

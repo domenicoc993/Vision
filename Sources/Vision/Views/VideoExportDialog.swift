@@ -133,17 +133,17 @@ public final class VideoExportDialog: NSWindowController, NSWindowDelegate, NSTe
     private func makeCard() -> NSView {
         let v = NSView()
         v.wantsLayer = true
-        v.layer?.backgroundColor = NSColor(calibratedWhite: 0.125, alpha: 1.0).cgColor
+        v.layer?.backgroundColor = NSColor(calibratedWhite: 0.082, alpha: 1.0).cgColor
         v.layer?.cornerRadius = 8
         v.layer?.borderWidth = 1
-        v.layer?.borderColor = NSColor(calibratedWhite: 0.22, alpha: 1.0).cgColor
+        v.layer?.borderColor = NSColor(calibratedWhite: 0.155, alpha: 1.0).cgColor
         v.translatesAutoresizingMaskIntoConstraints = false
         return v
     }
 
     private func makeFieldLabel(_ text: String, width: CGFloat = 118) -> NSTextField {
         let lbl = NSTextField(labelWithString: text)
-        lbl.font = NSFont.systemFont(ofSize: 12, weight: .medium)
+        lbl.font = VisionFont.ui(size: 12, weight: .medium)
         lbl.textColor = NSColor(calibratedWhite: 0.84, alpha: 1.0)
         lbl.alignment = .right
         lbl.translatesAutoresizingMaskIntoConstraints = false
@@ -153,7 +153,7 @@ public final class VideoExportDialog: NSWindowController, NSWindowDelegate, NSTe
 
     private func makeSectionTitle(_ text: String) -> NSTextField {
         let lbl = NSTextField(labelWithString: text.uppercased())
-        lbl.font = NSFont.systemFont(ofSize: 10.5, weight: .bold)
+        lbl.font = VisionFont.ui(size: 10.5, weight: .bold)
         lbl.textColor = NSColor(calibratedWhite: 0.56, alpha: 1.0)
         lbl.translatesAutoresizingMaskIntoConstraints = false
         return lbl
@@ -169,7 +169,7 @@ public final class VideoExportDialog: NSWindowController, NSWindowDelegate, NSTe
         box.translatesAutoresizingMaskIntoConstraints = false
 
         let lbl = NSTextField(labelWithString: text)
-        lbl.font = NSFont.systemFont(ofSize: 10, weight: .bold)
+        lbl.font = VisionFont.ui(size: 10, weight: .bold)
         lbl.textColor = color
         lbl.translatesAutoresizingMaskIntoConstraints = false
         box.addSubview(lbl)
@@ -183,7 +183,7 @@ public final class VideoExportDialog: NSWindowController, NSWindowDelegate, NSTe
     }
 
     private func configureTextField(_ tf: NSTextField, placeholder: String = "", width: CGFloat? = nil) {
-        tf.font = NSFont.systemFont(ofSize: 12)
+        tf.font = VisionFont.ui(size: 12)
         tf.placeholderString = placeholder
         tf.bezelStyle = .roundedBezel
         tf.delegate = self
@@ -197,7 +197,7 @@ public final class VideoExportDialog: NSWindowController, NSWindowDelegate, NSTe
         guard let window = self.window else { return }
         let root = NSView(frame: window.contentView!.bounds)
         root.wantsLayer = true
-        root.layer?.backgroundColor = NSColor(calibratedWhite: 0.085, alpha: 1.0).cgColor
+        root.layer?.backgroundColor = NSColor(calibratedWhite: 0.054, alpha: 1.0).cgColor
         window.contentView = root
 
         // Header
@@ -208,7 +208,7 @@ public final class VideoExportDialog: NSWindowController, NSWindowDelegate, NSTe
         headerRow.translatesAutoresizingMaskIntoConstraints = false
 
         let titleLabel = NSTextField(labelWithString: "Esporta Video (Deliver)")
-        titleLabel.font = NSFont.systemFont(ofSize: 17, weight: .bold)
+        titleLabel.font = VisionFont.ui(size: 17, weight: .bold)
         titleLabel.textColor = .white
         headerRow.addArrangedSubview(titleLabel)
 
@@ -231,7 +231,7 @@ public final class VideoExportDialog: NSWindowController, NSWindowDelegate, NSTe
         headerRow.addArrangedSubview(spacer)
 
         let subtitleLabel = NSTextField(labelWithString: "\(timeline.name) • \(Self.formatTimecode(totalTimelineSeconds, fps: timelineFPS)) • \(Self.formatFPS(timelineFPS))")
-        subtitleLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .regular)
+        subtitleLabel.font = VisionFont.ui(size: 11.5, weight: .regular)
         subtitleLabel.textColor = NSColor(calibratedWhite: 0.65, alpha: 1.0)
         subtitleLabel.lineBreakMode = .byTruncatingMiddle
         subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -270,7 +270,7 @@ public final class VideoExportDialog: NSWindowController, NSWindowDelegate, NSTe
         folderRow.orientation = .horizontal
         folderRow.alignment = .centerY
         folderRow.spacing = 10
-        folderPathLabel.font = NSFont.systemFont(ofSize: 11.5)
+        folderPathLabel.font = VisionFont.ui(size: 11.5)
         folderPathLabel.textColor = NSColor(calibratedWhite: 0.72, alpha: 1.0)
         folderPathLabel.lineBreakMode = .byTruncatingHead
         folderPathLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -378,9 +378,9 @@ public final class VideoExportDialog: NSWindowController, NSWindowDelegate, NSTe
         qualityPopUp.translatesAutoresizingMaskIntoConstraints = false
         configureTextField(customBitrateField, placeholder: "20", width: 64)
         customBitrateField.alignment = .right
-        customBitrateUnitLabel.font = NSFont.systemFont(ofSize: 11.5)
+        customBitrateUnitLabel.font = VisionFont.ui(size: 11.5)
         customBitrateUnitLabel.textColor = NSColor(calibratedWhite: 0.72, alpha: 1.0)
-        proResNoteLabel.font = NSFont.systemFont(ofSize: 11)
+        proResNoteLabel.font = VisionFont.ui(size: 11)
         proResNoteLabel.textColor = NSColor(calibratedWhite: 0.62, alpha: 1.0)
         proResNoteLabel.isHidden = true
         qualityRow.addArrangedSubview(makeFieldLabel("Qualità / Bitrate:", width: 106))
@@ -405,7 +405,7 @@ public final class VideoExportDialog: NSWindowController, NSWindowDelegate, NSTe
         checksRow.orientation = .horizontal
         checksRow.alignment = .centerY
         checksRow.spacing = 10
-        originalMediaCheck.font = NSFont.systemFont(ofSize: 11.5)
+        originalMediaCheck.font = VisionFont.ui(size: 11.5)
         originalMediaCheck.target = self
         originalMediaCheck.action = #selector(onCheckToggled)
         let checksSpacer = NSView()
@@ -418,7 +418,7 @@ public final class VideoExportDialog: NSWindowController, NSWindowDelegate, NSTe
         fastRow.orientation = .horizontal
         fastRow.alignment = .centerY
         fastRow.spacing = 10
-        fastStartCheck.font = NSFont.systemFont(ofSize: 11.5)
+        fastStartCheck.font = VisionFont.ui(size: 11.5)
         fastStartCheck.target = self
         fastStartCheck.action = #selector(onCheckToggled)
         let fastSpacer = NSView()
@@ -479,10 +479,10 @@ public final class VideoExportDialog: NSWindowController, NSWindowDelegate, NSTe
         rangeSegment.action = #selector(onRangeModeChanged)
 
         let fromLbl = NSTextField(labelWithString: "Da")
-        fromLbl.font = NSFont.systemFont(ofSize: 11.5)
+        fromLbl.font = VisionFont.ui(size: 11.5)
         fromLbl.textColor = NSColor(calibratedWhite: 0.72, alpha: 1.0)
         let toLbl = NSTextField(labelWithString: "a")
-        toLbl.font = NSFont.systemFont(ofSize: 11.5)
+        toLbl.font = VisionFont.ui(size: 11.5)
         toLbl.textColor = NSColor(calibratedWhite: 0.72, alpha: 1.0)
         configureTextField(startTimeField, placeholder: "00:00:00:00", width: 92)
         configureTextField(endTimeField, placeholder: "00:00:10:00", width: 92)
@@ -505,7 +505,7 @@ public final class VideoExportDialog: NSWindowController, NSWindowDelegate, NSTe
         ])
 
         // Footer
-        summaryLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+        summaryLabel.font = VisionFont.ui(size: 11.5, weight: .medium)
         summaryLabel.textColor = NSColor(calibratedWhite: 0.78, alpha: 1.0)
         summaryLabel.lineBreakMode = .byTruncatingMiddle
         summaryLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -517,7 +517,7 @@ public final class VideoExportDialog: NSWindowController, NSWindowDelegate, NSTe
         progressBar.isHidden = true
         progressBar.translatesAutoresizingMaskIntoConstraints = false
 
-        statusLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .regular)
+        statusLabel.font = VisionFont.ui(size: 11.5, weight: .regular)
         statusLabel.textColor = .systemCyan
         statusLabel.lineBreakMode = .byTruncatingMiddle
         statusLabel.translatesAutoresizingMaskIntoConstraints = false

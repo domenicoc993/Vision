@@ -16,22 +16,22 @@ public final class HistoryPanelViewController: NSViewController, NSTableViewData
     public override func loadView() {
         let root = NSView(frame: NSRect(x: 0, y: 0, width: 340, height: 420))
         root.wantsLayer = true
-        root.layer?.backgroundColor = NSColor(calibratedWhite: 0.08, alpha: 1.0).cgColor
+        root.layer?.backgroundColor = NSColor(calibratedWhite: 0.050, alpha: 1.0).cgColor
 
         // 1. Header
         let header = NSView()
         header.translatesAutoresizingMaskIntoConstraints = false
         header.wantsLayer = true
-        header.layer?.backgroundColor = NSColor(calibratedWhite: 0.105, alpha: 1.0).cgColor
+        header.layer?.backgroundColor = NSColor(calibratedWhite: 0.068, alpha: 1.0).cgColor
         root.addSubview(header)
 
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        titleLabel.font = NSFont.systemFont(ofSize: 13, weight: .bold)
+        titleLabel.font = VisionFont.ui(size: 13, weight: .bold)
         titleLabel.textColor = .white
         header.addSubview(titleLabel)
 
         countLabel.translatesAutoresizingMaskIntoConstraints = false
-        countLabel.font = NSFont.systemFont(ofSize: 11, weight: .regular)
+        countLabel.font = VisionFont.ui(size: 11, weight: .regular)
         countLabel.textColor = NSColor(calibratedWhite: 0.65, alpha: 1.0)
         header.addSubview(countLabel)
 
@@ -47,7 +47,7 @@ public final class HistoryPanelViewController: NSViewController, NSTableViewData
         let bottomBar = NSView()
         bottomBar.translatesAutoresizingMaskIntoConstraints = false
         bottomBar.wantsLayer = true
-        bottomBar.layer?.backgroundColor = NSColor(calibratedWhite: 0.105, alpha: 1.0).cgColor
+        bottomBar.layer?.backgroundColor = NSColor(calibratedWhite: 0.068, alpha: 1.0).cgColor
         root.addSubview(bottomBar)
 
         undoBtn.translatesAutoresizingMaskIntoConstraints = false
@@ -103,7 +103,7 @@ public final class HistoryPanelViewController: NSViewController, NSTableViewData
         tableView.delegate = self
         tableView.dataSource = self
         tableView.rowHeight = 28
-        tableView.backgroundColor = NSColor(calibratedWhite: 0.13, alpha: 1.0)
+        tableView.backgroundColor = NSColor(calibratedWhite: 0.086, alpha: 1.0)
         tableView.headerView = nil
         tableView.target = self
         tableView.doubleAction = #selector(onRowDoubleClicked)
@@ -207,13 +207,13 @@ public final class HistoryPanelViewController: NSViewController, NSTableViewData
             cell?.imageView?.contentTintColor = NSColor(calibratedWhite: 0.6, alpha: 1.0)
             cell?.textField?.stringValue = "\(entry.title)  (\(entry.formattedTime))"
             cell?.textField?.textColor = NSColor(calibratedWhite: 0.75, alpha: 1.0)
-            cell?.textField?.font = NSFont.systemFont(ofSize: 11)
+            cell?.textField?.font = VisionFont.ui(size: 11)
         } else if row == pastCount {
             cell?.imageView?.image = NSImage(systemSymbolName: "checkmark.circle.fill", accessibilityDescription: nil)
             cell?.imageView?.contentTintColor = .systemCyan
             cell?.textField?.stringValue = "● \(HistoryManager.shared.currentTitle) (ATTUALE)"
             cell?.textField?.textColor = .systemCyan
-            cell?.textField?.font = NSFont.systemFont(ofSize: 11, weight: .bold)
+            cell?.textField?.font = VisionFont.ui(size: 11, weight: .bold)
         } else {
             let futureOffset = row - pastCount - 1
             let futureIndex = HistoryManager.shared.futureEntries.count - 1 - futureOffset
@@ -223,7 +223,7 @@ public final class HistoryPanelViewController: NSViewController, NSTableViewData
                 cell?.imageView?.contentTintColor = NSColor(calibratedWhite: 0.35, alpha: 1.0)
                 cell?.textField?.stringValue = "\(entry.title)  (Annullato)"
                 cell?.textField?.textColor = NSColor(calibratedWhite: 0.45, alpha: 1.0)
-                cell?.textField?.font = NSFont.systemFont(ofSize: 11)
+                cell?.textField?.font = VisionFont.ui(size: 11)
             }
         }
 

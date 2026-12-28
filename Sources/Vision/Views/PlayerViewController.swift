@@ -130,12 +130,12 @@ public final class PlayerViewController: NSViewController {
     public override func loadView() {
         let root = NSView()
         root.wantsLayer = true
-        root.layer?.backgroundColor = NSColor(calibratedWhite: 0.08, alpha: 1.0).cgColor
+        root.layer?.backgroundColor = NSColor(calibratedWhite: 0.050, alpha: 1.0).cgColor
 
         // Workspace View
         workspaceView.translatesAutoresizingMaskIntoConstraints = false
         workspaceView.wantsLayer = true
-        workspaceView.layer?.backgroundColor = NSColor(calibratedWhite: 0.075, alpha: 1.0).cgColor
+        workspaceView.layer?.backgroundColor = NSColor(calibratedWhite: 0.048, alpha: 1.0).cgColor
         workspaceView.layer?.masksToBounds = true
         root.addSubview(workspaceView)
 
@@ -190,7 +190,7 @@ public final class PlayerViewController: NSViewController {
         zoomHostView.addSubview(albumFrameOverlay)
 
         albumEmptyLabel.translatesAutoresizingMaskIntoConstraints = false
-        albumEmptyLabel.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+        albumEmptyLabel.font = VisionFont.ui(size: 13, weight: .semibold)
         albumEmptyLabel.textColor = .secondaryLabelColor
         albumEmptyLabel.alignment = .center
         albumEmptyLabel.isHidden = true
@@ -203,7 +203,7 @@ public final class PlayerViewController: NSViewController {
         albumBadgeLabel.layer?.borderWidth = 1.0
         albumBadgeLabel.layer?.cornerRadius = 4
         albumBadgeLabel.textColor = .systemCyan
-        albumBadgeLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
+        albumBadgeLabel.font = VisionFont.tabular(size: 10.5, weight: .semibold)
         albumBadgeLabel.alignment = .center
         albumBadgeLabel.isHidden = true
         workspaceView.addSubview(albumBadgeLabel)
@@ -238,7 +238,7 @@ public final class PlayerViewController: NSViewController {
             badge.wantsLayer = true
             badge.layer?.backgroundColor = NSColor(calibratedWhite: 0.08, alpha: 0.88).cgColor
             badge.layer?.cornerRadius = 4
-            badge.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .bold)
+            badge.font = VisionFont.tabular(size: 10.5, weight: .bold)
             badge.alignment = .left
             overlay.addSubview(badge)
             NSLayoutConstraint.activate([
@@ -263,7 +263,7 @@ public final class PlayerViewController: NSViewController {
         proxyBadgeLabel.layer?.backgroundColor = NSColor(calibratedRed: 0.0, green: 0.75, blue: 0.45, alpha: 0.9).cgColor
         proxyBadgeLabel.layer?.cornerRadius = 4
         proxyBadgeLabel.textColor = .white
-        proxyBadgeLabel.font = NSFont.systemFont(ofSize: 10, weight: .bold)
+        proxyBadgeLabel.font = VisionFont.ui(size: 10, weight: .bold)
         proxyBadgeLabel.alignment = .center
         proxyBadgeLabel.isHidden = true
         workspaceView.addSubview(proxyBadgeLabel)
@@ -274,14 +274,14 @@ public final class PlayerViewController: NSViewController {
         speedBadgeLabel.layer?.backgroundColor = NSColor(calibratedRed: 0.95, green: 0.58, blue: 0.08, alpha: 0.94).cgColor
         speedBadgeLabel.layer?.cornerRadius = 4
         speedBadgeLabel.textColor = .black
-        speedBadgeLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .heavy)
+        speedBadgeLabel.font = VisionFont.tabular(size: 11, weight: .heavy)
         speedBadgeLabel.alignment = .center
         speedBadgeLabel.isHidden = true
         workspaceView.addSubview(speedBadgeLabel)
 
         // Top-left Viewer Zoom Dropdown Button inside workspaceView
         zoomButton.translatesAutoresizingMaskIntoConstraints = false
-        zoomButton.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+        zoomButton.font = VisionFont.tabular(size: 11, weight: .semibold)
         zoomButton.toolTip = "Zoom Viewer (Scroll: Zoom, Trascina: Sposta, Z / Doppio click: Adatta)"
         zoomButton.target = self
         zoomButton.action = #selector(onZoomDropdownClicked)
@@ -304,9 +304,9 @@ public final class PlayerViewController: NSViewController {
         hybridModeContainer.layer?.cornerRadius = 5
         hybridModeContainer.isHidden = true
 
-        hybridR1Btn.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
-        hybridR2Btn.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
-        hybridBothBtn.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+        hybridR1Btn.font = VisionFont.tabular(size: 10.5, weight: .semibold)
+        hybridR2Btn.font = VisionFont.tabular(size: 10.5, weight: .semibold)
+        hybridBothBtn.font = VisionFont.ui(size: 10.5, weight: .semibold)
         hybridR1Btn.toolTip = "Mostra risoluzione primaria (R1)"
         hybridR2Btn.toolTip = "Mostra risoluzione secondaria (R2)"
         hybridBothBtn.toolTip = "Mostra entrambe le risoluzioni affiancate"
@@ -335,7 +335,7 @@ public final class PlayerViewController: NSViewController {
         let transportBar = NSView()
         transportBar.translatesAutoresizingMaskIntoConstraints = false
         transportBar.wantsLayer = true
-        transportBar.layer?.backgroundColor = NSColor(calibratedWhite: 0.105, alpha: 1.0).cgColor
+        transportBar.layer?.backgroundColor = NSColor(calibratedWhite: 0.068, alpha: 1.0).cgColor
         root.addSubview(transportBar)
 
         setupTransportBar(transportBar)
@@ -630,10 +630,10 @@ public final class PlayerViewController: NSViewController {
         ])
 
         // Left Controls: Timecode & Duration
-        timecodeLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .bold)
+        timecodeLabel.font = VisionFont.tabular(size: 13, weight: .bold)
         leftStack.addArrangedSubview(timecodeLabel)
 
-        durationLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        durationLabel.font = VisionFont.tabular(size: 12, weight: .regular)
         durationLabel.textColor = .secondaryLabelColor
         leftStack.addArrangedSubview(durationLabel)
 
@@ -1228,7 +1228,7 @@ public final class PlayerViewController: NSViewController {
         slipPreviewContainer.isHidden = true
 
         slipHeaderLabel.translatesAutoresizingMaskIntoConstraints = false
-        slipHeaderLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
+        slipHeaderLabel.font = VisionFont.tabular(size: 10.5, weight: .semibold)
         slipHeaderLabel.textColor = NSColor(calibratedWhite: 0.88, alpha: 1.0)
         slipHeaderLabel.alignment = .center
         slipHeaderLabel.lineBreakMode = .byTruncatingMiddle
@@ -1269,7 +1269,7 @@ public final class PlayerViewController: NSViewController {
             box.addSubview(pill)
 
             badgeLabel.translatesAutoresizingMaskIntoConstraints = false
-            badgeLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .bold)
+            badgeLabel.font = VisionFont.tabular(size: 10, weight: .bold)
             badgeLabel.textColor = accentColor
             pill.addSubview(badgeLabel)
 
@@ -1437,7 +1437,7 @@ public final class PlayerViewController: NSViewController {
     private func setupSourcePreviewOverlay() {
         sourcePreviewContainer.translatesAutoresizingMaskIntoConstraints = false
         sourcePreviewContainer.wantsLayer = true
-        sourcePreviewContainer.layer?.backgroundColor = NSColor(calibratedWhite: 0.05, alpha: 1.0).cgColor
+        sourcePreviewContainer.layer?.backgroundColor = NSColor(calibratedWhite: 0.032, alpha: 1.0).cgColor
         sourcePreviewContainer.setContentCompressionResistancePriority(.init(1), for: .horizontal)
         sourcePreviewContainer.setContentCompressionResistancePriority(.init(1), for: .vertical)
         sourcePreviewContainer.isHidden = true
@@ -1463,21 +1463,21 @@ public final class PlayerViewController: NSViewController {
 
         sourceAudioArtworkView.translatesAutoresizingMaskIntoConstraints = false
         sourceAudioArtworkView.wantsLayer = true
-        sourceAudioArtworkView.layer?.backgroundColor = NSColor(calibratedWhite: 0.14, alpha: 1.0).cgColor
+        sourceAudioArtworkView.layer?.backgroundColor = NSColor(calibratedWhite: 0.092, alpha: 1.0).cgColor
         sourceAudioArtworkView.layer?.cornerRadius = 10
         sourceAudioArtworkView.layer?.masksToBounds = true
         sourceAudioArtworkView.imageScaling = .scaleProportionallyUpOrDown
         sourceAudioPlaceholder.addSubview(sourceAudioArtworkView)
 
         sourceAudioTitleLabel.translatesAutoresizingMaskIntoConstraints = false
-        sourceAudioTitleLabel.font = NSFont.systemFont(ofSize: 15, weight: .semibold)
+        sourceAudioTitleLabel.font = VisionFont.ui(size: 15, weight: .semibold)
         sourceAudioTitleLabel.textColor = .white
         sourceAudioTitleLabel.alignment = .center
         sourceAudioTitleLabel.lineBreakMode = .byTruncatingMiddle
         sourceAudioPlaceholder.addSubview(sourceAudioTitleLabel)
 
         sourceAudioSubtitleLabel.translatesAutoresizingMaskIntoConstraints = false
-        sourceAudioSubtitleLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
+        sourceAudioSubtitleLabel.font = VisionFont.tabular(size: 11.5, weight: .medium)
         sourceAudioSubtitleLabel.textColor = NSColor(calibratedWhite: 0.72, alpha: 1.0)
         sourceAudioSubtitleLabel.alignment = .center
         sourceAudioSubtitleLabel.lineBreakMode = .byTruncatingMiddle
@@ -1502,7 +1502,7 @@ public final class PlayerViewController: NSViewController {
         sourceAudioPlaceholder.addSubview(sourceAudioWaveformView)
 
         sourceAudioPlayButton.translatesAutoresizingMaskIntoConstraints = false
-        sourceAudioPlayButton.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        sourceAudioPlayButton.font = VisionFont.ui(size: 12, weight: .semibold)
         sourceAudioPlayButton.toolTip = "Riproduci / Pausa anteprima audio (Spazio, ⇧L per 2×/4×)"
         sourceAudioPlayButton.target = self
         sourceAudioPlayButton.action = #selector(onAudioPreviewPlayClicked)
@@ -1515,7 +1515,7 @@ public final class PlayerViewController: NSViewController {
         sourcePreviewContainer.addSubview(sourceOfflineOverlay)
 
         sourceOfflineTitleLabel.translatesAutoresizingMaskIntoConstraints = false
-        sourceOfflineTitleLabel.font = NSFont.systemFont(ofSize: 22, weight: .heavy)
+        sourceOfflineTitleLabel.font = VisionFont.ui(size: 22, weight: .heavy)
         sourceOfflineTitleLabel.textColor = NSColor.systemRed
         sourceOfflineTitleLabel.alignment = .center
         sourceOfflineOverlay.addSubview(sourceOfflineTitleLabel)
@@ -1536,13 +1536,13 @@ public final class PlayerViewController: NSViewController {
         sourceTitlePill.isHidden = true
 
         sourceTitleLabel.translatesAutoresizingMaskIntoConstraints = false
-        sourceTitleLabel.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        sourceTitleLabel.font = VisionFont.ui(size: 11, weight: .semibold)
         sourceTitleLabel.textColor = .white
         sourceTitleLabel.lineBreakMode = .byTruncatingMiddle
         sourceTitlePill.addSubview(sourceTitleLabel)
 
         sourceCloseButton.translatesAutoresizingMaskIntoConstraints = false
-        sourceCloseButton.font = NSFont.systemFont(ofSize: 11, weight: .bold)
+        sourceCloseButton.font = VisionFont.ui(size: 11, weight: .bold)
         sourceCloseButton.toolTip = "Chiudi anteprima clip"
         sourceCloseButton.target = self
         sourceCloseButton.action = #selector(onCloseSourcePreviewClicked)
@@ -2020,7 +2020,7 @@ private final class SourceClipScrubBar: NSView {
         addSubview(playButton)
 
         timeLabel.translatesAutoresizingMaskIntoConstraints = false
-        timeLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
+        timeLabel.font = VisionFont.tabular(size: 10.5, weight: .semibold)
         timeLabel.textColor = NSColor(calibratedWhite: 0.85, alpha: 1.0)
         timeLabel.alignment = .right
         addSubview(timeLabel)
@@ -2393,11 +2393,11 @@ private final class LUTSelectorPopoverController: NSViewController {
     override func loadView() {
         let root = NSView(frame: NSRect(x: 0, y: 0, width: 310, height: 184))
         root.wantsLayer = true
-        root.layer?.backgroundColor = NSColor(calibratedWhite: 0.09, alpha: 1.0).cgColor
+        root.layer?.backgroundColor = NSColor(calibratedWhite: 0.058, alpha: 1.0).cgColor
         self.view = root
 
         let header = NSTextField(labelWithString: "Seleziona LUT")
-        header.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+        header.font = VisionFont.ui(size: 13, weight: .semibold)
         header.textColor = .white
         header.translatesAutoresizingMaskIntoConstraints = false
 
@@ -2408,7 +2408,7 @@ private final class LUTSelectorPopoverController: NSViewController {
         enabledSwitch.translatesAutoresizingMaskIntoConstraints = false
 
         let presetLbl = NSTextField(labelWithString: "Profilo colore / 3D .cube")
-        presetLbl.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        presetLbl.font = VisionFont.ui(size: 11, weight: .medium)
         presetLbl.textColor = NSColor(calibratedWhite: 0.68, alpha: 1.0)
         presetLbl.translatesAutoresizingMaskIntoConstraints = false
 
@@ -2425,7 +2425,7 @@ private final class LUTSelectorPopoverController: NSViewController {
         loadCubeBtn.translatesAutoresizingMaskIntoConstraints = false
 
         qtViewerCheck.state = LUTEngine.shared.matchQuickTimeRec709Viewer ? .on : .off
-        qtViewerCheck.font = NSFont.systemFont(ofSize: 11, weight: .regular)
+        qtViewerCheck.font = VisionFont.ui(size: 11, weight: .regular)
         qtViewerCheck.toolTip = "Allinea il gamma viewer macOS a DaVinci Resolve ('Viewers match QuickTime player when using Rec.709 Scene')."
         qtViewerCheck.target = self
         qtViewerCheck.action = #selector(onQtViewerToggled)

@@ -111,16 +111,16 @@ public final class TimelineSettingsDialog {
             let startH: CGFloat = startHybrid ? 458 : 326
             let root = NSView(frame: NSRect(x: 0, y: 0, width: 460, height: startH))
             root.wantsLayer = true
-            root.layer?.backgroundColor = NSColor(calibratedWhite: 0.085, alpha: 1.0).cgColor
+            root.layer?.backgroundColor = NSColor(calibratedWhite: 0.054, alpha: 1.0).cgColor
             self.view = root
 
             let titleLbl = NSTextField(labelWithString: "Formato e Frame Rate")
-            titleLbl.font = NSFont.systemFont(ofSize: 15, weight: .semibold)
+            titleLbl.font = VisionFont.ui(size: 15, weight: .semibold)
             titleLbl.textColor = .white
             titleLbl.translatesAutoresizingMaskIntoConstraints = false
 
             let subLbl = NSTextField(labelWithString: timeline.name)
-            subLbl.font = NSFont.systemFont(ofSize: 11, weight: .regular)
+            subLbl.font = VisionFont.ui(size: 11, weight: .regular)
             subLbl.textColor = NSColor(calibratedWhite: 0.62, alpha: 1.0)
             subLbl.translatesAutoresizingMaskIntoConstraints = false
 
@@ -171,7 +171,7 @@ public final class TimelineSettingsDialog {
                 self?.onFpsChanged()
             }
 
-            conversionHintLbl.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
+            conversionHintLbl.font = VisionFont.ui(size: 10.5, weight: .medium)
             conversionHintLbl.textColor = NSColor(calibratedRed: 0.36, green: 0.78, blue: 1.0, alpha: 1.0)
             conversionHintLbl.translatesAutoresizingMaskIntoConstraints = false
 
@@ -181,7 +181,7 @@ public final class TimelineSettingsDialog {
             sep.translatesAutoresizingMaskIntoConstraints = false
 
             hybridCheck.translatesAutoresizingMaskIntoConstraints = false
-            hybridCheck.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+            hybridCheck.font = VisionFont.ui(size: 12, weight: .semibold)
             hybridCheck.state = startHybrid ? .on : .off
             hybridCheck.target = self
             hybridCheck.action = #selector(onHybridToggleChanged)
@@ -189,7 +189,7 @@ public final class TimelineSettingsDialog {
             // Secondary (R2) card container
             secondaryContainer.translatesAutoresizingMaskIntoConstraints = false
             secondaryContainer.wantsLayer = true
-            secondaryContainer.layer?.backgroundColor = NSColor(calibratedWhite: 0.115, alpha: 1.0).cgColor
+            secondaryContainer.layer?.backgroundColor = NSColor(calibratedWhite: 0.074, alpha: 1.0).cgColor
             secondaryContainer.layer?.borderColor = NSColor.systemCyan.withAlphaComponent(0.32).cgColor
             secondaryContainer.layer?.borderWidth = 1.0
             secondaryContainer.layer?.cornerRadius = 6
@@ -372,7 +372,7 @@ public final class TimelineSettingsDialog {
 
         private func makeFieldLabel(_ text: String) -> NSTextField {
             let lbl = NSTextField(labelWithString: text)
-            lbl.font = NSFont.systemFont(ofSize: 12, weight: .medium)
+            lbl.font = VisionFont.ui(size: 12, weight: .medium)
             lbl.textColor = NSColor(calibratedWhite: 0.78, alpha: 1.0)
             lbl.alignment = .right
             lbl.translatesAutoresizingMaskIntoConstraints = false
@@ -381,7 +381,7 @@ public final class TimelineSettingsDialog {
 
         private func makeTimesLabel() -> NSTextField {
             let lbl = NSTextField(labelWithString: "×")
-            lbl.font = NSFont.systemFont(ofSize: 13, weight: .medium)
+            lbl.font = VisionFont.ui(size: 13, weight: .medium)
             lbl.textColor = NSColor(calibratedWhite: 0.65, alpha: 1.0)
             lbl.translatesAutoresizingMaskIntoConstraints = false
             return lbl
@@ -389,7 +389,7 @@ public final class TimelineSettingsDialog {
 
         private func makePxLabel() -> NSTextField {
             let lbl = NSTextField(labelWithString: "px")
-            lbl.font = NSFont.systemFont(ofSize: 11, weight: .regular)
+            lbl.font = VisionFont.ui(size: 11, weight: .regular)
             lbl.textColor = NSColor(calibratedWhite: 0.55, alpha: 1.0)
             lbl.translatesAutoresizingMaskIntoConstraints = false
             return lbl
@@ -397,7 +397,7 @@ public final class TimelineSettingsDialog {
 
         private func configureNumberField(_ field: NSTextField, value: Int) {
             field.stringValue = "\(value)"
-            field.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+            field.font = VisionFont.tabular(size: 12, weight: .medium)
             field.alignment = .right
             field.bezelStyle = .roundedBezel
             field.translatesAutoresizingMaskIntoConstraints = false

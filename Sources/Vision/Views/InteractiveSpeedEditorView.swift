@@ -631,7 +631,7 @@ public final class InteractiveSpeedEditorView: NSView {
         baselineAdjusted: Bool
     ) {
         let pt = txt.position.applying(transform)
-        let font = NSFont.systemFont(ofSize: max(5.5, txt.fontSize * scale), weight: txt.fontWeight)
+        let font = VisionFont.ui(size: max(5.5, txt.fontSize * scale), weight: txt.fontWeight)
         let attrs: [NSAttributedString.Key: Any] = [
             .font: font,
             .foregroundColor: overrideColor ?? txt.fill

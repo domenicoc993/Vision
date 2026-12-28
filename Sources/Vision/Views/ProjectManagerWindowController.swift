@@ -58,7 +58,7 @@ public final class ProjectManagerWindowController: NSWindowController, NSTableVi
         win.minSize = NSSize(width: 740, height: 420)
         win.title = "Progetti — Vision"
         win.titlebarAppearsTransparent = true
-        win.backgroundColor = NSColor(calibratedWhite: 0.085, alpha: 1.0)
+        win.backgroundColor = NSColor(calibratedWhite: 0.054, alpha: 1.0)
         win.isReleasedWhenClosed = false
         win.center()
         super.init(window: win)
@@ -103,19 +103,19 @@ public final class ProjectManagerWindowController: NSWindowController, NSTableVi
     private func setupUI() {
         guard let contentView = window?.contentView else { return }
         contentView.wantsLayer = true
-        contentView.layer?.backgroundColor = NSColor(calibratedWhite: 0.08, alpha: 1.0).cgColor
+        contentView.layer?.backgroundColor = NSColor(calibratedWhite: 0.050, alpha: 1.0).cgColor
 
         // 1. Minimal Top Header Bar (Search toggle + expandable borderless search + '+' action)
         let headerView = NSView()
         headerView.translatesAutoresizingMaskIntoConstraints = false
         headerView.wantsLayer = true
-        headerView.layer?.backgroundColor = NSColor(calibratedWhite: 0.105, alpha: 1.0).cgColor
+        headerView.layer?.backgroundColor = NSColor(calibratedWhite: 0.068, alpha: 1.0).cgColor
         contentView.addSubview(headerView)
 
         let headerBorder = NSView()
         headerBorder.translatesAutoresizingMaskIntoConstraints = false
         headerBorder.wantsLayer = true
-        headerBorder.layer?.backgroundColor = NSColor(calibratedWhite: 0.16, alpha: 1.0).cgColor
+        headerBorder.layer?.backgroundColor = NSColor(calibratedWhite: 0.108, alpha: 1.0).cgColor
         headerView.addSubview(headerBorder)
 
         searchBtn.translatesAutoresizingMaskIntoConstraints = false
@@ -131,7 +131,7 @@ public final class ProjectManagerWindowController: NSWindowController, NSTableVi
         searchField.isBezeled = false
         searchField.drawsBackground = false
         searchField.focusRingType = .none
-        searchField.font = NSFont.systemFont(ofSize: 12.5, weight: .regular)
+        searchField.font = VisionFont.ui(size: 12.5, weight: .regular)
         searchField.textColor = .white
         searchField.placeholderString = "Cerca progetti..."
         searchField.delegate = self
@@ -192,7 +192,7 @@ public final class ProjectManagerWindowController: NSWindowController, NSTableVi
         emptyStateLabel.translatesAutoresizingMaskIntoConstraints = false
         emptyStateLabel.alignment = .center
         emptyStateLabel.textColor = NSColor(calibratedWhite: 0.55, alpha: 1.0)
-        emptyStateLabel.font = NSFont.systemFont(ofSize: 13, weight: .medium)
+        emptyStateLabel.font = VisionFont.ui(size: 13, weight: .medium)
         emptyStateLabel.isEditable = false
         emptyStateLabel.isSelectable = false
         emptyStateLabel.drawsBackground = false
@@ -203,25 +203,25 @@ public final class ProjectManagerWindowController: NSWindowController, NSTableVi
         let bottomBar = NSView()
         bottomBar.translatesAutoresizingMaskIntoConstraints = false
         bottomBar.wantsLayer = true
-        bottomBar.layer?.backgroundColor = NSColor(calibratedWhite: 0.105, alpha: 1.0).cgColor
+        bottomBar.layer?.backgroundColor = NSColor(calibratedWhite: 0.068, alpha: 1.0).cgColor
         contentView.addSubview(bottomBar)
 
         let bottomBorder = NSView()
         bottomBorder.translatesAutoresizingMaskIntoConstraints = false
         bottomBorder.wantsLayer = true
-        bottomBorder.layer?.backgroundColor = NSColor(calibratedWhite: 0.16, alpha: 1.0).cgColor
+        bottomBorder.layer?.backgroundColor = NSColor(calibratedWhite: 0.108, alpha: 1.0).cgColor
         bottomBar.addSubview(bottomBorder)
 
         backupBtn.translatesAutoresizingMaskIntoConstraints = false
         backupBtn.image = Lucide.template(.history, size: 13)
         backupBtn.imagePosition = .imageLeading
-        backupBtn.font = NSFont.systemFont(ofSize: 12, weight: .medium)
+        backupBtn.font = VisionFont.ui(size: 12, weight: .medium)
         backupBtn.target = self
         backupBtn.action = #selector(onBackupsClicked)
         bottomBar.addSubview(backupBtn)
 
         cloudStatusLabel.translatesAutoresizingMaskIntoConstraints = false
-        cloudStatusLabel.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        cloudStatusLabel.font = VisionFont.ui(size: 11, weight: .medium)
         cloudStatusLabel.textColor = NSColor(calibratedWhite: 0.58, alpha: 1.0)
         cloudStatusLabel.lineBreakMode = .byTruncatingTail
         bottomBar.addSubview(cloudStatusLabel)
@@ -231,7 +231,7 @@ public final class ProjectManagerWindowController: NSWindowController, NSTableVi
         openBtn.imagePosition = .imageLeading
         openBtn.isAccentActive = true
         openBtn.keyEquivalent = "\r"
-        openBtn.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        openBtn.font = VisionFont.ui(size: 12, weight: .semibold)
         openBtn.target = self
         openBtn.action = #selector(onOpenClicked)
         bottomBar.addSubview(openBtn)
@@ -322,7 +322,7 @@ public final class ProjectManagerWindowController: NSWindowController, NSTableVi
         tableView.dataSource = self
         tableView.usesAlternatingRowBackgroundColors = false
         tableView.rowHeight = 38
-        tableView.backgroundColor = NSColor(calibratedWhite: 0.08, alpha: 1.0)
+        tableView.backgroundColor = NSColor(calibratedWhite: 0.050, alpha: 1.0)
         tableView.selectionHighlightStyle = .regular
         tableView.doubleAction = #selector(onOpenClicked)
         tableView.target = self
@@ -986,7 +986,7 @@ public final class ProjectManagerWindowController: NSWindowController, NSTableVi
             nameCell?.imageView?.contentTintColor = isCurrent ? NSColor.systemCyan : NSColor(calibratedWhite: 0.60, alpha: 1.0)
             nameCell?.textField?.stringValue = p.name
             nameCell?.textField?.textColor = isCurrent ? NSColor.systemCyan : NSColor.white
-            nameCell?.textField?.font = NSFont.systemFont(ofSize: 12, weight: isCurrent ? .bold : .medium)
+            nameCell?.textField?.font = VisionFont.ui(size: 12, weight: isCurrent ? .bold : .medium)
             return nameCell
         }
 
@@ -1014,22 +1014,22 @@ public final class ProjectManagerWindowController: NSWindowController, NSTableVi
         case "Resolution":
             cell?.textField?.stringValue = p.formattedResolution
             cell?.textField?.textColor = NSColor.secondaryLabelColor
-            cell?.textField?.font = NSFont.systemFont(ofSize: 11)
+            cell?.textField?.font = VisionFont.ui(size: 11)
 
         case "Timelines":
             cell?.textField?.stringValue = "\(p.timelinesCount) TL  •  \(p.selectionsCount) Sel."
             cell?.textField?.textColor = NSColor.secondaryLabelColor
-            cell?.textField?.font = NSFont.systemFont(ofSize: 11)
+            cell?.textField?.font = VisionFont.ui(size: 11)
 
         case "Clips":
             cell?.textField?.stringValue = "\(p.mediaCount) clip"
             cell?.textField?.textColor = NSColor.secondaryLabelColor
-            cell?.textField?.font = NSFont.systemFont(ofSize: 11)
+            cell?.textField?.font = VisionFont.ui(size: 11)
 
         case "Date":
             cell?.textField?.stringValue = p.formattedDate
             cell?.textField?.textColor = NSColor.tertiaryLabelColor
-            cell?.textField?.font = NSFont.systemFont(ofSize: 11)
+            cell?.textField?.font = VisionFont.ui(size: 11)
 
         case "Cloud":
             let state = cloudStateById[p.id] ?? .localOnly
@@ -1058,7 +1058,7 @@ public final class ProjectManagerWindowController: NSWindowController, NSTableVi
                 cell?.textField?.stringValue = "Sincronizzo..."
                 cell?.textField?.textColor = .systemCyan
             }
-            cell?.textField?.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+            cell?.textField?.font = VisionFont.ui(size: 11, weight: .medium)
 
         default:
             break

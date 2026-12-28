@@ -11,7 +11,7 @@ private final class FlatButtonCell: NSButtonCell {
         let rawTitle = self.title ?? ""
         let hasTitle = !rawTitle.isEmpty && (imagePosition != .imageOnly)
 
-        let drawFont = font ?? NSFont.systemFont(ofSize: 11, weight: .medium)
+        let drawFont = font ?? VisionFont.ui(size: 11, weight: .medium)
         let style = NSMutableParagraphStyle()
         style.lineBreakMode = .byTruncatingTail
         style.alignment = .left
@@ -144,7 +144,7 @@ public final class FlatButton: NSButton {
         let hasTxt = !title.isEmpty && (imagePosition != .imageOnly)
         let imgW = hasImg ? (image?.size.width ?? 0) : 0
         let imgH = hasImg ? (image?.size.height ?? 0) : 0
-        let textSize = hasTxt ? (title as NSString).size(withAttributes: [.font: font ?? NSFont.systemFont(ofSize: 11, weight: .medium)]) : .zero
+        let textSize = hasTxt ? (title as NSString).size(withAttributes: [.font: font ?? VisionFont.ui(size: 11, weight: .medium)]) : .zero
         var w = hPad * 2
         if hasImg && hasTxt {
             w += imgW + gap + ceil(textSize.width)
@@ -170,7 +170,7 @@ public final class FlatButton: NSButton {
         bezelStyle = .regularSquare
         setButtonType(.momentaryChange)
         imagePosition = image != nil ? (title.isEmpty ? .imageOnly : .imageLeading) : .noImage
-        font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        font = VisionFont.ui(size: 11, weight: .medium)
         contentTintColor = .labelColor
 
         layer?.cornerRadius = 5
@@ -240,8 +240,8 @@ public final class FlatButton: NSButton {
             layer?.borderWidth = 1.0
             contentTintColor = customTextColor ?? .white
         } else if !isEnabled {
-            layer?.backgroundColor = NSColor(calibratedWhite: 0.11, alpha: 1.0).cgColor
-            layer?.borderColor = NSColor(calibratedWhite: 0.18, alpha: 1.0).cgColor
+            layer?.backgroundColor = NSColor(calibratedWhite: 0.071, alpha: 1.0).cgColor
+            layer?.borderColor = NSColor(calibratedWhite: 0.130, alpha: 1.0).cgColor
             layer?.borderWidth = 1.0
             contentTintColor = NSColor(calibratedWhite: 0.55, alpha: 1.0)
         } else if isAccentActive {
@@ -256,13 +256,13 @@ public final class FlatButton: NSButton {
             layer?.borderWidth = 1.0
             contentTintColor = .white
         } else if isHovered {
-            layer?.backgroundColor = NSColor(calibratedWhite: 0.18, alpha: 1.0).cgColor
+            layer?.backgroundColor = NSColor(calibratedWhite: 0.122, alpha: 1.0).cgColor
             layer?.borderColor = NSColor(calibratedWhite: 0.30, alpha: 1.0).cgColor
             layer?.borderWidth = 1.0
             contentTintColor = .white
         } else {
-            layer?.backgroundColor = NSColor(calibratedWhite: 0.125, alpha: 1.0).cgColor
-            layer?.borderColor = NSColor(calibratedWhite: 0.22, alpha: 1.0).cgColor
+            layer?.backgroundColor = NSColor(calibratedWhite: 0.082, alpha: 1.0).cgColor
+            layer?.borderColor = NSColor(calibratedWhite: 0.155, alpha: 1.0).cgColor
             layer?.borderWidth = 1.0
             contentTintColor = NSColor(calibratedWhite: 0.85, alpha: 1.0)
         }

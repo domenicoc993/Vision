@@ -458,7 +458,7 @@ public final class TimelineGridView: NSView, NSDraggingSource {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
 
         // Dark Studio background
-        ctx.setFillColor(NSColor(calibratedWhite: 0.08, alpha: 1.0).cgColor)
+        ctx.setFillColor(NSColor(calibratedWhite: 0.048, alpha: 1.0).cgColor)
         ctx.fill(bounds)
 
         let clips = currentClips
@@ -599,7 +599,7 @@ public final class TimelineGridView: NSView, NSDraggingSource {
         if let p = clip.priority, let pColor = gridPriorityColor(for: p) {
             return pColor
         }
-        return NSColor(calibratedWhite: 0.135, alpha: 1.0)
+        return NSColor(calibratedWhite: 0.090, alpha: 1.0)
     }
 
     private func drawCard(clip: TimelineClip, frame: NSRect, sequenceNum: Int, isSelected: Bool, alpha: CGFloat, ctx: CGContext) {
@@ -617,11 +617,11 @@ public final class TimelineGridView: NSView, NSDraggingSource {
         if clip.isOrphan {
             NSColor(calibratedRed: 0.40, green: 0.10, blue: 0.10, alpha: 1.0).setFill()
         } else if !clip.isEnabled {
-            NSColor(calibratedWhite: 0.10, alpha: 1.0).setFill()
+            NSColor(calibratedWhite: 0.064, alpha: 1.0).setFill()
         } else if isCustomOrApproved {
             cardColor.withAlphaComponent(0.92).setFill()
         } else {
-            NSColor(calibratedWhite: 0.125, alpha: 1.0).setFill()
+            NSColor(calibratedWhite: 0.084, alpha: 1.0).setFill()
         }
         path.fill()
 
@@ -657,7 +657,7 @@ public final class TimelineGridView: NSView, NSDraggingSource {
                 NSGraphicsContext.current?.imageInterpolation = .medium
                 Self.drawAspectFill(image: thumb, in: thumbRect)
             } else {
-                NSColor(calibratedWhite: 0.08, alpha: 1.0).setFill()
+                NSColor(calibratedWhite: 0.048, alpha: 1.0).setFill()
                 thumbPath.fill()
                 let icon = Lucide.image(.film, size: 22, color: NSColor(calibratedWhite: 0.48, alpha: 1.0))
                 icon.draw(in: NSRect(x: thumbRect.midX - 11, y: thumbRect.midY - 11, width: 22, height: 22))
@@ -745,7 +745,7 @@ public final class TimelineGridView: NSView, NSDraggingSource {
             badgeX -= 3
         } else if clip.speed > 1.01 {
             let speedStr = "\(Int(clip.speed * 100))%"
-            let sAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 8.5, weight: .bold), .foregroundColor: NSColor.black]
+            let sAttrs: [NSAttributedString.Key: Any] = [.font: VisionFont.tabular(size: 8.5, weight: .bold), .foregroundColor: NSColor.black]
             let sSize = (speedStr as NSString).size(withAttributes: sAttrs)
             let pillW = sSize.width + 6
             badgeX -= pillW
@@ -779,7 +779,7 @@ public final class TimelineGridView: NSView, NSDraggingSource {
 
         if let p = clip.priority, let pColor = gridPriorityColor(for: p), badgeX - 14 > frame.minX + 38 {
             let pStr = "\(p)"
-            let pAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 8.5, weight: .bold), .foregroundColor: NSColor.white]
+            let pAttrs: [NSAttributedString.Key: Any] = [.font: VisionFont.tabular(size: 8.5, weight: .bold), .foregroundColor: NSColor.white]
             let pSize = (pStr as NSString).size(withAttributes: pAttrs)
             let pillW = max(13.0, pSize.width + 5)
             badgeX -= pillW
@@ -799,7 +799,7 @@ public final class TimelineGridView: NSView, NSDraggingSource {
         if showAllTracks {
             let tStr = "V\(clip.trackIndex + 1)"
             let tAttrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.monospacedDigitSystemFont(ofSize: 8.0, weight: .bold),
+                .font: VisionFont.tabular(size: 8.0, weight: .bold),
                 .foregroundColor: NSColor(calibratedWhite: 0.92, alpha: 1.0)
             ]
             let tSize = (tStr as NSString).size(withAttributes: tAttrs)
@@ -822,7 +822,7 @@ public final class TimelineGridView: NSView, NSDraggingSource {
 
     private func drawPlaceholderCard(frame: NSRect, index: Int, ctx: CGContext) {
         let path = NSBezierPath(roundedRect: frame, xRadius: 7, yRadius: 7)
-        NSColor(calibratedWhite: 0.10, alpha: 0.6).setFill()
+        NSColor(calibratedWhite: 0.064, alpha: 0.6).setFill()
         path.fill()
 
         let strokeColor = NSColor(calibratedWhite: 0.28, alpha: 0.6)
@@ -839,7 +839,7 @@ public final class TimelineGridView: NSView, NSDraggingSource {
         drawCard(clip: clip, frame: frame, sequenceNum: sequenceNum, isSelected: true, alpha: 0.72, ctx: ctx)
         if groupCount > 1 {
             let countStr = "×\(groupCount)"
-            let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .bold), .foregroundColor: NSColor.black]
+            let attrs: [NSAttributedString.Key: Any] = [.font: VisionFont.tabular(size: 10, weight: .bold), .foregroundColor: NSColor.black]
             let sz = (countStr as NSString).size(withAttributes: attrs)
             let pillW = sz.width + 10
             let pillRect = CGRect(x: frame.minX + 6, y: frame.minY + 6, width: pillW, height: 16)
@@ -966,7 +966,7 @@ public final class TimelineGridView: NSView, NSDraggingSource {
         if isDropHighlighted {
             (isBlocked ? NSColor.systemRed : NSColor.systemCyan).withAlphaComponent(0.18).setFill()
         } else {
-            NSColor(calibratedWhite: 0.095, alpha: 1.0).setFill()
+            NSColor(calibratedWhite: 0.060, alpha: 1.0).setFill()
         }
         path.fill()
 
@@ -983,7 +983,7 @@ public final class TimelineGridView: NSView, NSDraggingSource {
 
         let numStr = "#\(cage.index + 1)"
         let numAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: 16, weight: .bold),
+            .font: VisionFont.tabular(size: 16, weight: .bold),
             .foregroundColor: isDropHighlighted ? strokeColor : NSColor(calibratedWhite: 0.56, alpha: 1.0)
         ]
         let numSz = (numStr as NSString).size(withAttributes: numAttrs)
@@ -991,7 +991,7 @@ public final class TimelineGridView: NSView, NSDraggingSource {
 
         let durStr = String(format: "%.2fs • Vuota", cage.durationSeconds)
         let durAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .medium),
+            .font: VisionFont.tabular(size: 9.5, weight: .medium),
             .foregroundColor: NSColor(calibratedWhite: 0.45, alpha: 1.0)
         ]
         let durSz = (durStr as NSString).size(withAttributes: durAttrs)
@@ -1009,7 +1009,7 @@ public final class TimelineGridView: NSView, NSDraggingSource {
         ctx.saveGState()
         let label = isContinuation ? "#\(cage.index + 1) cont." : "#\(cage.index + 1)"
         let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .bold),
+            .font: VisionFont.tabular(size: 9, weight: .bold),
             .foregroundColor: NSColor.black
         ]
         let sz = (label as NSString).size(withAttributes: attrs)
@@ -1034,7 +1034,7 @@ public final class TimelineGridView: NSView, NSDraggingSource {
     private func drawCageStatusPill(text: String, color: NSColor, frame: NSRect, ctx: CGContext) {
         ctx.saveGState()
         let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 9.5, weight: .bold),
+            .font: VisionFont.ui(size: 9.5, weight: .bold),
             .foregroundColor: NSColor.white
         ]
         let sz = (text as NSString).size(withAttributes: attrs)
@@ -1698,7 +1698,7 @@ public final class TimelineGridView: NSView, NSDraggingSource {
 
     // MARK: - Text Rendering Helpers
     private func drawText(_ text: String, at point: CGPoint, color: NSColor, fontSize: CGFloat, bold: Bool) {
-        let font = bold ? NSFont.boldSystemFont(ofSize: fontSize) : NSFont.systemFont(ofSize: fontSize)
+        let font = bold ? NSFont.boldSystemFont(ofSize: fontSize) : VisionFont.ui(size: fontSize)
         let attrs: [NSAttributedString.Key: Any] = [
             .font: font,
             .foregroundColor: color
@@ -1708,7 +1708,7 @@ public final class TimelineGridView: NSView, NSDraggingSource {
     }
 
     private func drawText(_ text: String, in rect: NSRect, color: NSColor, fontSize: CGFloat, bold: Bool) {
-        let font = bold ? NSFont.boldSystemFont(ofSize: fontSize) : NSFont.systemFont(ofSize: fontSize)
+        let font = bold ? NSFont.boldSystemFont(ofSize: fontSize) : VisionFont.ui(size: fontSize)
         let style = NSMutableParagraphStyle()
         style.lineBreakMode = .byTruncatingTail
         let attrs: [NSAttributedString.Key: Any] = [
@@ -1721,7 +1721,7 @@ public final class TimelineGridView: NSView, NSDraggingSource {
     }
 
     private func drawCenteredText(_ text: String, in rect: NSRect, color: NSColor, fontSize: CGFloat) {
-        let font = NSFont.systemFont(ofSize: fontSize)
+        let font = VisionFont.ui(size: fontSize)
         let style = NSMutableParagraphStyle()
         style.alignment = .center
         let attrs: [NSAttributedString.Key: Any] = [

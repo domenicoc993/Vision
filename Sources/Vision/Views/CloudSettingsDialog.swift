@@ -42,7 +42,7 @@ public final class CloudSettingsDialog: NSWindowController, NSWindowDelegate {
         )
         win.title = "Impostazioni Cloud & Aggiornamenti"
         win.appearance = NSAppearance(named: .darkAqua)
-        win.backgroundColor = NSColor(calibratedWhite: 0.085, alpha: 1.0)
+        win.backgroundColor = NSColor(calibratedWhite: 0.054, alpha: 1.0)
         win.isReleasedWhenClosed = false
         super.init(window: win)
         win.delegate = self
@@ -59,26 +59,26 @@ public final class CloudSettingsDialog: NSWindowController, NSWindowDelegate {
     private func setupUI() {
         guard let root = window?.contentView else { return }
         root.wantsLayer = true
-        root.layer?.backgroundColor = NSColor(calibratedWhite: 0.085, alpha: 1.0).cgColor
+        root.layer?.backgroundColor = NSColor(calibratedWhite: 0.054, alpha: 1.0).cgColor
 
         // Version & Install Status Card
         let card = NSView()
         card.translatesAutoresizingMaskIntoConstraints = false
         card.wantsLayer = true
-        card.layer?.backgroundColor = NSColor(calibratedWhite: 0.13, alpha: 1.0).cgColor
+        card.layer?.backgroundColor = NSColor(calibratedWhite: 0.086, alpha: 1.0).cgColor
         card.layer?.cornerRadius = 8
         card.layer?.borderWidth = 1
         card.layer?.borderColor = NSColor.white.withAlphaComponent(0.10).cgColor
         root.addSubview(card)
 
         versionBadgeLabel.translatesAutoresizingMaskIntoConstraints = false
-        versionBadgeLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+        versionBadgeLabel.font = VisionFont.ui(size: 11.5, weight: .medium)
         versionBadgeLabel.textColor = NSColor(calibratedWhite: 0.88, alpha: 1.0)
         card.addSubview(versionBadgeLabel)
 
         func makeLabel(_ text: String) -> NSTextField {
             let l = NSTextField(labelWithString: text)
-            l.font = NSFont.systemFont(ofSize: 12, weight: .medium)
+            l.font = VisionFont.ui(size: 12, weight: .medium)
             l.textColor = NSColor(calibratedWhite: 0.85, alpha: 1.0)
             l.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(l)
@@ -100,15 +100,15 @@ public final class CloudSettingsDialog: NSWindowController, NSWindowDelegate {
         let devLbl = makeLabel("Nome questo Mac:")
         deviceField.translatesAutoresizingMaskIntoConstraints = false
         deviceField.placeholderString = "es. Mac Studio Ufficio"
-        deviceField.font = NSFont.systemFont(ofSize: 12)
+        deviceField.font = VisionFont.ui(size: 12)
         root.addSubview(deviceField)
 
         autoSyncCheckbox.translatesAutoresizingMaskIntoConstraints = false
-        autoSyncCheckbox.font = NSFont.systemFont(ofSize: 11.5)
+        autoSyncCheckbox.font = VisionFont.ui(size: 11.5)
         root.addSubview(autoSyncCheckbox)
 
         autoUpdateCheckbox.translatesAutoresizingMaskIntoConstraints = false
-        autoUpdateCheckbox.font = NSFont.systemFont(ofSize: 11.5)
+        autoUpdateCheckbox.font = VisionFont.ui(size: 11.5)
         root.addSubview(autoUpdateCheckbox)
 
         // Action row
@@ -136,7 +136,7 @@ public final class CloudSettingsDialog: NSWindowController, NSWindowDelegate {
         saveBtn.activeTintColor = .systemCyan
 
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
-        statusLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+        statusLabel.font = VisionFont.ui(size: 11.5, weight: .medium)
         statusLabel.textColor = NSColor(calibratedWhite: 0.72, alpha: 1.0)
         root.addSubview(statusLabel)
 

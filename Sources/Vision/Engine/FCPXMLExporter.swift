@@ -301,9 +301,9 @@ public final class FCPXMLExporter {
             }
             let aId = allocateResourceId()
             let itemDur = max(0.04, CMTimeGetSeconds(item.duration))
-            let startTC = item.hasVideo ? readAssetStartTimecodeSeconds(url: item.url, fallbackFps: itemFps) : 0.0
-            let startTCStr = formatRationalSeconds(startTC, fps: itemFps)
-            let durStr = formatRationalSeconds(itemDur, fps: itemFps)
+            let startTC = (item.hasVideo && !item.isStillImage) ? readAssetStartTimecodeSeconds(url: item.url, fallbackFps: itemFps) : 0.0
+            let startTCStr = item.isStillImage ? "0s" : formatRationalSeconds(startTC, fps: itemFps)
+            let durStr = item.isStillImage ? "0s" : formatRationalSeconds(itemDur, fps: itemFps)
             let chInfo = cachedAudioInfo(for: item)
             let audioChannels = chInfo.totalChannels
             let audioSources = chInfo.audioSources

@@ -70,12 +70,12 @@ private final class InspectorNumberField: NSTextField, NSTextFieldDelegate {
         self.isSelectable = false
         self.isBezeled = false
         self.drawsBackground = true
-        self.backgroundColor = NSColor(calibratedWhite: 0.16, alpha: 1.0)
+        self.backgroundColor = NSColor(calibratedWhite: 0.108, alpha: 1.0)
         self.wantsLayer = true
         self.layer?.cornerRadius = 4
         self.layer?.borderWidth = 0.75
         self.layer?.borderColor = NSColor.white.withAlphaComponent(0.10).cgColor
-        self.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
+        self.font = VisionFont.tabular(size: 10.5, weight: .semibold)
         self.alignment = .center
         self.focusRingType = .none
         self.delegate = self
@@ -310,7 +310,7 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
     private let videoCopyCrossSlotBtn = FlatButton(title: "Copia R1 → R2")
 
     // Segment-wise Orientation (shared across R1 and R2, decoupled from fine Rotation & Media Pool orientation)
-    private let orientTitleLabel = NSTextField(labelWithString: "ORIENTAMENTO (R1 + R2)")
+    private let orientTitleLabel = NSTextField(labelWithString: "Orientamento")
     private let orientationBtns: [FlatButton] = [
         FlatButton(title: "0°"),
         FlatButton(title: "90°"),
@@ -388,14 +388,18 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
     private let perspectivePitchLabel = NSTextField(labelWithString: "0.0°")
     private let perspectiveYawSlider = VisionSlider(value: 0.0, minValue: -15.0, maxValue: 15.0, defaultValue: 0.0)
     private let perspectiveYawLabel = NSTextField(labelWithString: "0.0°")
-    private let perspectiveAutoZoomCheck = NSButton(checkboxWithTitle: "Auto-Zoom bordi", target: nil, action: nil)
+    private let perspectiveAutoZoomCheck = FlatButton(title: "Auto-Zoom bordi")
     private let perspectiveAutoBtn = FlatButton(title: "Auto")
     private let perspectiveResetBtn = FlatButton(title: "")
     private let perspectiveStatusLabel = NSTextField(labelWithString: "")
     private var perspectiveAutoTask: Task<Void, Never>? = nil
 
     // Dynamic Zoom controls (batch-capable)
+    private var isDynamicZoomSectionExpanded: Bool = true
+    private var dynamicZoomBodyView: NSView?
     private let dynamicZoomToggleBtn = FlatButton(title: "OFF")
+    private var isStabSectionExpanded: Bool = true
+    private var stabBodyView: NSView?
     private let dynamicZoomScaleSlider = VisionSlider(value: 1.08, minValue: 0.75, maxValue: 1.45, defaultValue: 1.08)
     private let dynamicZoomScaleLabel = NSTextField(labelWithString: "+8%")
     private let dynamicZoomSpeedSlider = VisionSlider(value: 1.0, minValue: 0.25, maxValue: 2.0, defaultValue: 1.0)
@@ -432,7 +436,7 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
     public override func loadView() {
         let root = NSView()
         root.wantsLayer = true
-        root.layer?.backgroundColor = NSColor(calibratedWhite: 0.09, alpha: 1.0).cgColor
+        root.layer?.backgroundColor = NSColor(calibratedWhite: 0.058, alpha: 1.0).cgColor
 
         let leftDivider = NSView()
         leftDivider.translatesAutoresizingMaskIntoConstraints = false
@@ -441,13 +445,13 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         root.addSubview(leftDivider)
 
         clipNameLabel.translatesAutoresizingMaskIntoConstraints = false
-        clipNameLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
+        clipNameLabel.font = VisionFont.ui(size: 11.5, weight: .semibold)
         clipNameLabel.textColor = .systemCyan
         clipNameLabel.lineBreakMode = .byTruncatingMiddle
         root.addSubview(clipNameLabel)
 
         clipInfoLabel.translatesAutoresizingMaskIntoConstraints = false
-        clipInfoLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular)
+        clipInfoLabel.font = VisionFont.tabular(size: 10, weight: .regular)
         clipInfoLabel.textColor = NSColor(calibratedWhite: 0.60, alpha: 1.0)
         clipInfoLabel.lineBreakMode = .byTruncatingTail
         root.addSubview(clipInfoLabel)
@@ -469,8 +473,8 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
 
         resolveConfigCard.translatesAutoresizingMaskIntoConstraints = false
         resolveConfigCard.wantsLayer = true
-        resolveConfigCard.layer?.backgroundColor = NSColor(calibratedWhite: 0.12, alpha: 1.0).cgColor
-        resolveConfigCard.layer?.borderColor = NSColor(calibratedWhite: 0.20, alpha: 1.0).cgColor
+        resolveConfigCard.layer?.backgroundColor = NSColor(calibratedWhite: 0.078, alpha: 1.0).cgColor
+        resolveConfigCard.layer?.borderColor = NSColor(calibratedWhite: 0.140, alpha: 1.0).cgColor
         resolveConfigCard.layer?.borderWidth = 1.0
         resolveConfigCard.layer?.cornerRadius = 6
 
@@ -480,9 +484,9 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         tabBar.orientation = .horizontal
         tabBar.distribution = .fillEqually
         tabBar.spacing = 6
-        videoTabBtn.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
-        colorTabBtn.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
-        audioTabBtn.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        videoTabBtn.font = VisionFont.ui(size: 11, weight: .semibold)
+        colorTabBtn.font = VisionFont.ui(size: 11, weight: .semibold)
+        audioTabBtn.font = VisionFont.ui(size: 11, weight: .semibold)
         videoTabBtn.target = self
         videoTabBtn.action = #selector(onVideoTabClicked)
         colorTabBtn.target = self
@@ -505,8 +509,8 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         // Vectorscope pinned fixed at the bottom of the inspector in Colore mode
         vectorscopeCard.translatesAutoresizingMaskIntoConstraints = false
         vectorscopeCard.wantsLayer = true
-        vectorscopeCard.layer?.backgroundColor = NSColor(calibratedWhite: 0.10, alpha: 1.0).cgColor
-        vectorscopeCard.layer?.borderColor = NSColor(calibratedWhite: 0.20, alpha: 1.0).cgColor
+        vectorscopeCard.layer?.backgroundColor = NSColor(calibratedWhite: 0.064, alpha: 1.0).cgColor
+        vectorscopeCard.layer?.borderColor = NSColor(calibratedWhite: 0.140, alpha: 1.0).cgColor
         vectorscopeCard.layer?.borderWidth = 1.0
         vectorscopeCard.layer?.cornerRadius = 6
         root.addSubview(vectorscopeCard)
@@ -575,7 +579,7 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         }
 
         emptyHintLabel.translatesAutoresizingMaskIntoConstraints = false
-        emptyHintLabel.font = NSFont.systemFont(ofSize: 11, weight: .regular)
+        emptyHintLabel.font = VisionFont.ui(size: 11, weight: .regular)
         emptyHintLabel.textColor = NSColor(calibratedWhite: 0.56, alpha: 1.0)
         emptyHintLabel.isHidden = true
 
@@ -711,7 +715,7 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         resetVolumeButton.toolTip = "Ripristina 0.0 dB"
         resetVolumeButton.target = self
         resetVolumeButton.action = #selector(onResetVolumeClicked)
-        muteButton.font = NSFont.systemFont(ofSize: 10, weight: .semibold)
+        muteButton.font = VisionFont.ui(size: 10, weight: .semibold)
         muteButton.toolTip = "Silenzia clip (−100 dB)"
         muteButton.target = self
         muteButton.action = #selector(onMuteClicked)
@@ -752,13 +756,13 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         presetsRow.translatesAutoresizingMaskIntoConstraints = false
 
         for (btn, dur) in [(preset02Btn, 0.2), (preset05Btn, 0.5), (preset10Btn, 1.0)] {
-            btn.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
+            btn.font = VisionFont.ui(size: 10.5, weight: .medium)
             btn.tag = Int((dur * 100).rounded())
             btn.target = self
             btn.action = #selector(onSymmetricFadePresetClicked(_:))
         }
 
-        resetAllBtn.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+        resetAllBtn.font = VisionFont.ui(size: 10.5, weight: .semibold)
         resetAllBtn.target = self
         resetAllBtn.action = #selector(onResetAllClicked)
         resetAllBtn.translatesAutoresizingMaskIntoConstraints = false
@@ -779,14 +783,14 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         let card = NSView()
         card.translatesAutoresizingMaskIntoConstraints = false
         card.wantsLayer = true
-        card.layer?.backgroundColor = NSColor(calibratedWhite: 0.12, alpha: 1.0).cgColor
-        card.layer?.borderColor = NSColor(calibratedWhite: 0.20, alpha: 1.0).cgColor
+        card.layer?.backgroundColor = NSColor(calibratedWhite: 0.078, alpha: 1.0).cgColor
+        card.layer?.borderColor = NSColor(calibratedWhite: 0.140, alpha: 1.0).cgColor
         card.layer?.borderWidth = 1.0
         card.layer?.cornerRadius = 6
 
         let titleLbl = NSTextField(labelWithString: "ISOLAMENTO VOCALE AI")
         titleLbl.translatesAutoresizingMaskIntoConstraints = false
-        titleLbl.font = NSFont.systemFont(ofSize: 9.5, weight: .bold)
+        titleLbl.font = VisionFont.ui(size: 9.5, weight: .bold)
         titleLbl.textColor = NSColor(calibratedWhite: 0.62, alpha: 1.0)
         titleLbl.alignment = .center
         card.addSubview(titleLbl)
@@ -810,7 +814,7 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
 
         let engineLbl = NSTextField(labelWithString: "Motore")
         engineLbl.translatesAutoresizingMaskIntoConstraints = false
-        engineLbl.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
+        engineLbl.font = VisionFont.ui(size: 10.5, weight: .medium)
         engineLbl.textColor = NSColor(calibratedWhite: 0.72, alpha: 1.0)
         card.addSubview(engineLbl)
 
@@ -825,12 +829,12 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
 
         let intLbl = NSTextField(labelWithString: "Intensità")
         intLbl.translatesAutoresizingMaskIntoConstraints = false
-        intLbl.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
+        intLbl.font = VisionFont.ui(size: 10.5, weight: .medium)
         intLbl.textColor = NSColor(calibratedWhite: 0.72, alpha: 1.0)
         card.addSubview(intLbl)
 
         viIntensityValueLabel.translatesAutoresizingMaskIntoConstraints = false
-        viIntensityValueLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+        viIntensityValueLabel.font = VisionFont.tabular(size: 11, weight: .semibold)
         viIntensityValueLabel.textColor = .white
         viIntensityValueLabel.alignment = .right
         card.addSubview(viIntensityValueLabel)
@@ -853,7 +857,7 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         card.addSubview(viIntensitySlider)
 
         viStatusLabel.translatesAutoresizingMaskIntoConstraints = false
-        viStatusLabel.font = NSFont.systemFont(ofSize: 10, weight: .regular)
+        viStatusLabel.font = VisionFont.ui(size: 10, weight: .regular)
         viStatusLabel.textColor = NSColor(calibratedWhite: 0.62, alpha: 1.0)
         viStatusLabel.maximumNumberOfLines = 2
 
@@ -866,7 +870,7 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         viProgressBar.isHidden = true
 
         viActionButton.translatesAutoresizingMaskIntoConstraints = false
-        viActionButton.font = NSFont.systemFont(ofSize: 10, weight: .semibold)
+        viActionButton.font = VisionFont.ui(size: 10, weight: .semibold)
         viActionButton.target = self
         viActionButton.action = #selector(onVoiceIsolationActionClicked)
         viActionButton.isHidden = true
@@ -937,19 +941,19 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         let card = NSView()
         card.translatesAutoresizingMaskIntoConstraints = false
         card.wantsLayer = true
-        card.layer?.backgroundColor = NSColor(calibratedWhite: 0.12, alpha: 1.0).cgColor
-        card.layer?.borderColor = NSColor(calibratedWhite: 0.20, alpha: 1.0).cgColor
+        card.layer?.backgroundColor = NSColor(calibratedWhite: 0.078, alpha: 1.0).cgColor
+        card.layer?.borderColor = NSColor(calibratedWhite: 0.140, alpha: 1.0).cgColor
         card.layer?.borderWidth = 1.0
         card.layer?.cornerRadius = 6
 
         let titleLbl = NSTextField(labelWithString: title)
         titleLbl.translatesAutoresizingMaskIntoConstraints = false
-        titleLbl.font = NSFont.systemFont(ofSize: 9.5, weight: .bold)
+        titleLbl.font = VisionFont.ui(size: 9.5, weight: .bold)
         titleLbl.textColor = NSColor(calibratedWhite: 0.62, alpha: 1.0)
         card.addSubview(titleLbl)
 
         valueLabel.translatesAutoresizingMaskIntoConstraints = false
-        valueLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+        valueLabel.font = VisionFont.tabular(size: 11, weight: .semibold)
         valueLabel.textColor = .white
         valueLabel.alignment = .right
         card.addSubview(valueLabel)
@@ -1001,18 +1005,18 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
     private func setupVectorscopeCard() {
         let titleLbl = NSTextField(labelWithString: "VETTORSCOPIO REC.709")
         titleLbl.translatesAutoresizingMaskIntoConstraints = false
-        titleLbl.font = NSFont.systemFont(ofSize: 9.5, weight: .bold)
+        titleLbl.font = VisionFont.ui(size: 9.5, weight: .bold)
         titleLbl.textColor = NSColor(calibratedWhite: 0.62, alpha: 1.0)
         titleLbl.alignment = .center
 
         vectorscopeZoomBtn.translatesAutoresizingMaskIntoConstraints = false
-        vectorscopeZoomBtn.font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .bold)
+        vectorscopeZoomBtn.font = VisionFont.tabular(size: 10, weight: .bold)
         vectorscopeZoomBtn.toolTip = "Zoom 2× al centro (punto bianco e incarnato)"
         vectorscopeZoomBtn.target = self
         vectorscopeZoomBtn.action = #selector(onVectorscopeZoomClicked)
 
         vectorscopeToggleBtn.translatesAutoresizingMaskIntoConstraints = false
-        vectorscopeToggleBtn.font = NSFont.systemFont(ofSize: 10, weight: .medium)
+        vectorscopeToggleBtn.font = VisionFont.ui(size: 10, weight: .medium)
         vectorscopeToggleBtn.toolTip = "Mostra/Nascondi Vettorscopio live"
         vectorscopeToggleBtn.target = self
         vectorscopeToggleBtn.action = #selector(onVectorscopeToggleClicked)
@@ -1075,8 +1079,8 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         let expCard = NSView()
         expCard.translatesAutoresizingMaskIntoConstraints = false
         expCard.wantsLayer = true
-        expCard.layer?.backgroundColor = NSColor(calibratedWhite: 0.12, alpha: 1.0).cgColor
-        expCard.layer?.borderColor = NSColor(calibratedWhite: 0.20, alpha: 1.0).cgColor
+        expCard.layer?.backgroundColor = NSColor(calibratedWhite: 0.078, alpha: 1.0).cgColor
+        expCard.layer?.borderColor = NSColor(calibratedWhite: 0.140, alpha: 1.0).cgColor
         expCard.layer?.borderWidth = 1.0
         expCard.layer?.cornerRadius = 6
 
@@ -1107,14 +1111,14 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         expCard.addSubview(resetExposureButton)
 
         exposureValueLabel.translatesAutoresizingMaskIntoConstraints = false
-        exposureValueLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .medium)
+        exposureValueLabel.font = VisionFont.tabular(size: 10.5, weight: .medium)
         exposureValueLabel.textColor = NSColor(calibratedWhite: 0.88, alpha: 1.0)
         exposureValueLabel.alignment = .center
         expCard.addSubview(exposureValueLabel)
 
         let shTitle = NSTextField(labelWithString: "Ombre")
         shTitle.translatesAutoresizingMaskIntoConstraints = false
-        shTitle.font = NSFont.systemFont(ofSize: 9.5, weight: .medium)
+        shTitle.font = VisionFont.ui(size: 9.5, weight: .medium)
         shTitle.textColor = NSColor(calibratedWhite: 0.66, alpha: 1.0)
         expCard.addSubview(shTitle)
 
@@ -1134,14 +1138,14 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         expCard.addSubview(shadowsSlider)
 
         shadowsValueLabel.translatesAutoresizingMaskIntoConstraints = false
-        shadowsValueLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .semibold)
+        shadowsValueLabel.font = VisionFont.tabular(size: 9.5, weight: .semibold)
         shadowsValueLabel.textColor = NSColor(calibratedWhite: 0.78, alpha: 1.0)
         shadowsValueLabel.alignment = .right
         expCard.addSubview(shadowsValueLabel)
 
         let hiTitle = NSTextField(labelWithString: "Luci")
         hiTitle.translatesAutoresizingMaskIntoConstraints = false
-        hiTitle.font = NSFont.systemFont(ofSize: 9.5, weight: .medium)
+        hiTitle.font = VisionFont.ui(size: 9.5, weight: .medium)
         hiTitle.textColor = NSColor(calibratedWhite: 0.66, alpha: 1.0)
         expCard.addSubview(hiTitle)
 
@@ -1161,7 +1165,7 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         expCard.addSubview(highlightsSlider)
 
         highlightsValueLabel.translatesAutoresizingMaskIntoConstraints = false
-        highlightsValueLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .semibold)
+        highlightsValueLabel.font = VisionFont.tabular(size: 9.5, weight: .semibold)
         highlightsValueLabel.textColor = NSColor(calibratedWhite: 0.78, alpha: 1.0)
         highlightsValueLabel.alignment = .right
         expCard.addSubview(highlightsValueLabel)
@@ -1217,14 +1221,14 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         let wbCard = NSView()
         wbCard.translatesAutoresizingMaskIntoConstraints = false
         wbCard.wantsLayer = true
-        wbCard.layer?.backgroundColor = NSColor(calibratedWhite: 0.12, alpha: 1.0).cgColor
-        wbCard.layer?.borderColor = NSColor(calibratedWhite: 0.20, alpha: 1.0).cgColor
+        wbCard.layer?.backgroundColor = NSColor(calibratedWhite: 0.078, alpha: 1.0).cgColor
+        wbCard.layer?.borderColor = NSColor(calibratedWhite: 0.140, alpha: 1.0).cgColor
         wbCard.layer?.borderWidth = 1.0
         wbCard.layer?.cornerRadius = 6
 
         let wbTitle = NSTextField(labelWithString: "WB")
         wbTitle.translatesAutoresizingMaskIntoConstraints = false
-        wbTitle.font = NSFont.systemFont(ofSize: 9.5, weight: .bold)
+        wbTitle.font = VisionFont.ui(size: 9.5, weight: .bold)
         wbTitle.textColor = NSColor(calibratedWhite: 0.62, alpha: 1.0)
         wbCard.addSubview(wbTitle)
 
@@ -1266,7 +1270,7 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         wbCard.addSubview(wbTempSlider)
 
         wbTempValueLabel.translatesAutoresizingMaskIntoConstraints = false
-        wbTempValueLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .semibold)
+        wbTempValueLabel.font = VisionFont.tabular(size: 9.5, weight: .semibold)
         wbTempValueLabel.textColor = NSColor(calibratedWhite: 0.78, alpha: 1.0)
         wbTempValueLabel.alignment = .right
         wbCard.addSubview(wbTempValueLabel)
@@ -1291,13 +1295,13 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         wbCard.addSubview(wbTintSlider)
 
         wbTintValueLabel.translatesAutoresizingMaskIntoConstraints = false
-        wbTintValueLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .semibold)
+        wbTintValueLabel.font = VisionFont.tabular(size: 9.5, weight: .semibold)
         wbTintValueLabel.textColor = NSColor(calibratedWhite: 0.78, alpha: 1.0)
         wbTintValueLabel.alignment = .right
         wbCard.addSubview(wbTintValueLabel)
 
         wbSlopeReadoutLabel.translatesAutoresizingMaskIntoConstraints = false
-        wbSlopeReadoutLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .regular)
+        wbSlopeReadoutLabel.font = VisionFont.tabular(size: 9.5, weight: .regular)
         wbSlopeReadoutLabel.textColor = NSColor(calibratedWhite: 0.52, alpha: 1.0)
         wbSlopeReadoutLabel.alignment = .center
         wbCard.addSubview(wbSlopeReadoutLabel)
@@ -1403,24 +1407,24 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         let propCard = NSView()
         propCard.translatesAutoresizingMaskIntoConstraints = false
         propCard.wantsLayer = true
-        propCard.layer?.backgroundColor = NSColor(calibratedWhite: 0.12, alpha: 1.0).cgColor
-        propCard.layer?.borderColor = NSColor(calibratedWhite: 0.20, alpha: 1.0).cgColor
+        propCard.layer?.backgroundColor = NSColor(calibratedWhite: 0.078, alpha: 1.0).cgColor
+        propCard.layer?.borderColor = NSColor(calibratedWhite: 0.140, alpha: 1.0).cgColor
         propCard.layer?.borderWidth = 1.0
         propCard.layer?.cornerRadius = 6
 
         let propTitle = NSTextField(labelWithString: "PROPAGAZIONE & MEMORIE")
         propTitle.translatesAutoresizingMaskIntoConstraints = false
-        propTitle.font = NSFont.systemFont(ofSize: 9.5, weight: .bold)
+        propTitle.font = VisionFont.ui(size: 9.5, weight: .bold)
         propTitle.textColor = NSColor(calibratedWhite: 0.62, alpha: 1.0)
         propCard.addSubview(propTitle)
 
-        copyAllColorBtn.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+        copyAllColorBtn.font = VisionFont.ui(size: 10.5, weight: .semibold)
         copyAllColorBtn.target = self
         copyAllColorBtn.action = #selector(onCopyAllColorClicked)
-        copySubsetColorBtn.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
+        copySubsetColorBtn.font = VisionFont.ui(size: 10.5, weight: .medium)
         copySubsetColorBtn.target = self
         copySubsetColorBtn.action = #selector(onCopySubsetColorClicked(_:))
-        pasteColorBtn.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+        pasteColorBtn.font = VisionFont.ui(size: 10.5, weight: .semibold)
         pasteColorBtn.target = self
         pasteColorBtn.action = #selector(onPasteColorClicked)
 
@@ -1436,13 +1440,13 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
 
         let memTitle = NSTextField(labelWithString: "⌥1-6 Salva • ⌘1-6 Incolla")
         memTitle.translatesAutoresizingMaskIntoConstraints = false
-        memTitle.font = NSFont.systemFont(ofSize: 9, weight: .bold)
+        memTitle.font = VisionFont.ui(size: 9, weight: .bold)
         memTitle.textColor = NSColor(calibratedWhite: 0.56, alpha: 1.0)
         propCard.addSubview(memTitle)
 
         for (idx, btn) in memoryButtons.enumerated() {
             btn.tag = idx + 1
-            btn.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .bold)
+            btn.font = VisionFont.tabular(size: 10.5, weight: .bold)
             btn.target = self
             btn.action = #selector(onColorMemoryButtonClicked(_:))
         }
@@ -1483,19 +1487,19 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         let autoCard = NSView()
         autoCard.translatesAutoresizingMaskIntoConstraints = false
         autoCard.wantsLayer = true
-        autoCard.layer?.backgroundColor = NSColor(calibratedWhite: 0.12, alpha: 1.0).cgColor
-        autoCard.layer?.borderColor = NSColor(calibratedWhite: 0.20, alpha: 1.0).cgColor
+        autoCard.layer?.backgroundColor = NSColor(calibratedWhite: 0.078, alpha: 1.0).cgColor
+        autoCard.layer?.borderColor = NSColor(calibratedWhite: 0.140, alpha: 1.0).cgColor
         autoCard.layer?.borderWidth = 1.0
         autoCard.layer?.cornerRadius = 6
 
         let autoTitle = NSTextField(labelWithString: "AUTO & MATCH")
         autoTitle.translatesAutoresizingMaskIntoConstraints = false
-        autoTitle.font = NSFont.systemFont(ofSize: 9.5, weight: .bold)
+        autoTitle.font = VisionFont.ui(size: 9.5, weight: .bold)
         autoTitle.textColor = NSColor(calibratedWhite: 0.62, alpha: 1.0)
         autoCard.addSubview(autoTitle)
 
         autoColorIntensityLabel.translatesAutoresizingMaskIntoConstraints = false
-        autoColorIntensityLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .semibold)
+        autoColorIntensityLabel.font = VisionFont.tabular(size: 9.5, weight: .semibold)
         autoColorIntensityLabel.textColor = NSColor(calibratedWhite: 0.78, alpha: 1.0)
         autoColorIntensityLabel.alignment = .right
         autoCard.addSubview(autoColorIntensityLabel)
@@ -1508,17 +1512,17 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         autoColorIntensitySlider.action = #selector(onAutoColorIntensityChanged(_:))
         autoCard.addSubview(autoColorIntensitySlider)
 
-        autoColorBtn.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+        autoColorBtn.font = VisionFont.ui(size: 10.5, weight: .semibold)
         autoColorBtn.toolTip = "Bilancia in modo organico EXP, WB/Tinta e lieve SH/HI sulle clip selezionate (protezione volti e alte luci)"
         autoColorBtn.target = self
         autoColorBtn.action = #selector(onRunAutoColorClicked)
 
-        setMatchRefBtn.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
+        setMatchRefBtn.font = VisionFont.ui(size: 10.5, weight: .medium)
         setMatchRefBtn.toolTip = "Memorizza la clip corrente (con il suo grade) come riferimento per la stanza"
         setMatchRefBtn.target = self
         setMatchRefBtn.action = #selector(onSetMatchReferenceClicked)
 
-        applyMatchBtn.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+        applyMatchBtn.font = VisionFont.ui(size: 10.5, weight: .semibold)
         applyMatchBtn.toolTip = "Allinea morbidamente le clip selezionate all'esposizione e al WB della clip di riferimento"
         applyMatchBtn.target = self
         applyMatchBtn.action = #selector(onApplyRoomMatchClicked)
@@ -1532,7 +1536,7 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         autoCard.addSubview(autoBtnRow)
 
         autoColorStatusLabel.translatesAutoresizingMaskIntoConstraints = false
-        autoColorStatusLabel.font = NSFont.systemFont(ofSize: 9.0, weight: .regular)
+        autoColorStatusLabel.font = VisionFont.ui(size: 9.0, weight: .regular)
         autoColorStatusLabel.textColor = NSColor(calibratedWhite: 0.56, alpha: 1.0)
         autoColorStatusLabel.lineBreakMode = .byTruncatingMiddle
         autoColorStatusLabel.isHidden = true
@@ -1564,7 +1568,7 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
             autoColorStatusLabel.bottomAnchor.constraint(equalTo: autoCard.bottomAnchor, constant: -7)
         ])
 
-        resetColorBtn.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+        resetColorBtn.font = VisionFont.ui(size: 10.5, weight: .semibold)
         resetColorBtn.target = self
         resetColorBtn.action = #selector(onResetColorClicked)
         resetColorBtn.translatesAutoresizingMaskIntoConstraints = false
@@ -1573,19 +1577,19 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         let modeBar = NSView()
         modeBar.translatesAutoresizingMaskIntoConstraints = false
         modeBar.wantsLayer = true
-        modeBar.layer?.backgroundColor = NSColor(calibratedWhite: 0.12, alpha: 1.0).cgColor
-        modeBar.layer?.borderColor = NSColor(calibratedWhite: 0.20, alpha: 1.0).cgColor
+        modeBar.layer?.backgroundColor = NSColor(calibratedWhite: 0.078, alpha: 1.0).cgColor
+        modeBar.layer?.borderColor = NSColor(calibratedWhite: 0.140, alpha: 1.0).cgColor
         modeBar.layer?.borderWidth = 1.0
         modeBar.layer?.cornerRadius = 6
 
-        colorModeAbsBtn.font = NSFont.systemFont(ofSize: 10.0, weight: .semibold)
+        colorModeAbsBtn.font = VisionFont.ui(size: 10.0, weight: .semibold)
         colorModeAbsBtn.activeTintColor = .systemCyan
         colorModeAbsBtn.isAccentActive = true
         colorModeAbsBtn.toolTip = "Modalità Assoluto: imposta lo stesso valore su tutte le clip selezionate"
         colorModeAbsBtn.target = self
         colorModeAbsBtn.action = #selector(onColorModeAbsClicked)
 
-        colorModeShiftBtn.font = NSFont.systemFont(ofSize: 10.0, weight: .semibold)
+        colorModeShiftBtn.font = VisionFont.ui(size: 10.0, weight: .semibold)
         colorModeShiftBtn.activeTintColor = .systemOrange
         colorModeShiftBtn.isAccentActive = false
         colorModeShiftBtn.toolTip = "Modalità Δ Shift: somma/sottrae lo spostamento sopra i valori già esistenti di ogni clip (es. 0/+1/−1 + Δ1 → +1/+2/0)"
@@ -1633,22 +1637,22 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
     private func setupResolveConfigCard() {
         let titleLbl = NSTextField(labelWithString: "DAVINCI RESOLVE AUTOMATION")
         titleLbl.translatesAutoresizingMaskIntoConstraints = false
-        titleLbl.font = NSFont.systemFont(ofSize: 9.5, weight: .bold)
+        titleLbl.font = VisionFont.ui(size: 9.5, weight: .bold)
         titleLbl.textColor = NSColor(calibratedWhite: 0.62, alpha: 1.0)
         titleLbl.alignment = .center
 
         resolveColorEnableCheck.translatesAutoresizingMaskIntoConstraints = false
-        resolveColorEnableCheck.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
+        resolveColorEnableCheck.font = VisionFont.ui(size: 10.5, weight: .medium)
         resolveColorEnableCheck.target = self
         resolveColorEnableCheck.action = #selector(onResolveColorConfigChanged)
 
         let grpLbl = NSTextField(labelWithString: "ColorGroup:")
         grpLbl.translatesAutoresizingMaskIntoConstraints = false
-        grpLbl.font = NSFont.systemFont(ofSize: 10.5, weight: .regular)
+        grpLbl.font = VisionFont.ui(size: 10.5, weight: .regular)
         grpLbl.textColor = NSColor(calibratedWhite: 0.72, alpha: 1.0)
 
         resolveGroupField.translatesAutoresizingMaskIntoConstraints = false
-        resolveGroupField.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        resolveGroupField.font = VisionFont.ui(size: 11, weight: .medium)
         resolveGroupField.placeholderString = "Lumix - VLog"
         resolveGroupField.delegate = self
         resolveGroupField.target = self
@@ -1656,35 +1660,35 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
 
         let drxTitleLbl = NSTextField(labelWithString: "PowerGrade (.drx):")
         drxTitleLbl.translatesAutoresizingMaskIntoConstraints = false
-        drxTitleLbl.font = NSFont.systemFont(ofSize: 10.5, weight: .regular)
+        drxTitleLbl.font = VisionFont.ui(size: 10.5, weight: .regular)
         drxTitleLbl.textColor = NSColor(calibratedWhite: 0.72, alpha: 1.0)
 
         resolveDRXLabel.translatesAutoresizingMaskIntoConstraints = false
-        resolveDRXLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular)
+        resolveDRXLabel.font = VisionFont.tabular(size: 10, weight: .regular)
         resolveDRXLabel.textColor = NSColor(calibratedWhite: 0.62, alpha: 1.0)
         resolveDRXLabel.lineBreakMode = .byTruncatingMiddle
 
         resolveDRXValidationBadge.translatesAutoresizingMaskIntoConstraints = false
-        resolveDRXValidationBadge.font = NSFont.systemFont(ofSize: 10, weight: .bold)
+        resolveDRXValidationBadge.font = VisionFont.ui(size: 10, weight: .bold)
 
         resolveDRXValidationDetails.translatesAutoresizingMaskIntoConstraints = false
-        resolveDRXValidationDetails.font = NSFont.systemFont(ofSize: 9.5, weight: .regular)
+        resolveDRXValidationDetails.font = VisionFont.ui(size: 9.5, weight: .regular)
         resolveDRXValidationDetails.textColor = NSColor(calibratedWhite: 0.56, alpha: 1.0)
 
         resolveChooseDRXBtn.translatesAutoresizingMaskIntoConstraints = false
-        resolveChooseDRXBtn.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
+        resolveChooseDRXBtn.font = VisionFont.ui(size: 10.5, weight: .medium)
         resolveChooseDRXBtn.target = self
         resolveChooseDRXBtn.action = #selector(onChooseDRXClicked)
 
         resolveClearDRXBtn.translatesAutoresizingMaskIntoConstraints = false
-        resolveClearDRXBtn.font = NSFont.systemFont(ofSize: 10, weight: .bold)
+        resolveClearDRXBtn.font = VisionFont.ui(size: 10, weight: .bold)
         resolveClearDRXBtn.toolTip = "Rimuovi file .drx"
         resolveClearDRXBtn.target = self
         resolveClearDRXBtn.action = #selector(onClearDRXClicked)
 
         let infoLbl = NSTextField(wrappingLabelWithString: "All'invio: assegna ColorGroup, applica il .drx e scrive EXP+SH/HI (1), WB (2), CON Lum (3), CON (4) e SAT HSV (6).")
         infoLbl.translatesAutoresizingMaskIntoConstraints = false
-        infoLbl.font = NSFont.systemFont(ofSize: 9.5, weight: .regular)
+        infoLbl.font = VisionFont.ui(size: 9.5, weight: .regular)
         infoLbl.textColor = NSColor(calibratedWhite: 0.50, alpha: 1.0)
 
         for v in [titleLbl, resolveColorEnableCheck, grpLbl, resolveGroupField, drxTitleLbl, resolveDRXLabel, resolveDRXValidationBadge, resolveDRXValidationDetails, resolveChooseDRXBtn, resolveClearDRXBtn, infoLbl] {
@@ -1867,18 +1871,13 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
             emptyHintLabel.isHidden = true
 
             let slot: TimelineResolutionSlot = model.isHybridMode ? model.activeEditingSlot : .primary
-            let slotFmt = model.format(for: slot)
-            let slotLabel = model.isHybridMode
-                ? " • \(slot.shortTag) \(Int(slotFmt.size.width))×\(Int(slotFmt.size.height))"
-                : ""
 
             if videoClips.count == 1 {
                 clipNameLabel.stringValue = first.mediaItem.name
-                let dur = CMTimeGetSeconds(first.duration)
-                clipInfoLabel.stringValue = String(format: "Traccia V%d • Durata %.2fs%@", first.trackIndex + 1, dur, slotLabel)
+                clipInfoLabel.stringValue = Self.formatInspectorClipMeta(for: first)
             } else {
                 clipNameLabel.stringValue = "\(videoClips.count) clip video selezionate"
-                clipInfoLabel.stringValue = "Modifica simultanea\(slotLabel)"
+                clipInfoLabel.stringValue = "Modifica simultanea"
             }
 
             hybridSlotCard.isHidden = !model.isHybridMode
@@ -1893,20 +1892,8 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
             for (idx, btn) in orientationBtns.enumerated() where idx < orientCases.count {
                 btn.isAccentActive = (first.orientation == orientCases[idx])
             }
-            if model.isHybridMode {
-                let r1 = model.resolvedTransform(for: first, slot: .primary).rotationDegrees
-                let r2 = model.resolvedTransform(for: first, slot: .secondary).rotationDegrees
-                if abs(r1 - r2) > 1.0 {
-                    orientTitleLabel.stringValue = String(format: "ORIENTAMENTO (⚠ R1 %.0f° ≠ R2 %.0f°)", r1, r2)
-                    orientTitleLabel.textColor = .systemOrange
-                } else {
-                    orientTitleLabel.stringValue = "ORIENTAMENTO (R1 + R2)"
-                    orientTitleLabel.textColor = NSColor(calibratedWhite: 0.62, alpha: 1.0)
-                }
-            } else {
-                orientTitleLabel.stringValue = "ORIENTAMENTO"
-                orientTitleLabel.textColor = NSColor(calibratedWhite: 0.62, alpha: 1.0)
-            }
+            orientTitleLabel.stringValue = "Orientamento"
+            orientTitleLabel.textColor = NSColor(calibratedWhite: 0.68, alpha: 1.0)
             isRefreshingUI = true
             if let sIdx = ClipScalingMode.allCases.firstIndex(of: t.scalingMode) {
                 scalingDropdown.selectItem(at: sIdx)
@@ -1956,8 +1943,7 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
             emptyHintLabel.isHidden = true
             if videoClips.count == 1 {
                 clipNameLabel.stringValue = first.mediaItem.name
-                let dur = CMTimeGetSeconds(first.duration)
-                clipInfoLabel.stringValue = String(format: "Traccia V%d • Durata %.2fs", first.trackIndex + 1, dur)
+                clipInfoLabel.stringValue = Self.formatInspectorClipMeta(for: first)
             } else {
                 clipNameLabel.stringValue = "\(videoClips.count) clip video selezionate"
                 clipInfoLabel.stringValue = "Grading simultaneo su tutte le clip"
@@ -2032,8 +2018,7 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
 
         if audioClips.count == 1 {
             clipNameLabel.stringValue = first.mediaItem.name
-            let dur = CMTimeGetSeconds(first.duration)
-            clipInfoLabel.stringValue = String(format: "Traccia A%d • Durata %.2fs", first.trackIndex + 1, dur)
+            clipInfoLabel.stringValue = Self.formatInspectorClipMeta(for: first)
         } else {
             clipNameLabel.stringValue = "\(audioClips.count) clip audio selezionate"
             clipInfoLabel.stringValue = "Modifica simultanea su tutte le clip"
@@ -3148,14 +3133,14 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         let card = NSView()
         card.translatesAutoresizingMaskIntoConstraints = false
         card.wantsLayer = true
-        card.layer?.backgroundColor = NSColor(calibratedWhite: 0.12, alpha: 1.0).cgColor
-        card.layer?.borderColor = NSColor(calibratedWhite: 0.20, alpha: 1.0).cgColor
+        card.layer?.backgroundColor = NSColor(calibratedWhite: 0.078, alpha: 1.0).cgColor
+        card.layer?.borderColor = NSColor(calibratedWhite: 0.140, alpha: 1.0).cgColor
         card.layer?.borderWidth = 1.0
         card.layer?.cornerRadius = 6
 
         let titleLbl = NSTextField(labelWithString: title)
         titleLbl.translatesAutoresizingMaskIntoConstraints = false
-        titleLbl.font = NSFont.systemFont(ofSize: 9.5, weight: .bold)
+        titleLbl.font = VisionFont.ui(size: 9.5, weight: .bold)
         titleLbl.textColor = NSColor(calibratedWhite: 0.62, alpha: 1.0)
         titleLbl.alignment = .center
         card.addSubview(titleLbl)
@@ -3196,18 +3181,18 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
 
         let lbl = NSTextField(labelWithString: label)
         lbl.translatesAutoresizingMaskIntoConstraints = false
-        lbl.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
+        lbl.font = VisionFont.ui(size: 10.5, weight: .medium)
         lbl.textColor = NSColor(calibratedWhite: 0.78, alpha: 1.0)
         row.addSubview(lbl)
 
         valueLabel.translatesAutoresizingMaskIntoConstraints = false
-        valueLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
+        valueLabel.font = VisionFont.tabular(size: 10.5, weight: .semibold)
         valueLabel.textColor = .white
         valueLabel.alignment = .right
         row.addSubview(valueLabel)
 
         resetButton.translatesAutoresizingMaskIntoConstraints = false
-        resetButton.font = NSFont.systemFont(ofSize: 10, weight: .bold)
+        resetButton.font = VisionFont.ui(size: 10, weight: .bold)
         resetButton.target = self
         resetButton.action = resetAction
         row.addSubview(resetButton)
@@ -3243,7 +3228,7 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
 
         if let extra = extraButton {
             extra.translatesAutoresizingMaskIntoConstraints = false
-            extra.font = NSFont.systemFont(ofSize: 10, weight: .semibold)
+            extra.font = VisionFont.ui(size: 10, weight: .semibold)
             row.addSubview(extra)
             constraints.append(contentsOf: [
                 extra.centerYAnchor.constraint(equalTo: lbl.centerYAnchor),
@@ -3267,13 +3252,13 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         // 1) Hybrid Resolution Indicator (read-only badge: follows whichever pane is active in the Viewer)
         hybridSlotCard.translatesAutoresizingMaskIntoConstraints = false
         hybridSlotCard.wantsLayer = true
-        hybridSlotCard.layer?.backgroundColor = NSColor(calibratedWhite: 0.12, alpha: 1.0).cgColor
+        hybridSlotCard.layer?.backgroundColor = NSColor(calibratedWhite: 0.078, alpha: 1.0).cgColor
         hybridSlotCard.layer?.borderColor = NSColor.systemCyan.withAlphaComponent(0.35).cgColor
         hybridSlotCard.layer?.borderWidth = 1.0
         hybridSlotCard.layer?.cornerRadius = 6
 
         videoSlotR1Btn.translatesAutoresizingMaskIntoConstraints = false
-        videoSlotR1Btn.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
+        videoSlotR1Btn.font = VisionFont.tabular(size: 10.5, weight: .semibold)
         videoSlotR1Btn.isEnabled = false
         videoSlotR1Btn.isBoxless = true
         videoSlotR1Btn.activeTintColor = .systemCyan
@@ -3287,10 +3272,11 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
             videoSlotR1Btn.heightAnchor.constraint(equalToConstant: 20)
         ])
 
-        // Helper: truly collapsible card using a vertical NSStackView so hiding `body` shrinks the card height cleanly!
+        // Helper: collapsible card where clicking the centered title toggles expand/collapse (no chevron!).
+        // Optionally places a left action icon (e.g. .power) where the chevron used to be.
         func makeCollapsibleVideoCard(
             title: String,
-            toggleBtn: FlatButton,
+            leftIconBtn: FlatButton? = nil,
             resetBtn: FlatButton,
             isExpanded: Bool,
             toggleAction: Selector,
@@ -3300,29 +3286,22 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
             let card = NSView()
             card.translatesAutoresizingMaskIntoConstraints = false
             card.wantsLayer = true
-            card.layer?.backgroundColor = NSColor(calibratedWhite: 0.12, alpha: 1.0).cgColor
-            card.layer?.borderColor = NSColor(calibratedWhite: 0.20, alpha: 1.0).cgColor
+            card.layer?.backgroundColor = NSColor(calibratedWhite: 0.062, alpha: 1.0).cgColor
+            card.layer?.borderColor = NSColor(calibratedWhite: 0.120, alpha: 1.0).cgColor
             card.layer?.borderWidth = 1.0
             card.layer?.cornerRadius = 6
 
             let header = NSView()
             header.translatesAutoresizingMaskIntoConstraints = false
 
-            toggleBtn.translatesAutoresizingMaskIntoConstraints = false
-            toggleBtn.title = ""
-            toggleBtn.image = Lucide.template(isExpanded ? .chevronDown : .chevronRight, size: 12)
-            toggleBtn.imagePosition = .imageOnly
-            toggleBtn.isBoxless = true
-            toggleBtn.target = self
-            toggleBtn.action = toggleAction
-            header.addSubview(toggleBtn)
-
-            let titleLbl = NSTextField(labelWithString: title)
-            titleLbl.translatesAutoresizingMaskIntoConstraints = false
-            titleLbl.font = NSFont.systemFont(ofSize: 9.5, weight: .bold)
-            titleLbl.textColor = NSColor(calibratedWhite: 0.62, alpha: 1.0)
-            titleLbl.alignment = .center
-            header.addSubview(titleLbl)
+            let titleBtn = FlatButton(title: title)
+            titleBtn.translatesAutoresizingMaskIntoConstraints = false
+            titleBtn.isBoxless = true
+            titleBtn.font = VisionFont.ui(size: 9.5, weight: .bold)
+            titleBtn.toolTip = "Clicca per espandere/comprimere \(title)"
+            titleBtn.target = self
+            titleBtn.action = toggleAction
+            header.addSubview(titleBtn)
 
             resetBtn.translatesAutoresizingMaskIntoConstraints = false
             styleResetIconButton(resetBtn, toolTip: resetToolTip)
@@ -3330,23 +3309,33 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
             resetBtn.action = resetAction
             header.addSubview(resetBtn)
 
-            NSLayoutConstraint.activate([
+            var hCons: [NSLayoutConstraint] = [
                 header.heightAnchor.constraint(equalToConstant: 24),
-                toggleBtn.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-                toggleBtn.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 6),
-                toggleBtn.widthAnchor.constraint(equalToConstant: 18),
-                toggleBtn.heightAnchor.constraint(equalToConstant: 18),
-
-                titleLbl.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-                titleLbl.centerXAnchor.constraint(equalTo: header.centerXAnchor),
-                titleLbl.leadingAnchor.constraint(greaterThanOrEqualTo: toggleBtn.trailingAnchor, constant: 4),
-                titleLbl.trailingAnchor.constraint(lessThanOrEqualTo: resetBtn.leadingAnchor, constant: -4),
+                titleBtn.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+                titleBtn.centerXAnchor.constraint(equalTo: header.centerXAnchor),
+                titleBtn.heightAnchor.constraint(equalToConstant: 20),
+                titleBtn.trailingAnchor.constraint(lessThanOrEqualTo: resetBtn.leadingAnchor, constant: -4),
 
                 resetBtn.centerYAnchor.constraint(equalTo: header.centerYAnchor),
                 resetBtn.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -6),
                 resetBtn.widthAnchor.constraint(equalToConstant: 20),
                 resetBtn.heightAnchor.constraint(equalToConstant: 18)
-            ])
+            ]
+
+            if let leftBtn = leftIconBtn {
+                leftBtn.translatesAutoresizingMaskIntoConstraints = false
+                header.addSubview(leftBtn)
+                hCons.append(contentsOf: [
+                    leftBtn.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+                    leftBtn.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 6),
+                    leftBtn.widthAnchor.constraint(equalToConstant: 20),
+                    leftBtn.heightAnchor.constraint(equalToConstant: 18),
+                    titleBtn.leadingAnchor.constraint(greaterThanOrEqualTo: leftBtn.trailingAnchor, constant: 4)
+                ])
+            } else {
+                hCons.append(titleBtn.leadingAnchor.constraint(greaterThanOrEqualTo: header.leadingAnchor, constant: 26))
+            }
+            NSLayoutConstraint.activate(hCons)
 
             let body = NSStackView()
             body.translatesAutoresizingMaskIntoConstraints = false
@@ -3388,7 +3377,7 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
 
             let lLbl = NSTextField(labelWithString: leftLabel)
             lLbl.translatesAutoresizingMaskIntoConstraints = false
-            lLbl.font = NSFont.systemFont(ofSize: 9.5, weight: .medium)
+            lLbl.font = VisionFont.ui(size: 9.5, weight: .medium)
             lLbl.textColor = NSColor(calibratedWhite: 0.66, alpha: 1.0)
             row.addSubview(lLbl)
 
@@ -3397,7 +3386,7 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
 
             let rLbl = NSTextField(labelWithString: rightLabel)
             rLbl.translatesAutoresizingMaskIntoConstraints = false
-            rLbl.font = NSFont.systemFont(ofSize: 9.5, weight: .medium)
+            rLbl.font = VisionFont.ui(size: 9.5, weight: .medium)
             rLbl.textColor = NSColor(calibratedWhite: 0.66, alpha: 1.0)
             row.addSubview(rLbl)
 
@@ -3442,20 +3431,16 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
             return row
         }
 
-        // 1b) Segment-wise Orientation Card (shared across R1 & R2, decoupled from Rotation)
-        let orientationCard = NSView()
-        orientationCard.translatesAutoresizingMaskIntoConstraints = false
-        orientationCard.wantsLayer = true
-        orientationCard.layer?.backgroundColor = NSColor(calibratedWhite: 0.12, alpha: 1.0).cgColor
-        orientationCard.layer?.borderColor = NSColor(calibratedWhite: 0.20, alpha: 1.0).cgColor
-        orientationCard.layer?.borderWidth = 1.0
-        orientationCard.layer?.cornerRadius = 6
+        // 1b) Inline Segment-wise Orientation (no container box, no discrepancy warning)
+        let orientationSection = NSView()
+        orientationSection.translatesAutoresizingMaskIntoConstraints = false
 
         let orientLbl = orientTitleLabel
         orientLbl.translatesAutoresizingMaskIntoConstraints = false
-        orientLbl.font = NSFont.systemFont(ofSize: 9.5, weight: .bold)
-        orientLbl.textColor = NSColor(calibratedWhite: 0.62, alpha: 1.0)
-        orientationCard.addSubview(orientLbl)
+        orientLbl.font = VisionFont.ui(size: 9.5, weight: .medium)
+        orientLbl.textColor = NSColor(calibratedWhite: 0.68, alpha: 1.0)
+        orientLbl.alignment = .left
+        orientationSection.addSubview(orientLbl)
 
         let orientRow = NSStackView(views: orientationBtns)
         orientRow.translatesAutoresizingMaskIntoConstraints = false
@@ -3464,40 +3449,35 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         orientRow.spacing = 4
         for (idx, btn) in orientationBtns.enumerated() {
             btn.tag = idx
-            btn.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
+            btn.font = VisionFont.tabular(size: 10.5, weight: .semibold)
             btn.activeTintColor = .systemCyan
-            btn.toolTip = "Orientamento dello spezzone (coerente tra R1 e R2, slegato da Rotazione e Media Pool)"
+            btn.toolTip = "Orientamento dello spezzone (0°/90°/180°/270°)"
             btn.target = self
             btn.action = #selector(onSegmentOrientationClicked(_:))
         }
-        orientationCard.addSubview(orientRow)
+        orientationSection.addSubview(orientRow)
 
         NSLayoutConstraint.activate([
-            orientLbl.topAnchor.constraint(equalTo: orientationCard.topAnchor, constant: 7),
-            orientLbl.leadingAnchor.constraint(equalTo: orientationCard.leadingAnchor, constant: 10),
-            orientLbl.trailingAnchor.constraint(equalTo: orientationCard.trailingAnchor, constant: -10),
+            orientLbl.topAnchor.constraint(equalTo: orientationSection.topAnchor, constant: 2),
+            orientLbl.leadingAnchor.constraint(equalTo: orientationSection.leadingAnchor),
+            orientLbl.trailingAnchor.constraint(equalTo: orientationSection.trailingAnchor),
 
-            orientRow.topAnchor.constraint(equalTo: orientLbl.bottomAnchor, constant: 6),
-            orientRow.leadingAnchor.constraint(equalTo: orientationCard.leadingAnchor, constant: 10),
-            orientRow.trailingAnchor.constraint(equalTo: orientationCard.trailingAnchor, constant: -10),
-            orientRow.bottomAnchor.constraint(equalTo: orientationCard.bottomAnchor, constant: -8),
+            orientRow.topAnchor.constraint(equalTo: orientLbl.bottomAnchor, constant: 4),
+            orientRow.leadingAnchor.constraint(equalTo: orientationSection.leadingAnchor),
+            orientRow.trailingAnchor.constraint(equalTo: orientationSection.trailingAnchor),
+            orientRow.bottomAnchor.constraint(equalTo: orientationSection.bottomAnchor, constant: -2),
             orientRow.heightAnchor.constraint(equalToConstant: 22)
         ])
 
-        // 2) Scaling Card (Single row: "Scaling" | dropdown | borderless reset icon)
-        let scalingCard = NSView()
-        scalingCard.translatesAutoresizingMaskIntoConstraints = false
-        scalingCard.wantsLayer = true
-        scalingCard.layer?.backgroundColor = NSColor(calibratedWhite: 0.12, alpha: 1.0).cgColor
-        scalingCard.layer?.borderColor = NSColor(calibratedWhite: 0.20, alpha: 1.0).cgColor
-        scalingCard.layer?.borderWidth = 1.0
-        scalingCard.layer?.cornerRadius = 6
+        // 2) Inline Scaling Row (no container box)
+        let scalingRow = NSView()
+        scalingRow.translatesAutoresizingMaskIntoConstraints = false
 
         let scalingLbl = NSTextField(labelWithString: "Scaling")
         scalingLbl.translatesAutoresizingMaskIntoConstraints = false
-        scalingLbl.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
-        scalingLbl.textColor = NSColor(calibratedWhite: 0.80, alpha: 1.0)
-        scalingCard.addSubview(scalingLbl)
+        scalingLbl.font = VisionFont.ui(size: 9.5, weight: .medium)
+        scalingLbl.textColor = NSColor(calibratedWhite: 0.68, alpha: 1.0)
+        scalingRow.addSubview(scalingLbl)
 
         scalingDropdown.translatesAutoresizingMaskIntoConstraints = false
         for mode in ClipScalingMode.allCases {
@@ -3506,35 +3486,35 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         scalingDropdown.onSelectionChanged = { [weak self] idx, _ in
             self?.onScalingModeSelected(index: idx)
         }
-        scalingCard.addSubview(scalingDropdown)
+        scalingRow.addSubview(scalingDropdown)
 
         resetScalingBtn.translatesAutoresizingMaskIntoConstraints = false
         styleResetIconButton(resetScalingBtn, toolTip: "Ripristina scaling predefinito")
         resetScalingBtn.target = self
         resetScalingBtn.action = #selector(onResetScalingClicked)
-        scalingCard.addSubview(resetScalingBtn)
+        scalingRow.addSubview(resetScalingBtn)
 
         NSLayoutConstraint.activate([
-            scalingLbl.leadingAnchor.constraint(equalTo: scalingCard.leadingAnchor, constant: 10),
-            scalingLbl.centerYAnchor.constraint(equalTo: scalingCard.centerYAnchor),
-            scalingLbl.widthAnchor.constraint(equalToConstant: 46),
+            scalingRow.heightAnchor.constraint(equalToConstant: 24),
+            scalingLbl.leadingAnchor.constraint(equalTo: scalingRow.leadingAnchor),
+            scalingLbl.centerYAnchor.constraint(equalTo: scalingRow.centerYAnchor),
+            scalingLbl.widthAnchor.constraint(equalToConstant: 44),
 
-            scalingDropdown.leadingAnchor.constraint(equalTo: scalingLbl.trailingAnchor, constant: 6),
+            scalingDropdown.leadingAnchor.constraint(equalTo: scalingLbl.trailingAnchor, constant: 4),
             scalingDropdown.trailingAnchor.constraint(equalTo: resetScalingBtn.leadingAnchor, constant: -4),
-            scalingDropdown.topAnchor.constraint(equalTo: scalingCard.topAnchor, constant: 7),
-            scalingDropdown.bottomAnchor.constraint(equalTo: scalingCard.bottomAnchor, constant: -7),
+            scalingDropdown.centerYAnchor.constraint(equalTo: scalingRow.centerYAnchor),
             scalingDropdown.heightAnchor.constraint(equalToConstant: 22),
 
-            resetScalingBtn.trailingAnchor.constraint(equalTo: scalingCard.trailingAnchor, constant: -6),
-            resetScalingBtn.centerYAnchor.constraint(equalTo: scalingCard.centerYAnchor),
+            resetScalingBtn.trailingAnchor.constraint(equalTo: scalingRow.trailingAnchor),
+            resetScalingBtn.centerYAnchor.constraint(equalTo: scalingRow.centerYAnchor),
             resetScalingBtn.widthAnchor.constraint(equalToConstant: 20),
             resetScalingBtn.heightAnchor.constraint(equalToConstant: 18)
         ])
 
-        // 3) Collapsible Transform Card (no sliders, paired X/Y, no -90/+90 quick buttons)
+        // 3) Collapsible Transform Card (click title to toggle; no chevron)
         let (transformCard, transformBody) = makeCollapsibleVideoCard(
             title: "TRASFORMAZIONE",
-            toggleBtn: transformToggleBtn,
+            leftIconBtn: nil,
             resetBtn: resetTransformAllBtn,
             isExpanded: isTransformSectionExpanded,
             toggleAction: #selector(onToggleTransformSectionClicked),
@@ -3574,7 +3554,7 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         rotRow.translatesAutoresizingMaskIntoConstraints = false
         let rotLbl = NSTextField(labelWithString: "Rotazione")
         rotLbl.translatesAutoresizingMaskIntoConstraints = false
-        rotLbl.font = NSFont.systemFont(ofSize: 9.5, weight: .medium)
+        rotLbl.font = VisionFont.ui(size: 9.5, weight: .medium)
         rotLbl.textColor = NSColor(calibratedWhite: 0.66, alpha: 1.0)
         rotField.translatesAutoresizingMaskIntoConstraints = false
         rotRow.addSubview(rotLbl)
@@ -3591,8 +3571,8 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
 
         let anchorPairRow = makePairedFieldRow(leftLabel: "Anchor X", leftField: anchorXField, rightLabel: "Y", rightField: anchorYField)
 
-        flipHBtn.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
-        flipVBtn.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+        flipHBtn.font = VisionFont.ui(size: 10.5, weight: .semibold)
+        flipVBtn.font = VisionFont.ui(size: 10.5, weight: .semibold)
         flipHBtn.target = self
         flipHBtn.action = #selector(onFlipHClicked)
         flipVBtn.target = self
@@ -3603,17 +3583,26 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         flipRow.distribution = .fillEqually
         flipRow.spacing = 6
 
-        // Embed Orientation, Scaling & Perspective INSIDE TRASFORMAZIONE card
-        for view in [orientationCard, scalingCard, zoomPairRow, posPairRow, rotRow, anchorPairRow, flipRow, makePerspectiveCard()] {
+        // Exact requested order inside TRASFORMAZIONE:
+        // Scaling, Zoom, Pos, Anchor, Rotazione, Orientamento, Prospettiva, Flip H/V
+        let makeSep = { () -> NSView in
+            let s = NSView()
+            s.translatesAutoresizingMaskIntoConstraints = false
+            s.wantsLayer = true
+            s.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.06).cgColor
+            s.heightAnchor.constraint(equalToConstant: 1).isActive = true
+            return s
+        }
+        for view in [scalingRow, makeSep(), zoomPairRow, posPairRow, anchorPairRow, rotRow, makeSep(), orientationSection, makeSep(), makePerspectiveCard(), makeSep(), flipRow] {
             transformBody.addArrangedSubview(view)
             view.widthAnchor.constraint(equalTo: transformBody.widthAnchor, constant: -20).isActive = true
         }
         flipRow.heightAnchor.constraint(equalToConstant: 22).isActive = true
 
-        // 4) Collapsible Crop Card (title "RITAGLIO", no "CROP %", no sliders)
+        // 4) Collapsible Crop Card (title "RITAGLIO", click title to toggle; no chevron)
         let (cropCard, cropBody) = makeCollapsibleVideoCard(
             title: "RITAGLIO",
-            toggleBtn: cropToggleBtn,
+            leftIconBtn: nil,
             resetBtn: resetCropAllBtn,
             isExpanded: isCropSectionExpanded,
             toggleAction: #selector(onToggleCropSectionClicked),
@@ -3638,14 +3627,54 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
             view.widthAnchor.constraint(equalTo: cropBody.widthAnchor, constant: -20).isActive = true
         }
 
-        // 5) Dynamic Zoom Card
-        let dynamicZoomCard = makeDynamicZoomCard()
+        // 5) Collapsible Dynamic Zoom Card (power icon on left, click title to toggle)
+        dynamicZoomToggleBtn.translatesAutoresizingMaskIntoConstraints = false
+        dynamicZoomToggleBtn.title = ""
+        dynamicZoomToggleBtn.image = Lucide.template(.power, size: 12)
+        dynamicZoomToggleBtn.imagePosition = .imageOnly
+        dynamicZoomToggleBtn.isBoxless = true
+        dynamicZoomToggleBtn.activeTintColor = .systemRed
+        dynamicZoomToggleBtn.toolTip = "Attiva/Disattiva Dynamic Zoom"
+        dynamicZoomToggleBtn.target = self
+        dynamicZoomToggleBtn.action = #selector(onDynamicZoomToggleClicked)
 
-        // 6) Stabilization Card
-        let stabCard = makeStabilizationCard()
+        let (dynamicZoomCard, dynamicZoomBody) = makeCollapsibleVideoCard(
+            title: "DYNAMIC ZOOM",
+            leftIconBtn: dynamicZoomToggleBtn,
+            resetBtn: dynamicZoomResetBtn,
+            isExpanded: isDynamicZoomSectionExpanded,
+            toggleAction: #selector(onToggleDynamicZoomSectionClicked),
+            resetAction: #selector(onDynamicZoomResetClicked),
+            resetToolTip: "Ripristina Dynamic Zoom"
+        )
+        self.dynamicZoomBodyView = dynamicZoomBody
+        populateDynamicZoomBody(dynamicZoomBody)
 
-        // 7) Propagation Card (single row of 3 icon-only buttons: Copy, Paste, Reset)
-        let (propCard, propBody) = makeVideoCard(title: "PROPAGAZIONE TRASFORMAZIONE")
+        // 6) Collapsible Stabilization Card (power icon on left, click title to toggle)
+        stabToggleBtn.translatesAutoresizingMaskIntoConstraints = false
+        stabToggleBtn.title = ""
+        stabToggleBtn.image = Lucide.template(.power, size: 12)
+        stabToggleBtn.imagePosition = .imageOnly
+        stabToggleBtn.isBoxless = true
+        stabToggleBtn.activeTintColor = .systemRed
+        stabToggleBtn.toolTip = "Attiva/disattiva stabilizzazione video non distruttiva"
+        stabToggleBtn.target = self
+        stabToggleBtn.action = #selector(onStabToggleClicked)
+
+        let (stabCard, stabBody) = makeCollapsibleVideoCard(
+            title: "STABILIZZAZIONE",
+            leftIconBtn: stabToggleBtn,
+            resetBtn: stabResetBtn,
+            isExpanded: isStabSectionExpanded,
+            toggleAction: #selector(onToggleStabSectionClicked),
+            resetAction: #selector(onStabResetClicked),
+            resetToolTip: "Ripristina e disattiva stabilizzazione"
+        )
+        self.stabBodyView = stabBody
+        populateStabilizationBody(stabBody)
+
+        // 7) Modifiche Card (single row of 3 icon-only buttons: Copy, Paste, Reset)
+        let (propCard, propBody) = makeVideoCard(title: "MODIFICHE")
         copyTransformBtn.title = ""
         copyTransformBtn.image = Lucide.template(.copy, size: 13)
         copyTransformBtn.imagePosition = .imageOnly
@@ -3684,19 +3713,9 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
     }
 
     private func makePerspectiveCard() -> NSView {
+        // Inline perspective controls (no container box; wand icon on LEFT, reset on RIGHT, Auto-Zoom as FlatButton)
         let card = NSView()
         card.translatesAutoresizingMaskIntoConstraints = false
-        card.wantsLayer = true
-        card.layer?.backgroundColor = NSColor(calibratedWhite: 0.12, alpha: 1.0).cgColor
-        card.layer?.borderColor = NSColor(calibratedWhite: 0.20, alpha: 1.0).cgColor
-        card.layer?.borderWidth = 1.0
-        card.layer?.cornerRadius = 6
-
-        let titleLbl = NSTextField(labelWithString: "PROSPETTIVA")
-        titleLbl.translatesAutoresizingMaskIntoConstraints = false
-        titleLbl.font = NSFont.systemFont(ofSize: 9.5, weight: .bold)
-        titleLbl.textColor = NSColor(calibratedWhite: 0.62, alpha: 1.0)
-        card.addSubview(titleLbl)
 
         perspectiveAutoBtn.translatesAutoresizingMaskIntoConstraints = false
         perspectiveAutoBtn.title = ""
@@ -3708,6 +3727,13 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         perspectiveAutoBtn.action = #selector(onPerspectiveAutoClicked)
         card.addSubview(perspectiveAutoBtn)
 
+        let titleLbl = NSTextField(labelWithString: "PROSPETTIVA")
+        titleLbl.translatesAutoresizingMaskIntoConstraints = false
+        titleLbl.font = VisionFont.ui(size: 9.5, weight: .bold)
+        titleLbl.textColor = NSColor(calibratedWhite: 0.62, alpha: 1.0)
+        titleLbl.alignment = .center
+        card.addSubview(titleLbl)
+
         perspectiveResetBtn.translatesAutoresizingMaskIntoConstraints = false
         styleResetIconButton(perspectiveResetBtn, toolTip: "Ripristina Pitch/Yaw")
         perspectiveResetBtn.target = self
@@ -3716,7 +3742,7 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
 
         let pLbl = NSTextField(labelWithString: "Pitch")
         pLbl.translatesAutoresizingMaskIntoConstraints = false
-        pLbl.font = NSFont.systemFont(ofSize: 9.5, weight: .medium)
+        pLbl.font = VisionFont.ui(size: 9.5, weight: .medium)
         pLbl.textColor = NSColor(calibratedWhite: 0.68, alpha: 1.0)
         card.addSubview(pLbl)
 
@@ -3734,13 +3760,13 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         card.addSubview(perspectivePitchSlider)
 
         perspectivePitchLabel.translatesAutoresizingMaskIntoConstraints = false
-        perspectivePitchLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .semibold)
+        perspectivePitchLabel.font = VisionFont.tabular(size: 9.5, weight: .semibold)
         perspectivePitchLabel.alignment = .right
         card.addSubview(perspectivePitchLabel)
 
         let yLbl = NSTextField(labelWithString: "Yaw")
         yLbl.translatesAutoresizingMaskIntoConstraints = false
-        yLbl.font = NSFont.systemFont(ofSize: 9.5, weight: .medium)
+        yLbl.font = VisionFont.ui(size: 9.5, weight: .medium)
         yLbl.textColor = NSColor(calibratedWhite: 0.68, alpha: 1.0)
         card.addSubview(yLbl)
 
@@ -3758,50 +3784,53 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         card.addSubview(perspectiveYawSlider)
 
         perspectiveYawLabel.translatesAutoresizingMaskIntoConstraints = false
-        perspectiveYawLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .semibold)
+        perspectiveYawLabel.font = VisionFont.tabular(size: 9.5, weight: .semibold)
         perspectiveYawLabel.alignment = .right
         card.addSubview(perspectiveYawLabel)
 
         perspectiveAutoZoomCheck.translatesAutoresizingMaskIntoConstraints = false
-        perspectiveAutoZoomCheck.font = NSFont.systemFont(ofSize: 9.5, weight: .medium)
+        perspectiveAutoZoomCheck.font = VisionFont.ui(size: 10, weight: .semibold)
+        perspectiveAutoZoomCheck.activeTintColor = .systemCyan
+        perspectiveAutoZoomCheck.toolTip = "Zoom automatico per eliminare eventuali bordi neri introdotti da Pitch/Yaw"
         perspectiveAutoZoomCheck.target = self
         perspectiveAutoZoomCheck.action = #selector(onPerspectiveAutoZoomToggled)
         card.addSubview(perspectiveAutoZoomCheck)
 
         perspectiveStatusLabel.translatesAutoresizingMaskIntoConstraints = false
-        perspectiveStatusLabel.font = NSFont.systemFont(ofSize: 9.0, weight: .regular)
+        perspectiveStatusLabel.font = VisionFont.ui(size: 9.0, weight: .regular)
         perspectiveStatusLabel.textColor = NSColor(calibratedWhite: 0.56, alpha: 1.0)
         perspectiveStatusLabel.lineBreakMode = .byTruncatingMiddle
+        perspectiveStatusLabel.alignment = .center
         card.addSubview(perspectiveStatusLabel)
 
         NSLayoutConstraint.activate([
-            titleLbl.topAnchor.constraint(equalTo: card.topAnchor, constant: 8),
+            titleLbl.topAnchor.constraint(equalTo: card.topAnchor, constant: 2),
             titleLbl.centerXAnchor.constraint(equalTo: card.centerXAnchor),
 
-            perspectiveResetBtn.centerYAnchor.constraint(equalTo: titleLbl.centerYAnchor),
-            perspectiveResetBtn.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -6),
-            perspectiveResetBtn.widthAnchor.constraint(equalToConstant: 20),
-            perspectiveResetBtn.heightAnchor.constraint(equalToConstant: 18),
-
             perspectiveAutoBtn.centerYAnchor.constraint(equalTo: titleLbl.centerYAnchor),
-            perspectiveAutoBtn.trailingAnchor.constraint(equalTo: perspectiveResetBtn.leadingAnchor, constant: -4),
+            perspectiveAutoBtn.leadingAnchor.constraint(equalTo: card.leadingAnchor),
             perspectiveAutoBtn.widthAnchor.constraint(equalToConstant: 20),
             perspectiveAutoBtn.heightAnchor.constraint(equalToConstant: 18),
 
-            pLbl.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
+            perspectiveResetBtn.centerYAnchor.constraint(equalTo: titleLbl.centerYAnchor),
+            perspectiveResetBtn.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+            perspectiveResetBtn.widthAnchor.constraint(equalToConstant: 20),
+            perspectiveResetBtn.heightAnchor.constraint(equalToConstant: 18),
+
+            pLbl.leadingAnchor.constraint(equalTo: card.leadingAnchor),
             pLbl.centerYAnchor.constraint(equalTo: perspectivePitchSlider.centerYAnchor),
             pLbl.widthAnchor.constraint(equalToConstant: 32),
 
-            perspectivePitchSlider.topAnchor.constraint(equalTo: titleLbl.bottomAnchor, constant: 8),
+            perspectivePitchSlider.topAnchor.constraint(equalTo: titleLbl.bottomAnchor, constant: 6),
             perspectivePitchSlider.leadingAnchor.constraint(equalTo: pLbl.trailingAnchor, constant: 4),
             perspectivePitchSlider.trailingAnchor.constraint(equalTo: perspectivePitchLabel.leadingAnchor, constant: -4),
             perspectivePitchSlider.heightAnchor.constraint(equalToConstant: 16),
 
             perspectivePitchLabel.centerYAnchor.constraint(equalTo: perspectivePitchSlider.centerYAnchor),
-            perspectivePitchLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
-            perspectivePitchLabel.widthAnchor.constraint(equalToConstant: 34),
+            perspectivePitchLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+            perspectivePitchLabel.widthAnchor.constraint(equalToConstant: 36),
 
-            yLbl.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
+            yLbl.leadingAnchor.constraint(equalTo: card.leadingAnchor),
             yLbl.centerYAnchor.constraint(equalTo: perspectiveYawSlider.centerYAnchor),
             yLbl.widthAnchor.constraint(equalToConstant: 32),
 
@@ -3811,60 +3840,54 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
             perspectiveYawSlider.heightAnchor.constraint(equalToConstant: 16),
 
             perspectiveYawLabel.centerYAnchor.constraint(equalTo: perspectiveYawSlider.centerYAnchor),
-            perspectiveYawLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
-            perspectiveYawLabel.widthAnchor.constraint(equalToConstant: 34),
+            perspectiveYawLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+            perspectiveYawLabel.widthAnchor.constraint(equalToConstant: 36),
 
-            perspectiveAutoZoomCheck.topAnchor.constraint(equalTo: perspectiveYawSlider.bottomAnchor, constant: 6),
-            perspectiveAutoZoomCheck.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
+            perspectiveAutoZoomCheck.topAnchor.constraint(equalTo: perspectiveYawSlider.bottomAnchor, constant: 7),
+            perspectiveAutoZoomCheck.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+            perspectiveAutoZoomCheck.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+            perspectiveAutoZoomCheck.heightAnchor.constraint(equalToConstant: 22),
 
-            perspectiveStatusLabel.centerYAnchor.constraint(equalTo: perspectiveAutoZoomCheck.centerYAnchor),
-            perspectiveStatusLabel.leadingAnchor.constraint(equalTo: perspectiveAutoZoomCheck.trailingAnchor, constant: 6),
-            perspectiveStatusLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
-            perspectiveAutoZoomCheck.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -8)
+            perspectiveStatusLabel.topAnchor.constraint(equalTo: perspectiveAutoZoomCheck.bottomAnchor, constant: 3),
+            perspectiveStatusLabel.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+            perspectiveStatusLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+            perspectiveStatusLabel.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -2)
         ])
 
         return card
     }
 
-    private func makeDynamicZoomCard() -> NSView {
-        let card = NSView()
-        card.translatesAutoresizingMaskIntoConstraints = false
-        card.wantsLayer = true
-        card.layer?.backgroundColor = NSColor(calibratedWhite: 0.12, alpha: 1.0).cgColor
-        card.layer?.borderColor = NSColor(calibratedWhite: 0.20, alpha: 1.0).cgColor
-        card.layer?.borderWidth = 1.0
-        card.layer?.cornerRadius = 6
+    private func populateDynamicZoomBody(_ body: NSStackView) {
+        let makeRow = { (label: String, slider: VisionSlider, valueLbl: NSTextField) -> NSView in
+            let row = NSView()
+            row.translatesAutoresizingMaskIntoConstraints = false
+            let lbl = NSTextField(labelWithString: label)
+            lbl.translatesAutoresizingMaskIntoConstraints = false
+            lbl.font = VisionFont.ui(size: 9.5, weight: .medium)
+            lbl.textColor = NSColor(calibratedWhite: 0.68, alpha: 1.0)
+            row.addSubview(lbl)
+            slider.translatesAutoresizingMaskIntoConstraints = false
+            row.addSubview(slider)
+            valueLbl.translatesAutoresizingMaskIntoConstraints = false
+            valueLbl.font = VisionFont.tabular(size: 9.5, weight: .semibold)
+            valueLbl.alignment = .right
+            row.addSubview(valueLbl)
+            NSLayoutConstraint.activate([
+                row.heightAnchor.constraint(equalToConstant: 18),
+                lbl.leadingAnchor.constraint(equalTo: row.leadingAnchor),
+                lbl.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+                lbl.widthAnchor.constraint(equalToConstant: 36),
+                slider.leadingAnchor.constraint(equalTo: lbl.trailingAnchor, constant: 4),
+                slider.trailingAnchor.constraint(equalTo: valueLbl.leadingAnchor, constant: -4),
+                slider.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+                slider.heightAnchor.constraint(equalToConstant: 16),
+                valueLbl.trailingAnchor.constraint(equalTo: row.trailingAnchor),
+                valueLbl.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+                valueLbl.widthAnchor.constraint(equalToConstant: 36)
+            ])
+            return row
+        }
 
-        let titleLbl = NSTextField(labelWithString: "DYNAMIC ZOOM")
-        titleLbl.translatesAutoresizingMaskIntoConstraints = false
-        titleLbl.font = NSFont.systemFont(ofSize: 9.5, weight: .bold)
-        titleLbl.textColor = NSColor(calibratedWhite: 0.62, alpha: 1.0)
-        card.addSubview(titleLbl)
-
-        dynamicZoomToggleBtn.translatesAutoresizingMaskIntoConstraints = false
-        dynamicZoomToggleBtn.title = ""
-        dynamicZoomToggleBtn.image = Lucide.template(.power, size: 12)
-        dynamicZoomToggleBtn.imagePosition = .imageOnly
-        dynamicZoomToggleBtn.isBoxless = true
-        dynamicZoomToggleBtn.activeTintColor = .systemRed
-        dynamicZoomToggleBtn.toolTip = "Attiva/Disattiva Dynamic Zoom"
-        dynamicZoomToggleBtn.target = self
-        dynamicZoomToggleBtn.action = #selector(onDynamicZoomToggleClicked)
-        card.addSubview(dynamicZoomToggleBtn)
-
-        dynamicZoomResetBtn.translatesAutoresizingMaskIntoConstraints = false
-        styleResetIconButton(dynamicZoomResetBtn, toolTip: "Ripristina Dynamic Zoom")
-        dynamicZoomResetBtn.target = self
-        dynamicZoomResetBtn.action = #selector(onDynamicZoomResetClicked)
-        card.addSubview(dynamicZoomResetBtn)
-
-        let zLbl = NSTextField(labelWithString: "Zoom")
-        zLbl.translatesAutoresizingMaskIntoConstraints = false
-        zLbl.font = NSFont.systemFont(ofSize: 9.5, weight: .medium)
-        zLbl.textColor = NSColor(calibratedWhite: 0.68, alpha: 1.0)
-        card.addSubview(zLbl)
-
-        dynamicZoomScaleSlider.translatesAutoresizingMaskIntoConstraints = false
         dynamicZoomScaleSlider.isContinuous = true
         dynamicZoomScaleSlider.isBipolar = false
         dynamicZoomScaleSlider.toolTip = "Zoom finale (>1.00 = Zoom In, <1.00 = Zoom Out)"
@@ -3873,20 +3896,7 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         dynamicZoomScaleSlider.onDragEnded = { [weak self] in
             self?.commitPerspectiveSliderEnd("Dynamic Zoom")
         }
-        card.addSubview(dynamicZoomScaleSlider)
 
-        dynamicZoomScaleLabel.translatesAutoresizingMaskIntoConstraints = false
-        dynamicZoomScaleLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .semibold)
-        dynamicZoomScaleLabel.alignment = .right
-        card.addSubview(dynamicZoomScaleLabel)
-
-        let sLbl = NSTextField(labelWithString: "Vel.")
-        sLbl.translatesAutoresizingMaskIntoConstraints = false
-        sLbl.font = NSFont.systemFont(ofSize: 9.5, weight: .medium)
-        sLbl.textColor = NSColor(calibratedWhite: 0.68, alpha: 1.0)
-        card.addSubview(sLbl)
-
-        dynamicZoomSpeedSlider.translatesAutoresizingMaskIntoConstraints = false
         dynamicZoomSpeedSlider.isContinuous = true
         dynamicZoomSpeedSlider.toolTip = "Velocità/progressione del Dynamic Zoom sulla durata della clip"
         dynamicZoomSpeedSlider.target = self
@@ -3894,77 +3904,39 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         dynamicZoomSpeedSlider.onDragEnded = { [weak self] in
             self?.commitPerspectiveSliderEnd("Velocità Dynamic Zoom")
         }
-        card.addSubview(dynamicZoomSpeedSlider)
 
-        dynamicZoomSpeedLabel.translatesAutoresizingMaskIntoConstraints = false
-        dynamicZoomSpeedLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .semibold)
-        dynamicZoomSpeedLabel.alignment = .right
-        card.addSubview(dynamicZoomSpeedLabel)
+        let zRow = makeRow("Zoom", dynamicZoomScaleSlider, dynamicZoomScaleLabel)
+        let sRow = makeRow("Vel.", dynamicZoomSpeedSlider, dynamicZoomSpeedLabel)
 
+        let easeRow = NSView()
+        easeRow.translatesAutoresizingMaskIntoConstraints = false
         let eLbl = NSTextField(labelWithString: "Curva")
         eLbl.translatesAutoresizingMaskIntoConstraints = false
-        eLbl.font = NSFont.systemFont(ofSize: 9.5, weight: .medium)
+        eLbl.font = VisionFont.ui(size: 9.5, weight: .medium)
         eLbl.textColor = NSColor(calibratedWhite: 0.68, alpha: 1.0)
-        card.addSubview(eLbl)
+        easeRow.addSubview(eLbl)
 
         dynamicZoomEasePopUp.translatesAutoresizingMaskIntoConstraints = false
         dynamicZoomEasePopUp.setItems(["Lineare", "Morbida (Ease)"])
         dynamicZoomEasePopUp.target = self
         dynamicZoomEasePopUp.action = #selector(onDynamicZoomEaseChanged)
-        card.addSubview(dynamicZoomEasePopUp)
+        easeRow.addSubview(dynamicZoomEasePopUp)
 
         NSLayoutConstraint.activate([
-            titleLbl.topAnchor.constraint(equalTo: card.topAnchor, constant: 8),
-            titleLbl.centerXAnchor.constraint(equalTo: card.centerXAnchor),
-
-            dynamicZoomResetBtn.centerYAnchor.constraint(equalTo: titleLbl.centerYAnchor),
-            dynamicZoomResetBtn.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -6),
-            dynamicZoomResetBtn.widthAnchor.constraint(equalToConstant: 20),
-            dynamicZoomResetBtn.heightAnchor.constraint(equalToConstant: 18),
-
-            dynamicZoomToggleBtn.centerYAnchor.constraint(equalTo: titleLbl.centerYAnchor),
-            dynamicZoomToggleBtn.trailingAnchor.constraint(equalTo: dynamicZoomResetBtn.leadingAnchor, constant: -4),
-            dynamicZoomToggleBtn.widthAnchor.constraint(equalToConstant: 20),
-            dynamicZoomToggleBtn.heightAnchor.constraint(equalToConstant: 18),
-
-            zLbl.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
-            zLbl.centerYAnchor.constraint(equalTo: dynamicZoomScaleSlider.centerYAnchor),
-            zLbl.widthAnchor.constraint(equalToConstant: 36),
-
-            dynamicZoomScaleSlider.topAnchor.constraint(equalTo: titleLbl.bottomAnchor, constant: 8),
-            dynamicZoomScaleSlider.leadingAnchor.constraint(equalTo: zLbl.trailingAnchor, constant: 4),
-            dynamicZoomScaleSlider.trailingAnchor.constraint(equalTo: dynamicZoomScaleLabel.leadingAnchor, constant: -4),
-            dynamicZoomScaleSlider.heightAnchor.constraint(equalToConstant: 16),
-
-            dynamicZoomScaleLabel.centerYAnchor.constraint(equalTo: dynamicZoomScaleSlider.centerYAnchor),
-            dynamicZoomScaleLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
-            dynamicZoomScaleLabel.widthAnchor.constraint(equalToConstant: 34),
-
-            sLbl.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
-            sLbl.centerYAnchor.constraint(equalTo: dynamicZoomSpeedSlider.centerYAnchor),
-            sLbl.widthAnchor.constraint(equalToConstant: 36),
-
-            dynamicZoomSpeedSlider.topAnchor.constraint(equalTo: dynamicZoomScaleSlider.bottomAnchor, constant: 6),
-            dynamicZoomSpeedSlider.leadingAnchor.constraint(equalTo: sLbl.trailingAnchor, constant: 4),
-            dynamicZoomSpeedSlider.trailingAnchor.constraint(equalTo: dynamicZoomSpeedLabel.leadingAnchor, constant: -4),
-            dynamicZoomSpeedSlider.heightAnchor.constraint(equalToConstant: 16),
-
-            dynamicZoomSpeedLabel.centerYAnchor.constraint(equalTo: dynamicZoomSpeedSlider.centerYAnchor),
-            dynamicZoomSpeedLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
-            dynamicZoomSpeedLabel.widthAnchor.constraint(equalToConstant: 34),
-
-            eLbl.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
-            eLbl.centerYAnchor.constraint(equalTo: dynamicZoomEasePopUp.centerYAnchor),
+            easeRow.heightAnchor.constraint(equalToConstant: 22),
+            eLbl.leadingAnchor.constraint(equalTo: easeRow.leadingAnchor),
+            eLbl.centerYAnchor.constraint(equalTo: easeRow.centerYAnchor),
             eLbl.widthAnchor.constraint(equalToConstant: 36),
-
-            dynamicZoomEasePopUp.topAnchor.constraint(equalTo: dynamicZoomSpeedSlider.bottomAnchor, constant: 6),
             dynamicZoomEasePopUp.leadingAnchor.constraint(equalTo: eLbl.trailingAnchor, constant: 4),
-            dynamicZoomEasePopUp.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
-            dynamicZoomEasePopUp.heightAnchor.constraint(equalToConstant: 20),
-            dynamicZoomEasePopUp.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -8)
+            dynamicZoomEasePopUp.trailingAnchor.constraint(equalTo: easeRow.trailingAnchor),
+            dynamicZoomEasePopUp.centerYAnchor.constraint(equalTo: easeRow.centerYAnchor),
+            dynamicZoomEasePopUp.heightAnchor.constraint(equalToConstant: 20)
         ])
 
-        return card
+        for v in [zRow, sRow, easeRow] {
+            body.addArrangedSubview(v)
+            v.widthAnchor.constraint(equalTo: body.widthAnchor, constant: -20).isActive = true
+        }
     }
 
     @objc private func onSegmentOrientationClicked(_ sender: NSButton) {
@@ -3996,7 +3968,8 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
     }
 
     @objc private func onPerspectiveAutoZoomToggled() {
-        let on = perspectiveAutoZoomCheck.state == .on
+        let on = !perspectiveAutoZoomCheck.isAccentActive
+        perspectiveAutoZoomCheck.isAccentActive = on
         mutateAndCommitVideoTransform(title: on ? "Attiva Auto-Zoom Prospettiva" : "Disattiva Auto-Zoom Prospettiva") {
             $0.autoPerspectiveZoom = on
         }
@@ -4107,7 +4080,7 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         if !perspectiveYawSlider.isTrackingDrag { perspectiveYawSlider.doubleValue = t.perspectiveYaw }
         perspectiveYawLabel.stringValue = String(format: "%+.1f°", t.perspectiveYaw)
         perspectiveYawLabel.textColor = abs(t.perspectiveYaw) > 0.05 ? .systemCyan : .white
-        perspectiveAutoZoomCheck.state = t.autoPerspectiveZoom ? .on : .off
+        perspectiveAutoZoomCheck.isAccentActive = t.autoPerspectiveZoom
 
         dynamicZoomToggleBtn.title = ""
         dynamicZoomToggleBtn.image = Lucide.template(.power, size: 12)
@@ -4197,7 +4170,37 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
     @objc private func onToggleTransformSectionClicked() {
         isTransformSectionExpanded.toggle()
         transformBodyView?.isHidden = !isTransformSectionExpanded
-        transformToggleBtn.image = Lucide.template(isTransformSectionExpanded ? .chevronDown : .chevronRight, size: 12)
+    }
+
+    @objc private func onToggleDynamicZoomSectionClicked() {
+        isDynamicZoomSectionExpanded.toggle()
+        dynamicZoomBodyView?.isHidden = !isDynamicZoomSectionExpanded
+    }
+
+    @objc private func onToggleStabSectionClicked() {
+        isStabSectionExpanded.toggle()
+        stabBodyView?.isHidden = !isStabSectionExpanded
+    }
+
+    private static func formatInspectorClipMeta(for clip: TimelineClip) -> String {
+        let durStr = String(format: "%.2fs", CMTimeGetSeconds(clip.duration))
+        let item = clip.mediaItem
+        guard item.hasVideo else {
+            return durStr
+        }
+        let w = Int(item.resolution.width.rounded())
+        let h = Int(item.resolution.height.rounded())
+        if item.isStillImage {
+            return (w > 0 && h > 0) ? "\(durStr) • \(w)×\(h)" : durStr
+        }
+        let fpsVal = item.frameRate
+        let fpsStr = abs(fpsVal - fpsVal.rounded()) < 0.05
+            ? String(format: "%.0f fps", fpsVal)
+            : String(format: "%.2f fps", fpsVal)
+        if w > 0 && h > 0 {
+            return "\(durStr) • \(w)×\(h) • \(fpsStr)"
+        }
+        return "\(durStr) • \(fpsStr)"
     }
 
     @objc private func onResetTransformSectionClicked() {
@@ -4217,7 +4220,6 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
     @objc private func onToggleCropSectionClicked() {
         isCropSectionExpanded.toggle()
         cropBodyView?.isHidden = !isCropSectionExpanded
-        cropToggleBtn.image = Lucide.template(isCropSectionExpanded ? .chevronDown : .chevronRight, size: 12)
     }
 
     @objc private func onToggleZoomLinkClicked() {
@@ -4305,12 +4307,12 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
 
         let lbl = NSTextField(labelWithString: label)
         lbl.translatesAutoresizingMaskIntoConstraints = false
-        lbl.font = NSFont.systemFont(ofSize: 10, weight: .medium)
+        lbl.font = VisionFont.ui(size: 10, weight: .medium)
         lbl.textColor = NSColor(calibratedWhite: 0.76, alpha: 1.0)
         row.addSubview(lbl)
 
         valueLabel.translatesAutoresizingMaskIntoConstraints = false
-        valueLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
+        valueLabel.font = VisionFont.tabular(size: 10, weight: .semibold)
         valueLabel.textColor = .white
         valueLabel.alignment = .right
         row.addSubview(valueLabel)
@@ -4356,46 +4358,7 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         return row
     }
 
-    private func makeStabilizationCard() -> NSView {
-        let card = NSView()
-        card.translatesAutoresizingMaskIntoConstraints = false
-        card.wantsLayer = true
-        card.layer?.backgroundColor = NSColor(calibratedWhite: 0.12, alpha: 1.0).cgColor
-        card.layer?.cornerRadius = 6
-        card.layer?.borderColor = NSColor(calibratedWhite: 0.20, alpha: 1.0).cgColor
-        card.layer?.borderWidth = 1
-
-        let titleLbl = NSTextField(labelWithString: "STABILIZZAZIONE")
-        titleLbl.translatesAutoresizingMaskIntoConstraints = false
-        titleLbl.font = NSFont.systemFont(ofSize: 9.5, weight: .bold)
-        titleLbl.textColor = NSColor(calibratedWhite: 0.62, alpha: 1.0)
-        titleLbl.alignment = .center
-        card.addSubview(titleLbl)
-
-        stabToggleBtn.translatesAutoresizingMaskIntoConstraints = false
-        stabToggleBtn.title = ""
-        stabToggleBtn.image = Lucide.template(.power, size: 12)
-        stabToggleBtn.imagePosition = .imageOnly
-        stabToggleBtn.isBoxless = true
-        stabToggleBtn.activeTintColor = .systemRed
-        stabToggleBtn.toolTip = "Attiva/disattiva stabilizzazione video non distruttiva"
-        stabToggleBtn.target = self
-        stabToggleBtn.action = #selector(onStabToggleClicked)
-        card.addSubview(stabToggleBtn)
-
-        stabResetBtn.translatesAutoresizingMaskIntoConstraints = false
-        styleResetIconButton(stabResetBtn, toolTip: "Ripristina e disattiva stabilizzazione")
-        stabResetBtn.target = self
-        stabResetBtn.action = #selector(onStabResetClicked)
-        card.addSubview(stabResetBtn)
-
-        let body = NSStackView()
-        body.translatesAutoresizingMaskIntoConstraints = false
-        body.orientation = .vertical
-        body.alignment = .leading
-        body.spacing = 6
-        card.addSubview(body)
-
+    private func populateStabilizationBody(_ body: NSStackView) {
         // Modalità: 4 blocks on the same row with Lucide icons
         stabModeButtons.removeAll()
         let modeSpecs: [(VideoStabilizationMode, LucideIcon, String)] = [
@@ -4462,13 +4425,12 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         )
         self.stabRollingShutterRow = rsRow
 
-        // Camera Lock + Zoom Auto-Crop BELOW the sliders
-        stabCameraLockBtn.font = NSFont.systemFont(ofSize: 10, weight: .semibold)
+        stabCameraLockBtn.font = VisionFont.ui(size: 10, weight: .semibold)
         stabCameraLockBtn.toolTip = "Blocca la camera su cavalletto virtuale (usa Strength al 100%)"
         stabCameraLockBtn.target = self
         stabCameraLockBtn.action = #selector(onStabCameraLockClicked)
 
-        stabZoomBtn.font = NSFont.systemFont(ofSize: 10, weight: .semibold)
+        stabZoomBtn.font = VisionFont.ui(size: 10, weight: .semibold)
         stabZoomBtn.toolTip = "Zoom automatico anti-bordi neri (consapevole di R1/R2)"
         stabZoomBtn.target = self
         stabZoomBtn.action = #selector(onStabZoomClicked)
@@ -4480,12 +4442,12 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         flagRow.spacing = 6
 
         stabAnalyzeBtn.translatesAutoresizingMaskIntoConstraints = false
-        stabAnalyzeBtn.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+        stabAnalyzeBtn.font = VisionFont.ui(size: 10.5, weight: .semibold)
         stabAnalyzeBtn.target = self
         stabAnalyzeBtn.action = #selector(onStabAnalyzeClicked)
 
         stabPreAnalyzeBtn.translatesAutoresizingMaskIntoConstraints = false
-        stabPreAnalyzeBtn.font = NSFont.systemFont(ofSize: 10.0, weight: .semibold)
+        stabPreAnalyzeBtn.font = VisionFont.ui(size: 10.0, weight: .semibold)
         stabPreAnalyzeBtn.toolTip = "Scansiona in batch le clip selezionate lasciando la stabilizzazione DISATTIVATA: potrai attivarla istantaneamente dopo senza riscansionare"
         stabPreAnalyzeBtn.target = self
         stabPreAnalyzeBtn.action = #selector(onStabPreAnalyzeClicked)
@@ -4505,39 +4467,16 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         stabProgressBar.isHidden = true
 
         stabStatusLabel.translatesAutoresizingMaskIntoConstraints = false
-        stabStatusLabel.font = NSFont.systemFont(ofSize: 9.5, weight: .regular)
+        stabStatusLabel.font = VisionFont.ui(size: 9.5, weight: .regular)
         stabStatusLabel.textColor = NSColor(calibratedWhite: 0.56, alpha: 1.0)
         stabStatusLabel.maximumNumberOfLines = 2
 
         for v in [modeRow, cropRatioRow, smoothRow, strengthRow, rsRow, flagRow, stabBtnRow, stabProgressBar, stabStatusLabel] {
             body.addArrangedSubview(v)
-            v.widthAnchor.constraint(equalTo: body.widthAnchor).isActive = true
+            v.widthAnchor.constraint(equalTo: body.widthAnchor, constant: -20).isActive = true
         }
         flagRow.heightAnchor.constraint(equalToConstant: 22).isActive = true
         stabBtnRow.heightAnchor.constraint(equalToConstant: 24).isActive = true
-
-        NSLayoutConstraint.activate([
-            titleLbl.topAnchor.constraint(equalTo: card.topAnchor, constant: 8),
-            titleLbl.centerXAnchor.constraint(equalTo: card.centerXAnchor),
-            titleLbl.trailingAnchor.constraint(lessThanOrEqualTo: stabToggleBtn.leadingAnchor, constant: -4),
-
-            stabResetBtn.centerYAnchor.constraint(equalTo: titleLbl.centerYAnchor),
-            stabResetBtn.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -6),
-            stabResetBtn.widthAnchor.constraint(equalToConstant: 20),
-            stabResetBtn.heightAnchor.constraint(equalToConstant: 18),
-
-            stabToggleBtn.centerYAnchor.constraint(equalTo: titleLbl.centerYAnchor),
-            stabToggleBtn.trailingAnchor.constraint(equalTo: stabResetBtn.leadingAnchor, constant: -4),
-            stabToggleBtn.widthAnchor.constraint(equalToConstant: 20),
-            stabToggleBtn.heightAnchor.constraint(equalToConstant: 18),
-
-            body.topAnchor.constraint(equalTo: titleLbl.bottomAnchor, constant: 7),
-            body.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
-            body.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
-            body.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -9)
-        ])
-
-        return card
     }
 
     private func updateStabilizationReadouts(from s: ClipStabilization) {

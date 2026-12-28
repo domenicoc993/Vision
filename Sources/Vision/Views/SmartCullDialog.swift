@@ -98,14 +98,14 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
         guard let window = self.window else { return }
         let v = NSView(frame: window.contentView!.bounds)
         v.wantsLayer = true
-        v.layer?.backgroundColor = NSColor(calibratedWhite: 0.085, alpha: 1.0).cgColor
+        v.layer?.backgroundColor = NSColor(calibratedWhite: 0.054, alpha: 1.0).cgColor
         window.contentView = v
 
         // Source Info Card
         let card = NSView()
         card.translatesAutoresizingMaskIntoConstraints = false
         card.wantsLayer = true
-        card.layer?.backgroundColor = NSColor(calibratedWhite: 0.13, alpha: 1.0).cgColor
+        card.layer?.backgroundColor = NSColor(calibratedWhite: 0.086, alpha: 1.0).cgColor
         card.layer?.cornerRadius = 8
         card.layer?.borderWidth = 1
         card.layer?.borderColor = NSColor.white.withAlphaComponent(0.10).cgColor
@@ -126,13 +126,13 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
             )
             sourceSummaryLabel.textColor = NSColor(calibratedWhite: 0.88, alpha: 1.0)
         }
-        sourceSummaryLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+        sourceSummaryLabel.font = VisionFont.ui(size: 11.5, weight: .medium)
         sourceSummaryLabel.translatesAutoresizingMaskIntoConstraints = false
         card.addSubview(sourceSummaryLabel)
 
         func makeRowLabel(_ text: String) -> NSTextField {
             let l = NSTextField(labelWithString: text)
-            l.font = NSFont.systemFont(ofSize: 12, weight: .medium)
+            l.font = VisionFont.ui(size: 12, weight: .medium)
             l.textColor = NSColor(calibratedWhite: 0.86, alpha: 1.0)
             l.translatesAutoresizingMaskIntoConstraints = false
             v.addSubview(l)
@@ -152,7 +152,7 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
 
         let nameLbl = makeRowLabel("Nome Selezione:")
         nameField.translatesAutoresizingMaskIntoConstraints = false
-        nameField.font = NSFont.systemFont(ofSize: 12)
+        nameField.font = VisionFont.ui(size: 12)
         nameField.placeholderString = "Selezione AI"
         v.addSubview(nameField)
 
@@ -162,7 +162,7 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
         targetRatioSlider.action = #selector(onTargetRatioChanged)
         v.addSubview(targetRatioSlider)
 
-        targetRatioValueLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
+        targetRatioValueLabel.font = VisionFont.tabular(size: 11.5, weight: .semibold)
         targetRatioValueLabel.textColor = .systemCyan
         targetRatioValueLabel.alignment = .right
         targetRatioValueLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -220,7 +220,7 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
         markersCheckbox.state = .on
         audioCheckbox.state = .on
         for cb in [autoOrientCheckbox, useProxyCheckbox, bestMomentCheckbox, markersCheckbox, audioCheckbox] {
-            cb.font = NSFont.systemFont(ofSize: 11.5)
+            cb.font = VisionFont.ui(size: 11.5)
         }
         v.addSubview(checkStack)
 
@@ -233,7 +233,7 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
         v.addSubview(progressBar)
 
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
-        statusLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+        statusLabel.font = VisionFont.tabular(size: 11, weight: .medium)
         statusLabel.textColor = .systemCyan
         statusLabel.lineBreakMode = .byTruncatingMiddle
         statusLabel.stringValue = inputs.isEmpty ? "" : "Pronto per analizzare \(inputs.count) clip in locale."
@@ -378,7 +378,7 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
         scroll.autohidesScrollers = true
         scroll.borderType = .bezelBorder
         scroll.drawsBackground = true
-        scroll.backgroundColor = NSColor(calibratedWhite: 0.06, alpha: 1.0)
+        scroll.backgroundColor = NSColor(calibratedWhite: 0.038, alpha: 1.0)
         scroll.wantsLayer = true
         scroll.layer?.cornerRadius = 6
         scroll.layer?.borderWidth = 1
@@ -387,7 +387,7 @@ public final class SmartCullDialog: NSWindowController, NSWindowDelegate {
         textView.isEditable = false
         textView.isSelectable = true
         textView.drawsBackground = true
-        textView.backgroundColor = NSColor(calibratedWhite: 0.06, alpha: 1.0)
+        textView.backgroundColor = NSColor(calibratedWhite: 0.038, alpha: 1.0)
         textView.textColor = NSColor(calibratedWhite: 0.90, alpha: 1.0)
         textView.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
         textView.textContainerInset = NSSize(width: 10, height: 8)

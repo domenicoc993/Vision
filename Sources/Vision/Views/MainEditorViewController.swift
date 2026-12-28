@@ -98,7 +98,7 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         let root = NSView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
         root.autoresizingMask = [.width, .height]
         root.wantsLayer = true
-        root.layer?.backgroundColor = NSColor(calibratedWhite: 0.075, alpha: 1.0).cgColor
+        root.layer?.backgroundColor = NSColor(calibratedWhite: 0.048, alpha: 1.0).cgColor
 
         timelineModel = EditorProject.shared.activeTimeline
         DebugLogger.shared.startPerformanceMonitoring()
@@ -518,7 +518,7 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         bottomPaneContainer.translatesAutoresizingMaskIntoConstraints = false
         coloreGridContainer.translatesAutoresizingMaskIntoConstraints = false
         coloreGridContainer.wantsLayer = true
-        coloreGridContainer.layer?.backgroundColor = NSColor(calibratedWhite: 0.08, alpha: 1.0).cgColor
+        coloreGridContainer.layer?.backgroundColor = NSColor(calibratedWhite: 0.050, alpha: 1.0).cgColor
         coloreGridContainer.isHidden = true
 
         // Colore Grid View (all video tracks, no cages)
@@ -543,10 +543,10 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         let coloreHeader = NSView()
         coloreHeader.translatesAutoresizingMaskIntoConstraints = false
         coloreHeader.wantsLayer = true
-        coloreHeader.layer?.backgroundColor = NSColor(calibratedWhite: 0.105, alpha: 1.0).cgColor
+        coloreHeader.layer?.backgroundColor = NSColor(calibratedWhite: 0.068, alpha: 1.0).cgColor
         let coloreTitleLbl = NSTextField(labelWithString: "CLIP TIMELINE (TUTTE LE TRACCE VIDEO)")
         coloreTitleLbl.translatesAutoresizingMaskIntoConstraints = false
-        coloreTitleLbl.font = NSFont.systemFont(ofSize: 9.5, weight: .bold)
+        coloreTitleLbl.font = VisionFont.ui(size: 9.5, weight: .bold)
         coloreTitleLbl.textColor = NSColor(calibratedWhite: 0.62, alpha: 1.0)
         coloreHeader.addSubview(coloreTitleLbl)
         let coloreScaleIcon = NSImageView()
@@ -1690,24 +1690,24 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
     private func setupBottomNavBar() {
         bottomNavBar.translatesAutoresizingMaskIntoConstraints = false
         bottomNavBar.wantsLayer = true
-        bottomNavBar.layer?.backgroundColor = NSColor(calibratedWhite: 0.095, alpha: 1.0).cgColor
+        bottomNavBar.layer?.backgroundColor = NSColor(calibratedWhite: 0.062, alpha: 1.0).cgColor
 
         // Top subtle divider line
         let divider = NSView()
         divider.translatesAutoresizingMaskIntoConstraints = false
         divider.wantsLayer = true
-        divider.layer?.backgroundColor = NSColor(calibratedWhite: 0.18, alpha: 1.0).cgColor
+        divider.layer?.backgroundColor = NSColor(calibratedWhite: 0.122, alpha: 1.0).cgColor
         bottomNavBar.addSubview(divider)
 
         // Center Workspace Mode Switcher ("Montaggio" | "Colore") + optional Temp Compare badge
-        montaggioModeBtn.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        montaggioModeBtn.font = VisionFont.ui(size: 11, weight: .semibold)
         montaggioModeBtn.activeTintColor = .systemCyan
         montaggioModeBtn.target = self
         montaggioModeBtn.action = #selector(onMontaggioModeClicked)
         montaggioModeBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 82).isActive = true
         montaggioModeBtn.heightAnchor.constraint(equalToConstant: 24).isActive = true
 
-        coloreModeBtn.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        coloreModeBtn.font = VisionFont.ui(size: 11, weight: .semibold)
         coloreModeBtn.activeTintColor = .systemCyan
         coloreModeBtn.target = self
         coloreModeBtn.action = #selector(onColoreModeClicked)
@@ -1720,7 +1720,7 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         activeModePill.translatesAutoresizingMaskIntoConstraints = false
         activeModePill.isHidden = true
 
-        activeModeLabel.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+        activeModeLabel.font = VisionFont.ui(size: 10.5, weight: .semibold)
         activeModeLabel.lineBreakMode = .byTruncatingTail
         activeModeLabel.translatesAutoresizingMaskIntoConstraints = false
         activeModePill.addSubview(activeModeLabel)
@@ -1751,7 +1751,7 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         copyDebugBtn.title = "Log"
         copyDebugBtn.image = Lucide.image(.fileCode2, size: 12, color: NSColor(calibratedRed: 1.0, green: 0.72, blue: 0.72, alpha: 1.0))
         copyDebugBtn.imagePosition = .imageLeading
-        copyDebugBtn.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+        copyDebugBtn.font = VisionFont.ui(size: 10.5, weight: .semibold)
         copyDebugBtn.customBackgroundColor = NSColor.systemRed.withAlphaComponent(0.24)
         copyDebugBtn.customBorderColor = NSColor.systemRed.withAlphaComponent(0.65)
         copyDebugBtn.customTextColor = NSColor(calibratedRed: 1.0, green: 0.75, blue: 0.75, alpha: 1.0)
@@ -1762,7 +1762,7 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         copyDebugBtn.widthAnchor.constraint(equalToConstant: 64).isActive = true
         copyDebugBtn.heightAnchor.constraint(equalToConstant: 24).isActive = true
 
-        autosaveStatusLabel.font = NSFont.systemFont(ofSize: 10, weight: .medium)
+        autosaveStatusLabel.font = VisionFont.ui(size: 10, weight: .medium)
         autosaveStatusLabel.textColor = NSColor.systemGreen.withAlphaComponent(0.85)
         autosaveStatusLabel.translatesAutoresizingMaskIntoConstraints = false
 
@@ -1892,13 +1892,13 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
     private func setupDualBottomGridUI() {
         dualBottomGridContainer.translatesAutoresizingMaskIntoConstraints = false
         dualBottomGridContainer.wantsLayer = true
-        dualBottomGridContainer.layer?.backgroundColor = NSColor(calibratedWhite: 0.08, alpha: 1.0).cgColor
+        dualBottomGridContainer.layer?.backgroundColor = NSColor(calibratedWhite: 0.050, alpha: 1.0).cgColor
         dualBottomGridContainer.isHidden = true
 
         let header = NSView()
         header.translatesAutoresizingMaskIntoConstraints = false
         header.wantsLayer = true
-        header.layer?.backgroundColor = NSColor(calibratedWhite: 0.105, alpha: 1.0).cgColor
+        header.layer?.backgroundColor = NSColor(calibratedWhite: 0.068, alpha: 1.0).cgColor
         dualBottomGridContainer.addSubview(header)
 
         dualBottomGridSwitchBtn.translatesAutoresizingMaskIntoConstraints = false
@@ -1940,7 +1940,7 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         dualBottomGridCagesBtn.heightAnchor.constraint(equalToConstant: 24).isActive = true
 
         dualBottomGridInfoLabel.translatesAutoresizingMaskIntoConstraints = false
-        dualBottomGridInfoLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .medium)
+        dualBottomGridInfoLabel.font = VisionFont.tabular(size: 10.5, weight: .medium)
         dualBottomGridInfoLabel.textColor = NSColor(calibratedWhite: 0.62, alpha: 1.0)
 
         let leftStack = NSStackView(views: [
@@ -2985,7 +2985,7 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         let accHeight: CGFloat = isHybrid ? 74 : 38
         let accView = NSView(frame: NSRect(x: 0, y: 0, width: 360, height: accHeight))
         let fmtLabel = NSTextField(labelWithString: "Formato:")
-        fmtLabel.font = NSFont.systemFont(ofSize: 12, weight: .medium)
+        fmtLabel.font = VisionFont.ui(size: 12, weight: .medium)
         fmtLabel.translatesAutoresizingMaskIntoConstraints = false
         let fmtDropdown = VisionDropdownButton()
         fmtDropdown.translatesAutoresizingMaskIntoConstraints = false
@@ -3006,7 +3006,7 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
             let pSize = timeline.format(for: .primary).size
             let sSize = timeline.format(for: .secondary).size
             let resLabel = NSTextField(labelWithString: "Risoluzione:")
-            resLabel.font = NSFont.systemFont(ofSize: 12, weight: .medium)
+            resLabel.font = VisionFont.ui(size: 12, weight: .medium)
             resLabel.translatesAutoresizingMaskIntoConstraints = false
             let rDrop = VisionDropdownButton()
             rDrop.translatesAutoresizingMaskIntoConstraints = false

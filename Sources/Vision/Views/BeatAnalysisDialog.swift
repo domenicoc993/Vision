@@ -164,7 +164,7 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
         )
         panel.title = title
         panel.appearance = NSAppearance(named: .darkAqua)
-        panel.backgroundColor = NSColor(calibratedWhite: 0.08, alpha: 1.0)
+        panel.backgroundColor = NSColor(calibratedWhite: 0.050, alpha: 1.0)
         panel.isFloatingPanel = true
         panel.becomesKeyOnlyIfNeeded = false
         panel.isReleasedWhenClosed = false
@@ -268,14 +268,14 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
         }
         let root = NSView(frame: NSRect(origin: .zero, size: initialSize))
         root.wantsLayer = true
-        root.layer?.backgroundColor = NSColor(calibratedWhite: 0.08, alpha: 1.0).cgColor
+        root.layer?.backgroundColor = NSColor(calibratedWhite: 0.050, alpha: 1.0).cgColor
         self.view = root
 
         // Footer
         let footer = NSView()
         footer.translatesAutoresizingMaskIntoConstraints = false
         footer.wantsLayer = true
-        footer.layer?.backgroundColor = NSColor(calibratedWhite: 0.105, alpha: 1.0).cgColor
+        footer.layer?.backgroundColor = NSColor(calibratedWhite: 0.068, alpha: 1.0).cgColor
         root.addSubview(footer)
 
         let footerDivider = NSBox()
@@ -309,7 +309,7 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
             let header = NSView()
             header.translatesAutoresizingMaskIntoConstraints = false
             header.wantsLayer = true
-            header.layer?.backgroundColor = NSColor(calibratedWhite: 0.105, alpha: 1.0).cgColor
+            header.layer?.backgroundColor = NSColor(calibratedWhite: 0.068, alpha: 1.0).cgColor
             root.addSubview(header)
 
             let headerIcon = NSImageView()
@@ -318,7 +318,7 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
             header.addSubview(headerIcon)
 
             let titleLabel = NSTextField(labelWithString: "Auto-Fill Ritmico da Selezione")
-            titleLabel.font = NSFont.systemFont(ofSize: 14, weight: .semibold)
+            titleLabel.font = VisionFont.ui(size: 14, weight: .semibold)
             titleLabel.textColor = .white
             titleLabel.translatesAutoresizingMaskIntoConstraints = false
             header.addSubview(titleLabel)
@@ -352,13 +352,13 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
             let beatCard = makeCard()
             root.addSubview(beatCard)
 
-            trackLabel.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+            trackLabel.font = VisionFont.ui(size: 12, weight: .semibold)
             trackLabel.textColor = NSColor(calibratedWhite: 0.90, alpha: 1.0)
             trackLabel.lineBreakMode = .byTruncatingMiddle
             trackLabel.translatesAutoresizingMaskIntoConstraints = false
             beatCard.addSubview(trackLabel)
 
-            finderMethodSegment.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+            finderMethodSegment.font = VisionFont.ui(size: 11, weight: .medium)
             finderMethodSegment.translatesAutoresizingMaskIntoConstraints = false
             finderMethodSegment.target = self
             finderMethodSegment.action = #selector(onFinderMethodChanged)
@@ -382,19 +382,19 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
             statusIndicator.translatesAutoresizingMaskIntoConstraints = false
             aiSettingsContainer.addSubview(statusIndicator)
 
-            statusLabel.font = NSFont.systemFont(ofSize: 11, weight: .regular)
+            statusLabel.font = VisionFont.ui(size: 11, weight: .regular)
             statusLabel.textColor = NSColor(calibratedWhite: 0.65, alpha: 1.0)
             statusLabel.lineBreakMode = .byTruncatingTail
             statusLabel.translatesAutoresizingMaskIntoConstraints = false
             aiSettingsContainer.addSubview(statusLabel)
 
-            bpmResultLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .bold)
+            bpmResultLabel.font = VisionFont.tabular(size: 12, weight: .bold)
             bpmResultLabel.textColor = .white
             bpmResultLabel.translatesAutoresizingMaskIntoConstraints = false
             aiSettingsContainer.addSubview(bpmResultLabel)
 
             let modeLabel = NSTextField(labelWithString: "Ritmo di taglio:")
-            modeLabel.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+            modeLabel.font = VisionFont.ui(size: 11, weight: .medium)
             modeLabel.textColor = NSColor(calibratedWhite: 0.72, alpha: 1.0)
             modeLabel.translatesAutoresizingMaskIntoConstraints = false
             aiSettingsContainer.addSubview(modeLabel)
@@ -413,7 +413,7 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
             modePopUp.isEnabled = false
             aiSettingsContainer.addSubview(modePopUp)
 
-            sensitivityLabel.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+            sensitivityLabel.font = VisionFont.ui(size: 11, weight: .medium)
             sensitivityLabel.textColor = NSColor(calibratedWhite: 0.72, alpha: 1.0)
             sensitivityLabel.translatesAutoresizingMaskIntoConstraints = false
             aiSettingsContainer.addSubview(sensitivityLabel)
@@ -426,20 +426,20 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
             sensitivitySlider.isEnabled = false
             aiSettingsContainer.addSubview(sensitivitySlider)
 
-            sensitivityValueLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+            sensitivityValueLabel.font = VisionFont.tabular(size: 11, weight: .medium)
             sensitivityValueLabel.textColor = NSColor(calibratedWhite: 0.78, alpha: 1.0)
             sensitivityValueLabel.alignment = .right
             sensitivityValueLabel.translatesAutoresizingMaskIntoConstraints = false
             aiSettingsContainer.addSubview(sensitivityValueLabel)
 
             // Classic controls inside classicSettingsContainer
-            classicSummaryLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .bold)
+            classicSummaryLabel.font = VisionFont.tabular(size: 12, weight: .bold)
             classicSummaryLabel.textColor = .white
             classicSummaryLabel.lineBreakMode = .byTruncatingTail
             classicSummaryLabel.translatesAutoresizingMaskIntoConstraints = false
             classicSettingsContainer.addSubview(classicSummaryLabel)
 
-            classicAICheckbox.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+            classicAICheckbox.font = VisionFont.ui(size: 11.5, weight: .medium)
             classicAICheckbox.state = .on
             classicAICheckbox.translatesAutoresizingMaskIntoConstraints = false
             classicAICheckbox.target = self
@@ -452,13 +452,13 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
             classicSpinner.translatesAutoresizingMaskIntoConstraints = false
             classicSettingsContainer.addSubview(classicSpinner)
 
-            classicDetailLabel.font = NSFont.systemFont(ofSize: 11, weight: .regular)
+            classicDetailLabel.font = VisionFont.ui(size: 11, weight: .regular)
             classicDetailLabel.textColor = NSColor(calibratedWhite: 0.68, alpha: 1.0)
             classicDetailLabel.maximumNumberOfLines = 3
             classicDetailLabel.translatesAutoresizingMaskIntoConstraints = false
             classicSettingsContainer.addSubview(classicDetailLabel)
 
-            cagesPreviewLabel.font = NSFont.systemFont(ofSize: 11, weight: .regular)
+            cagesPreviewLabel.font = VisionFont.ui(size: 11, weight: .regular)
             cagesPreviewLabel.textColor = NSColor(calibratedWhite: 0.62, alpha: 1.0)
             cagesPreviewLabel.lineBreakMode = .byTruncatingTail
             cagesPreviewLabel.maximumNumberOfLines = 1
@@ -580,13 +580,13 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
             root.addSubview(autoFillCard)
 
             let afSecTitle = NSTextField(labelWithString: "AUTO-FILL DA SELEZIONE SU V1")
-            afSecTitle.font = NSFont.systemFont(ofSize: 10, weight: .bold)
+            afSecTitle.font = VisionFont.ui(size: 10, weight: .bold)
             afSecTitle.textColor = .systemCyan
             afSecTitle.translatesAutoresizingMaskIntoConstraints = false
             autoFillCard.addSubview(afSecTitle)
 
             let selLabel = NSTextField(labelWithString: "Sorgente:")
-            selLabel.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+            selLabel.font = VisionFont.ui(size: 11, weight: .medium)
             selLabel.textColor = NSColor(calibratedWhite: 0.72, alpha: 1.0)
             selLabel.translatesAutoresizingMaskIntoConstraints = false
             autoFillCard.addSubview(selLabel)
@@ -597,7 +597,7 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
             autoFillCard.addSubview(selectionPopUp)
 
             let orderLabel = NSTextField(labelWithString: "Ordine:")
-            orderLabel.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+            orderLabel.font = VisionFont.ui(size: 11, weight: .medium)
             orderLabel.textColor = NSColor(calibratedWhite: 0.72, alpha: 1.0)
             orderLabel.translatesAutoresizingMaskIntoConstraints = false
             autoFillCard.addSubview(orderLabel)
@@ -612,7 +612,7 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
             autoFillCard.addSubview(orderModePopUp)
 
             let startLabel = NSTextField(labelWithString: "Inizio:")
-            startLabel.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+            startLabel.font = VisionFont.ui(size: 11, weight: .medium)
             startLabel.textColor = NSColor(calibratedWhite: 0.72, alpha: 1.0)
             startLabel.translatesAutoresizingMaskIntoConstraints = false
             autoFillCard.addSubview(startLabel)
@@ -628,7 +628,7 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
             autoFillCard.addSubview(startModeSegmented)
 
             let scopeLabel = NSTextField(labelWithString: "Gabbie:")
-            scopeLabel.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+            scopeLabel.font = VisionFont.ui(size: 11, weight: .medium)
             scopeLabel.textColor = NSColor(calibratedWhite: 0.72, alpha: 1.0)
             scopeLabel.translatesAutoresizingMaskIntoConstraints = false
             autoFillCard.addSubview(scopeLabel)
@@ -640,7 +640,7 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
             autoFillCard.addSubview(fillScopeSegmented)
 
             let overflowLabel = NSTextField(labelWithString: "Oltre gabbie:")
-            overflowLabel.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+            overflowLabel.font = VisionFont.ui(size: 11, weight: .medium)
             overflowLabel.textColor = NSColor(calibratedWhite: 0.72, alpha: 1.0)
             overflowLabel.translatesAutoresizingMaskIntoConstraints = false
             autoFillCard.addSubview(overflowLabel)
@@ -652,21 +652,21 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
             overflowSegmented.toolTip = "In 'Tutte le Clip', scegli se escludere o accodare le clip che superano le gabbie"
             autoFillCard.addSubview(overflowSegmented)
 
-            autoFillStatusLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+            autoFillStatusLabel.font = VisionFont.tabular(size: 11, weight: .medium)
             autoFillStatusLabel.textColor = NSColor(calibratedWhite: 0.82, alpha: 1.0)
             autoFillStatusLabel.lineBreakMode = .byWordWrapping
             autoFillStatusLabel.maximumNumberOfLines = 2
             autoFillStatusLabel.translatesAutoresizingMaskIntoConstraints = false
             autoFillCard.addSubview(autoFillStatusLabel)
 
-            autoFillForecastLabel.font = NSFont.systemFont(ofSize: 11, weight: .regular)
+            autoFillForecastLabel.font = VisionFont.ui(size: 11, weight: .regular)
             autoFillForecastLabel.textColor = NSColor(calibratedWhite: 0.68, alpha: 1.0)
             autoFillForecastLabel.lineBreakMode = .byWordWrapping
             autoFillForecastLabel.maximumNumberOfLines = 2
             autoFillForecastLabel.translatesAutoresizingMaskIntoConstraints = false
             autoFillCard.addSubview(autoFillForecastLabel)
 
-            autoFillPacingLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .medium)
+            autoFillPacingLabel.font = VisionFont.tabular(size: 10.5, weight: .medium)
             autoFillPacingLabel.textColor = NSColor(calibratedWhite: 0.66, alpha: 1.0)
             autoFillPacingLabel.lineBreakMode = .byWordWrapping
             autoFillPacingLabel.maximumNumberOfLines = 3
@@ -756,8 +756,8 @@ public final class BeatAnalysisDialog: NSViewController, NSWindowDelegate {
         let card = NSView()
         card.translatesAutoresizingMaskIntoConstraints = false
         card.wantsLayer = true
-        card.layer?.backgroundColor = NSColor(calibratedWhite: 0.105, alpha: 1.0).cgColor
-        card.layer?.borderColor = NSColor(calibratedWhite: 0.18, alpha: 1.0).cgColor
+        card.layer?.backgroundColor = NSColor(calibratedWhite: 0.068, alpha: 1.0).cgColor
+        card.layer?.borderColor = NSColor(calibratedWhite: 0.130, alpha: 1.0).cgColor
         card.layer?.borderWidth = 1.0
         card.layer?.cornerRadius = 8
         return card

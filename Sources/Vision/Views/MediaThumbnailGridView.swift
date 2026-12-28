@@ -27,7 +27,7 @@ public final class InlineRenameSession: NSObject, NSTextFieldDelegate {
         tf.stringValue = initialText
         tf.font = font
         tf.textColor = .white
-        tf.backgroundColor = NSColor(calibratedWhite: 0.10, alpha: 1.0)
+        tf.backgroundColor = NSColor(calibratedWhite: 0.064, alpha: 1.0)
         tf.drawsBackground = true
         tf.isEditable = true
         tf.isSelectable = true
@@ -251,7 +251,7 @@ public final class MediaThumbnailCardView: NSView, NSDraggingSource {
 
     private func setupUI() {
         wantsLayer = true
-        layer?.backgroundColor = NSColor(calibratedWhite: 0.125, alpha: 1.0).cgColor
+        layer?.backgroundColor = NSColor(calibratedWhite: 0.050, alpha: 1.0).cgColor
         layer?.cornerRadius = 6
         updateBorder()
 
@@ -263,7 +263,7 @@ public final class MediaThumbnailCardView: NSView, NSDraggingSource {
         imageView.translatesAutoresizingMaskIntoConstraints = false
         imageView.imageScaling = .scaleProportionallyUpOrDown
         imageView.wantsLayer = true
-        imageView.layer?.backgroundColor = NSColor(calibratedWhite: 0.06, alpha: 1.0).cgColor
+        imageView.layer?.backgroundColor = NSColor(calibratedWhite: 0.038, alpha: 1.0).cgColor
         imageView.layer?.cornerRadius = 4
         imageView.layer?.masksToBounds = true
         addSubview(imageView)
@@ -278,7 +278,7 @@ public final class MediaThumbnailCardView: NSView, NSDraggingSource {
 
         seqBadgeLabel.translatesAutoresizingMaskIntoConstraints = false
         seqBadgeLabel.stringValue = "#\(sequenceNumber)"
-        seqBadgeLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .bold)
+        seqBadgeLabel.font = VisionFont.tabular(size: 9, weight: .bold)
         seqBadgeLabel.textColor = .systemYellow
         seqBadgeLabel.lineBreakMode = .byTruncatingTail
         seqBadgeBg.addSubview(seqBadgeLabel)
@@ -292,7 +292,7 @@ public final class MediaThumbnailCardView: NSView, NSDraggingSource {
         addSubview(durBadgeBg)
 
         durBadgeLabel.translatesAutoresizingMaskIntoConstraints = false
-        durBadgeLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .bold)
+        durBadgeLabel.font = VisionFont.tabular(size: 9, weight: .bold)
         durBadgeLabel.textColor = .white
         durBadgeBg.addSubview(durBadgeLabel)
 
@@ -305,13 +305,13 @@ public final class MediaThumbnailCardView: NSView, NSDraggingSource {
         addSubview(proxyBadgeBg)
 
         proxyBadgeLabel.translatesAutoresizingMaskIntoConstraints = false
-        proxyBadgeLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 8, weight: .heavy)
+        proxyBadgeLabel.font = VisionFont.tabular(size: 8, weight: .heavy)
         proxyBadgeLabel.textColor = .black
         proxyBadgeBg.addSubview(proxyBadgeLabel)
 
         // Title Label
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        titleLabel.font = NSFont.systemFont(ofSize: 10, weight: .medium)
+        titleLabel.font = VisionFont.ui(size: 10, weight: .medium)
         titleLabel.lineBreakMode = .byTruncatingTail
         addSubview(titleLabel)
 
@@ -425,7 +425,7 @@ public final class MediaThumbnailCardView: NSView, NSDraggingSource {
                 imageView.layer?.backgroundColor = NSColor(calibratedRed: 0.16, green: 0.03, blue: 0.04, alpha: 1.0).cgColor
                 imageView.image = Lucide.image(.alertTriangle, size: 34, color: .systemRed)
             } else if m.hasVideo {
-                imageView.layer?.backgroundColor = NSColor(calibratedWhite: 0.06, alpha: 1.0).cgColor
+                imageView.layer?.backgroundColor = NSColor(calibratedWhite: 0.038, alpha: 1.0).cgColor
                 let cached = ThumbnailCache.shared.thumbnail(
                     for: m.effectiveURL,
                     durationSeconds: CMTimeGetSeconds(m.duration),
@@ -437,7 +437,7 @@ public final class MediaThumbnailCardView: NSView, NSDraggingSource {
                     imageView.image = Lucide.image(.film, size: 32, color: .systemIndigo)
                 }
             } else {
-                imageView.layer?.backgroundColor = NSColor(calibratedWhite: 0.06, alpha: 1.0).cgColor
+                imageView.layer?.backgroundColor = NSColor(calibratedWhite: 0.038, alpha: 1.0).cgColor
                 imageView.image = Lucide.image(.music, size: 34, color: .systemGreen)
             }
 
@@ -486,7 +486,7 @@ public final class MediaThumbnailCardView: NSView, NSDraggingSource {
         InlineRenameSession.begin(
             in: self,
             frame: rect,
-            font: titleLabel.font ?? NSFont.systemFont(ofSize: 10, weight: .medium),
+            font: titleLabel.font ?? VisionFont.ui(size: 10, weight: .medium),
             initialText: initialText,
             maskedView: titleLabel,
             onCommit: onCommit
@@ -1050,7 +1050,7 @@ public final class MediaThumbnailGridView: NSView {
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        layer?.backgroundColor = NSColor(calibratedWhite: 0.08, alpha: 1.0).cgColor
+        layer?.backgroundColor = NSColor(calibratedWhite: 0.050, alpha: 1.0).cgColor
         registerForDraggedTypes([.fileURL, .URL, NSPasteboard.PasteboardType("NSFilenamesPboardType"), kMediaItemPasteboardType, kFolderPasteboardType])
         thumbObserver = NotificationCenter.default.addObserver(
             forName: ThumbnailCache.thumbnailReadyNotification,

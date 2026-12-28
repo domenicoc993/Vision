@@ -805,7 +805,7 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
     private let gridQuickMarkerLabel = NSTextField(labelWithString: "")
     private let gridQuickFillBtn = FlatButton(title: "Quick")
     private let gridSizeIcon = NSImageView()
-    private let gridSizeSlider = VisionSlider(value: 1.0, minValue: 0.75, maxValue: 1.25, defaultValue: 1.0)
+    private let gridSizeSlider = VisionSlider(value: 0.90, minValue: 0.70, maxValue: 1.40, defaultValue: 0.90)
 
     private static let audioExtensions: Set<String> = [
         "wav", "mp3", "m4a", "m4b", "m4r", "aac", "alac", "flac", "aiff", "aif", "aifc", "caf",
@@ -816,7 +816,9 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
         "mov", "mp4", "m4v", "mkv", "avi", "mts", "m2ts", "prores", "webm", "3gp", "3g2", "mpg", "mpeg"
     ]
 
-    public static let supportedMediaExtensions: Set<String> = audioExtensions.union(videoExtensions)
+    private static let imageExtensions: Set<String> = MediaItem.imageExtensions
+
+    public static let supportedMediaExtensions: Set<String> = audioExtensions.union(videoExtensions).union(imageExtensions)
 
     public static func isSupportedMediaURL(_ url: URL) -> Bool {
         let ext = url.pathExtension.lowercased()
@@ -824,7 +826,7 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
             return true
         }
         if !ext.isEmpty, let ut = UTType(filenameExtension: ext) {
-            return ut.conforms(to: .audiovisualContent) || ut.conforms(to: .audio) || ut.conforms(to: .movie) || ut.conforms(to: .video)
+            return ut.conforms(to: .audiovisualContent) || ut.conforms(to: .audio) || ut.conforms(to: .movie) || ut.conforms(to: .video) || ut.conforms(to: .image)
         }
         return false
     }
@@ -878,7 +880,7 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
     public override func loadView() {
         let dropContainer = DragDropContainerView()
         dropContainer.wantsLayer = true
-        dropContainer.layer?.backgroundColor = NSColor(calibratedWhite: 0.085, alpha: 1.0).cgColor
+        dropContainer.layer?.backgroundColor = NSColor(calibratedWhite: 0.054, alpha: 1.0).cgColor
         dropContainer.onURLsDropped = { [weak self] urls in
             self?.processDroppedURLs(urls)
         }
@@ -890,7 +892,7 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
         let topHeader = NSView()
         topHeader.translatesAutoresizingMaskIntoConstraints = false
         topHeader.wantsLayer = true
-        topHeader.layer?.backgroundColor = NSColor(calibratedWhite: 0.105, alpha: 1.0).cgColor
+        topHeader.layer?.backgroundColor = NSColor(calibratedWhite: 0.068, alpha: 1.0).cgColor
         dropContainer.addSubview(topHeader)
         setupTopHeaderUI(topHeader)
 
@@ -1033,17 +1035,23 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
 
         gridHeaderStack.translatesAutoresizingMaskIntoConstraints = false
         gridHeaderStack.orientation = .horizontal
-        gridHeaderStack.spacing = 8
+        gridHeaderStack.spacing = 6
         gridHeaderStack.alignment = .centerY
         gridHeaderStack.isHidden = true
 
-        let gridDivider = NSView()
-        gridDivider.translatesAutoresizingMaskIntoConstraints = false
-        gridDivider.wantsLayer = true
-        gridDivider.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.14).cgColor
-        gridDivider.widthAnchor.constraint(equalToConstant: 1).isActive = true
-        gridDivider.heightAnchor.constraint(equalToConstant: 14).isActive = true
-        gridHeaderStack.addArrangedSubview(gridDivider)
+        gridTimelinePillBtn.translatesAutoresizingMaskIntoConstraints = false
+        gridTimelinePillBtn.onClicked = { [weak self] in
+            self?.onGridTimelinePillClicked()
+        }
+        gridTimelinePillBtn.isHidden = true
+        gridHeaderStack.addArrangedSubview(gridTimelinePillBtn)
+
+        trackPopUp.translatesAutoresizingMaskIntoConstraints = false
+        trackPopUp.target = self
+        trackPopUp.action = #selector(onTrackPopUpChanged)
+        trackPopUp.widthAnchor.constraint(greaterThanOrEqualToConstant: 64).isActive = true
+        trackPopUp.heightAnchor.constraint(equalToConstant: 22).isActive = true
+        gridHeaderStack.addArrangedSubview(trackPopUp)
 
         gridLinkBtn.translatesAutoresizingMaskIntoConstraints = false
         gridLinkBtn.image = Lucide.template(.link, size: 15)
@@ -1054,24 +1062,6 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
         gridLinkBtn.widthAnchor.constraint(equalToConstant: 24).isActive = true
         gridLinkBtn.heightAnchor.constraint(equalToConstant: 24).isActive = true
         gridHeaderStack.addArrangedSubview(gridLinkBtn)
-
-        gridTimelinePillBtn.translatesAutoresizingMaskIntoConstraints = false
-        gridTimelinePillBtn.onClicked = { [weak self] in
-            self?.onGridTimelinePillClicked()
-        }
-        gridTimelinePillBtn.isHidden = true
-        gridHeaderStack.addArrangedSubview(gridTimelinePillBtn)
-
-        let trackLabel = NSTextField(labelWithString: "Traccia:")
-        trackLabel.translatesAutoresizingMaskIntoConstraints = false
-        trackLabel.font = NSFont.systemFont(ofSize: 11, weight: .bold)
-        gridHeaderStack.addArrangedSubview(trackLabel)
-
-        trackPopUp.translatesAutoresizingMaskIntoConstraints = false
-        trackPopUp.target = self
-        trackPopUp.action = #selector(onTrackPopUpChanged)
-        trackPopUp.widthAnchor.constraint(equalToConstant: 75).isActive = true
-        gridHeaderStack.addArrangedSubview(trackPopUp)
 
         gridCagesToggleBtn.translatesAutoresizingMaskIntoConstraints = false
         gridCagesToggleBtn.image = Lucide.template(.tally3, size: 15)
@@ -1084,8 +1074,8 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
         gridHeaderStack.addArrangedSubview(gridCagesToggleBtn)
 
         gridInfoLabel.translatesAutoresizingMaskIntoConstraints = false
-        gridInfoLabel.font = NSFont.systemFont(ofSize: 11)
-        gridInfoLabel.textColor = .secondaryLabelColor
+        gridInfoLabel.font = VisionFont.tabular(size: 10.5, weight: .medium)
+        gridInfoLabel.textColor = NSColor(calibratedWhite: 0.62, alpha: 1.0)
         gridInfoLabel.lineBreakMode = .byTruncatingTail
         gridInfoLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         gridHeaderStack.addArrangedSubview(gridInfoLabel)
@@ -1097,7 +1087,7 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
         gridQuickMarkerPill.isHidden = true
 
         gridQuickMarkerLabel.translatesAutoresizingMaskIntoConstraints = false
-        gridQuickMarkerLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .bold)
+        gridQuickMarkerLabel.font = VisionFont.tabular(size: 11, weight: .bold)
         gridQuickMarkerLabel.alignment = .center
         gridQuickMarkerPill.addSubview(gridQuickMarkerLabel)
         NSLayoutConstraint.activate([
@@ -1111,7 +1101,7 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
         gridQuickFillBtn.translatesAutoresizingMaskIntoConstraints = false
         gridQuickFillBtn.image = Lucide.template(.zap, size: 12)
         gridQuickFillBtn.imagePosition = .imageLeading
-        gridQuickFillBtn.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        gridQuickFillBtn.font = VisionFont.ui(size: 11, weight: .semibold)
         gridQuickFillBtn.isAccentActive = true
         gridQuickFillBtn.target = self
         gridQuickFillBtn.action = #selector(onGridQuickFillClicked)
@@ -1130,19 +1120,21 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
         topHeader.addSubview(viewModeStack)
 
         gridSizeIcon.translatesAutoresizingMaskIntoConstraints = false
-        gridSizeIcon.image = Lucide.template(.layoutGrid, size: 13)
+        gridSizeIcon.image = Lucide.template(.zoomIn, size: 15)
         gridSizeIcon.contentTintColor = .secondaryLabelColor
         gridSizeIcon.toolTip = "Dimensione schede (doppio clic sullo slider per ripristinare)"
-        gridSizeIcon.widthAnchor.constraint(equalToConstant: 14).isActive = true
-        gridSizeIcon.heightAnchor.constraint(equalToConstant: 14).isActive = true
+        gridSizeIcon.widthAnchor.constraint(equalToConstant: 15).isActive = true
+        gridSizeIcon.heightAnchor.constraint(equalToConstant: 15).isActive = true
         gridSizeIcon.isHidden = true
         viewModeStack.addArrangedSubview(gridSizeIcon)
 
+        gridSizeSlider.controlSize = .small
+        gridSizeSlider.isContinuous = true
         gridSizeSlider.translatesAutoresizingMaskIntoConstraints = false
         gridSizeSlider.target = self
         gridSizeSlider.action = #selector(onGridSizeSliderChanged)
         gridSizeSlider.toolTip = "Dimensione schede (doppio clic per ripristinare)"
-        gridSizeSlider.widthAnchor.constraint(equalToConstant: 80).isActive = true
+        gridSizeSlider.widthAnchor.constraint(equalToConstant: 86).isActive = true
         gridSizeSlider.heightAnchor.constraint(equalToConstant: 20).isActive = true
         gridSizeSlider.isHidden = true
         viewModeStack.addArrangedSubview(gridSizeSlider)
@@ -1231,7 +1223,7 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
 
     private func setupSidebarUI() {
         sidebarContainer.wantsLayer = true
-        sidebarContainer.layer?.backgroundColor = NSColor(calibratedWhite: 0.095, alpha: 1.0).cgColor
+        sidebarContainer.layer?.backgroundColor = NSColor(calibratedWhite: 0.062, alpha: 1.0).cgColor
 
         // Top section: "Progetto" root + user folders (scrollable, multi-select Resolve-style)
         sidebarScrollView.translatesAutoresizingMaskIntoConstraints = false
@@ -1290,7 +1282,7 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
         // Bottom section: Divider + Smart Folders header + fixed list at bottom of sidebar
         smartSectionView.translatesAutoresizingMaskIntoConstraints = false
         smartSectionView.wantsLayer = true
-        smartSectionView.layer?.backgroundColor = NSColor(calibratedWhite: 0.085, alpha: 1.0).cgColor
+        smartSectionView.layer?.backgroundColor = NSColor(calibratedWhite: 0.054, alpha: 1.0).cgColor
         sidebarContainer.addSubview(smartSectionView)
 
         let smartDivider = NSView()
@@ -1301,7 +1293,7 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
 
         let smartHeader = NSTextField(labelWithString: "CARTELLE SMART")
         smartHeader.translatesAutoresizingMaskIntoConstraints = false
-        smartHeader.font = NSFont.systemFont(ofSize: 9.5, weight: .bold)
+        smartHeader.font = VisionFont.ui(size: 9.5, weight: .bold)
         smartHeader.textColor = NSColor(calibratedWhite: 0.52, alpha: 1.0)
         smartHeader.setContentHuggingPriority(.required, for: .vertical)
         smartHeader.setContentCompressionResistancePriority(.required, for: .vertical)
@@ -1380,12 +1372,12 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
 
     private func setupContentUI() {
         contentContainer.wantsLayer = true
-        contentContainer.layer?.backgroundColor = NSColor(calibratedWhite: 0.08, alpha: 1.0).cgColor
+        contentContainer.layer?.backgroundColor = NSColor(calibratedWhite: 0.050, alpha: 1.0).cgColor
 
         // Compact minimal Search/Filter Bar scoped to active folder(s) / Smart Folder (toggled from header icon)
         searchBarContainer.translatesAutoresizingMaskIntoConstraints = false
         searchBarContainer.wantsLayer = true
-        searchBarContainer.layer?.backgroundColor = NSColor(calibratedWhite: 0.088, alpha: 1.0).cgColor
+        searchBarContainer.layer?.backgroundColor = NSColor(calibratedWhite: 0.056, alpha: 1.0).cgColor
         searchBarContainer.isHidden = true
         contentContainer.addSubview(searchBarContainer)
 
@@ -1400,7 +1392,7 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
         searchField.isBezeled = false
         searchField.drawsBackground = false
         searchField.focusRingType = .none
-        searchField.font = NSFont.systemFont(ofSize: 11.5, weight: .light)
+        searchField.font = VisionFont.ui(size: 11.5, weight: .light)
         searchField.textColor = .labelColor
         searchField.placeholderString = "Cerca nella cartella..."
         searchField.cell?.usesSingleLineMode = true
@@ -1411,7 +1403,7 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
         searchBarContainer.addSubview(searchField)
 
         searchCountLabel.translatesAutoresizingMaskIntoConstraints = false
-        searchCountLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .light)
+        searchCountLabel.font = VisionFont.tabular(size: 10, weight: .light)
         searchCountLabel.textColor = .secondaryLabelColor
         searchCountLabel.isHidden = true
         searchBarContainer.addSubview(searchCountLabel)
@@ -1419,7 +1411,7 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
         searchClearBtn.translatesAutoresizingMaskIntoConstraints = false
         searchClearBtn.isBordered = false
         searchClearBtn.title = "✕"
-        searchClearBtn.font = NSFont.systemFont(ofSize: 10, weight: .regular)
+        searchClearBtn.font = VisionFont.ui(size: 10, weight: .regular)
         searchClearBtn.contentTintColor = .tertiaryLabelColor
         searchClearBtn.toolTip = "Pulisci o chiudi ricerca"
         searchClearBtn.target = self
@@ -1455,7 +1447,7 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
         contentTableView.doubleAction = #selector(onTableRowDoubleClicked)
         contentTableView.target = self
         contentTableView.usesAlternatingRowBackgroundColors = false
-        contentTableView.backgroundColor = NSColor(calibratedWhite: 0.08, alpha: 1.0)
+        contentTableView.backgroundColor = NSColor(calibratedWhite: 0.050, alpha: 1.0)
         contentTableView.columnAutoresizingStyle = .noColumnAutoresizing
         contentTableView.registerForDraggedTypes([kMediaItemPasteboardType, kFolderPasteboardType, .fileURL, .URL, NSPasteboard.PasteboardType("NSFilenamesPboardType")])
         contentTableView.setDraggingSourceOperationMask([.copy, .move, .generic], forLocal: true)
@@ -1905,7 +1897,7 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
         label.translatesAutoresizingMaskIntoConstraints = false
         label.alignment = .center
         label.textColor = .secondaryLabelColor
-        label.font = NSFont.systemFont(ofSize: 11)
+        label.font = VisionFont.ui(size: 11)
         emptyPlaceholderView.addSubview(label)
 
         NSLayoutConstraint.activate([
@@ -2187,7 +2179,7 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
         searchField.placeholderAttributedString = NSAttributedString(
             string: placeholderText,
             attributes: [
-                .font: NSFont.systemFont(ofSize: 11.5, weight: .light),
+                .font: VisionFont.ui(size: 11.5, weight: .light),
                 .foregroundColor: NSColor.tertiaryLabelColor
             ]
         )
@@ -2983,7 +2975,7 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
         InlineRenameSession.begin(
             in: tableView,
             frame: rect,
-            font: cell.textField?.font ?? NSFont.systemFont(ofSize: 11, weight: .medium),
+            font: cell.textField?.font ?? VisionFont.ui(size: 11, weight: .medium),
             initialText: initialText,
             maskedView: cell.textField,
             onCommit: onCommit
@@ -3733,6 +3725,7 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
         var types: [UTType] = [
             UTType.movie, UTType.video, UTType.quickTimeMovie, UTType.mpeg4Movie,
             UTType.audio, UTType.mp3, UTType.wav, UTType.aiff, UTType.mpeg4Audio,
+            UTType.image, UTType.png, UTType.jpeg, UTType.tiff, UTType.webP, UTType.heic, UTType.bmp, UTType.gif,
             UTType.xml
         ]
         if let fcpxml = UTType(filenameExtension: "fcpxml") { types.append(fcpxml) }
@@ -4073,8 +4066,8 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
         }
 
         gridLinkBtn.isToggleActive = isLinkedToActiveTimeline
-        gridTimelinePillBtn.isHidden = isLinkedToActiveTimeline
-        if let gridTL, !isLinkedToActiveTimeline {
+        gridTimelinePillBtn.isHidden = false
+        if let gridTL {
             gridTimelinePillBtn.configure(
                 name: gridTL.name,
                 isSelection: gridTL.isSelection,
@@ -4560,7 +4553,7 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
         tf.isBordered = false
         tf.drawsBackground = false
         tf.lineBreakMode = .byTruncatingTail
-        tf.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        tf.font = VisionFont.ui(size: 11, weight: .medium)
         cell.addSubview(tf)
         cell.textField = tf
 
@@ -4589,7 +4582,7 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
                 let rootCount = unfiledMediaItems.count
                 let projTitle = EditorProject.shared.projectName.trimmingCharacters(in: .whitespacesAndNewlines)
                 cell.textField?.stringValue = "\(projTitle.isEmpty ? "Progetto" : projTitle) (\(rootCount))"
-                cell.textField?.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+                cell.textField?.font = VisionFont.ui(size: 11, weight: .semibold)
                 cell.textField?.textColor = .labelColor
                 return cell
             case .folder(let f, let depth):
@@ -4597,7 +4590,7 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
                 let cell = makeSidebarCell(for: tableView, indent: indent)
                 cell.imageView?.image = Lucide.image(.folder, size: 14, color: .systemOrange)
                 cell.textField?.stringValue = "\(f.name) (\(f.itemIds.count))"
-                cell.textField?.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+                cell.textField?.font = VisionFont.ui(size: 11, weight: .medium)
                 cell.textField?.textColor = .labelColor
                 return cell
             case .smart, .smartVideoFPS:
@@ -4627,7 +4620,7 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
                         tf.isBordered = false
                         tf.drawsBackground = false
                         tf.lineBreakMode = .byTruncatingTail
-                        tf.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+                        tf.font = VisionFont.ui(size: 11, weight: .medium)
                         tf.setContentHuggingPriority(.required, for: .horizontal)
                         tf.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
                         newCell.addSubview(tf)
@@ -4671,7 +4664,7 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
                     }
                     cell?.imageView?.image = Lucide.image(.film, size: 14, color: .systemIndigo)
                     cell?.textField?.stringValue = "Video (\(count))"
-                    cell?.textField?.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+                    cell?.textField?.font = VisionFont.ui(size: 11, weight: .medium)
                     cell?.textField?.textColor = NSColor(calibratedWhite: 0.85, alpha: 1.0)
                     return cell
                 }
@@ -4697,7 +4690,7 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
                     cell.imageView?.image = Lucide.image(.volume2, size: 14, color: .systemOrange)
                     cell.textField?.stringValue = "Libreria musicale (\(count))"
                 }
-                cell.textField?.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+                cell.textField?.font = VisionFont.ui(size: 11, weight: .medium)
                 cell.textField?.textColor = NSColor(calibratedWhite: 0.85, alpha: 1.0)
                 return cell
 
@@ -4705,7 +4698,7 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
                 let cell = makeSidebarCell(for: tableView, indent: 16)
                 cell.imageView?.image = Lucide.image(.film, size: 12, color: NSColor.systemIndigo.withAlphaComponent(0.85))
                 cell.textField?.stringValue = "\(label) fps (\(count))"
-                cell.textField?.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
+                cell.textField?.font = VisionFont.ui(size: 10.5, weight: .medium)
                 cell.textField?.textColor = NSColor(calibratedWhite: 0.78, alpha: 1.0)
                 return cell
 
@@ -4741,7 +4734,7 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
                 tf.isBordered = false
                 tf.drawsBackground = false
                 tf.lineBreakMode = .byTruncatingTail
-                tf.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+                tf.font = VisionFont.ui(size: 11, weight: .medium)
                 cell?.addSubview(tf)
                 cell?.textField = tf
 
@@ -4814,7 +4807,7 @@ public final class MediaPoolViewController: NSViewController, NSTableViewDataSou
                 tf.isBordered = false
                 tf.drawsBackground = false
                 tf.lineBreakMode = .byTruncatingTail
-                tf.font = NSFont.systemFont(ofSize: 11)
+                tf.font = VisionFont.ui(size: 11)
                 cell?.addSubview(tf)
                 cell?.textField = tf
 

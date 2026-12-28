@@ -1,6 +1,8 @@
 import Foundation
 import AppKit
 import AVFoundation
+import ImageIO
+import UniformTypeIdentifiers
 
 public struct MediaItem: Identifiable, Hashable {
     public let id: UUID
@@ -19,6 +21,25 @@ public struct MediaItem: Identifiable, Hashable {
     public var thumbnail: NSImage?
     public var proxyURL: URL?
     public var beatAnalysis: SavedBeatAnalysis?
+
+    public static let imageExtensions: Set<String> = [
+        "png", "jpg", "jpeg", "webp", "tif", "tiff", "heic", "heif", "bmp", "gif"
+    ]
+
+    public static func isImageURL(_ url: URL) -> Bool {
+        let ext = url.pathExtension.lowercased()
+        if imageExtensions.contains(ext) {
+            return true
+        }
+        if !ext.isEmpty, let ut = UTType(filenameExtension: ext) {
+            return ut.conforms(to: .image) && !ut.conforms(to: .movie) && !ut.conforms(to: .video)
+        }
+        return false
+    }
+
+    public var isStillImage: Bool {
+        Self.isImageURL(url) || videoCodec.hasPrefix("Immagine ")
+    }
 
     public var matchFileName: String {
         originalFileName.isEmpty ? url.lastPathComponent : originalFileName
@@ -100,6 +121,9 @@ public struct MediaItem: Identifiable, Hashable {
     }
 
     public static func load(from url: URL) async throws -> MediaItem {
+        if isImageURL(url) {
+            return loadStillImage(from: url)
+        }
         let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         
         let duration = try await asset.load(.duration)
@@ -168,6 +192,57 @@ public struct MediaItem: Identifiable, Hashable {
         let durSec = String(format: "%.2fs", CMTimeGetSeconds(duration))
         DebugLogger.shared.log("Clip analizzata: '\(item.name)' [\(Int(videoSize.width))x\(Int(videoSize.height)) @ \(String(format: "%.1f", nominalFPS))fps, Codec: \(detectedCodec), Durata: \(durSec), Tracce Audio: \(audioTracksFound)]", level: .info)
 
+        return item
+    }
+
+    private static func loadStillImage(from url: URL) -> MediaItem {
+        var imgSize = CGSize(width: 1920, height: 1080)
+        var thumbImage: NSImage? = nil
+        let ext = url.pathExtension.uppercased()
+
+        if let src = CGImageSourceCreateWithURL(url as CFURL, nil) {
+            if let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] {
+                let rawW = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue ?? 1920
+                let rawH = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue ?? 1080
+                let orient = (props[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
+                // EXIF orientations 5..8 swap width and height
+                if orient >= 5 && orient <= 8 {
+                    imgSize = CGSize(width: rawH, height: rawW)
+                } else {
+                    imgSize = CGSize(width: rawW, height: rawH)
+                }
+            }
+            let thumbOpts: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 320
+            ]
+            if let cgThumb = CGImageSourceCreateThumbnailAtIndex(src, 0, thumbOpts as CFDictionary) {
+                let nsThumb = NSImage(cgImage: cgThumb, size: NSSize(width: CGFloat(cgThumb.width), height: CGFloat(cgThumb.height)))
+                thumbImage = nsThumb
+                ThumbnailCache.shared.store(nsThumb, for: url)
+            }
+        }
+
+        let byteSize = Self.measureFileSizeBytes(at: url)
+        let defaultDur = CMTime(seconds: 5.0, preferredTimescale: 600)
+        let codecLabel = ext.isEmpty ? "Immagine" : "Immagine \(ext)"
+        let item = MediaItem(
+            url: url,
+            name: url.lastPathComponent,
+            originalFileName: url.lastPathComponent,
+            fileSizeBytes: byteSize,
+            duration: defaultDur,
+            resolution: imgSize,
+            frameRate: 25.0,
+            hasVideo: true,
+            hasAudio: false,
+            videoCodec: codecLabel,
+            audioTrackCount: 0,
+            orientation: .normal,
+            thumbnail: thumbImage
+        )
+        DebugLogger.shared.log("Immagine caricata: '\(item.name)' [\(Int(imgSize.width))x\(Int(imgSize.height)), \(codecLabel), Durata default: 5.0s]", level: .info)
         return item
     }
 

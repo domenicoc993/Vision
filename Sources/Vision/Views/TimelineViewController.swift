@@ -728,7 +728,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner, NSDraggingSou
                 if track.isLocked {
                     ctx.setFillColor(NSColor(calibratedRed: 0.11, green: 0.08, blue: 0.08, alpha: 1.0).cgColor)
                 } else {
-                    ctx.setFillColor(isEven ? NSColor(calibratedWhite: 0.11, alpha: 1.0).cgColor : NSColor(calibratedWhite: 0.095, alpha: 1.0).cgColor)
+                    ctx.setFillColor(isEven ? NSColor(calibratedWhite: 0.072, alpha: 1.0).cgColor : NSColor(calibratedWhite: 0.060, alpha: 1.0).cgColor)
                 }
                 ctx.fill(rowRect)
 
@@ -776,7 +776,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner, NSDraggingSou
                 if track.isLocked {
                     ctx.setFillColor(NSColor(calibratedRed: 0.11, green: 0.08, blue: 0.08, alpha: 1.0).cgColor)
                 } else {
-                    ctx.setFillColor(isEven ? NSColor(calibratedWhite: 0.105, alpha: 1.0).cgColor : NSColor(calibratedWhite: 0.09, alpha: 1.0).cgColor)
+                    ctx.setFillColor(isEven ? NSColor(calibratedWhite: 0.068, alpha: 1.0).cgColor : NSColor(calibratedWhite: 0.056, alpha: 1.0).cgColor)
                 }
                 ctx.fill(rowRect)
 
@@ -903,7 +903,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner, NSDraggingSou
 
         ctx.saveGState()
         let bgPath = CGPath(roundedRect: hudRect, cornerWidth: 6, cornerHeight: 6, transform: nil)
-        ctx.setFillColor(NSColor(calibratedWhite: 0.11, alpha: 0.96).cgColor)
+        ctx.setFillColor(NSColor(calibratedWhite: 0.072, alpha: 0.96).cgColor)
         ctx.addPath(bgPath)
         ctx.fillPath()
         ctx.setStrokeColor(NSColor.systemCyan.withAlphaComponent(0.85).cgColor)
@@ -951,7 +951,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner, NSDraggingSou
         let prefix = slipIsExtract ? "SLIP SELEZIONE" : "SLIP ORIGINALE"
         let infoStr = String(format: "%@  •  %.1fs – %.1fs / %.1fs", prefix, startRel, endRel, totalRange)
         let infoAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .semibold),
+            .font: VisionFont.tabular(size: 9.5, weight: .semibold),
             .foregroundColor: NSColor.white
         ]
         (infoStr as NSString).draw(at: CGPoint(x: hudRect.minX + 10, y: hudRect.minY + 4), withAttributes: infoAttrs)
@@ -1093,7 +1093,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner, NSDraggingSou
         if blocks.isEmpty {
             let msg = "Nessun marcatore manuale (M) sulle clip video — premi M in timeline su un frame da includere nell'Album"
             let attrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.systemFont(ofSize: 12, weight: .medium),
+                .font: VisionFont.ui(size: 12, weight: .medium),
                 .foregroundColor: NSColor.secondaryLabelColor
             ]
             let size = (msg as NSString).size(withAttributes: attrs)
@@ -1102,11 +1102,11 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner, NSDraggingSou
             (msg as NSString).draw(at: CGPoint(x: drawX, y: drawY), withAttributes: attrs)
         } else {
             let nameAttrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.systemFont(ofSize: 10, weight: .medium),
+                .font: VisionFont.ui(size: 10, weight: .medium),
                 .foregroundColor: NSColor(calibratedWhite: 0.90, alpha: 1.0)
             ]
             let indexAttrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .bold),
+                .font: VisionFont.tabular(size: 9.5, weight: .bold),
                 .foregroundColor: NSColor.systemCyan
             ]
 
@@ -1163,7 +1163,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner, NSDraggingSou
                     ctx.setFillColor(pColor.withAlphaComponent(0.92).cgColor)
                     ctx.addPath(CGPath(roundedRect: bRect, cornerWidth: 3, cornerHeight: 3, transform: nil))
                     ctx.fillPath()
-                    let pAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 8.5, weight: .bold), .foregroundColor: NSColor.black]
+                    let pAttrs: [NSAttributedString.Key: Any] = [.font: VisionFont.tabular(size: 8.5, weight: .bold), .foregroundColor: NSColor.black]
                     ("P\(prio)" as NSString).draw(at: CGPoint(x: bRect.minX + 2, y: bRect.minY + 1), withAttributes: pAttrs)
                     badgeRightX -= (bw + 3)
                 }
@@ -1211,7 +1211,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner, NSDraggingSou
 
         // Top Album Strip Header (sostituisce righello temporale)
         let rulerRect = CGRect(x: max(stickyHeaderX + headerWidth, dirtyRect.minX), y: topY, width: max(0, bounds.width - headerWidth), height: rulerHeight)
-        ctx.setFillColor(NSColor(calibratedWhite: 0.095, alpha: 1.0).cgColor)
+        ctx.setFillColor(NSColor(calibratedWhite: 0.060, alpha: 1.0).cgColor)
         ctx.fill(rulerRect)
         ctx.setStrokeColor(NSColor(calibratedWhite: 0.18, alpha: 1.0).cgColor)
         ctx.setLineWidth(1.0)
@@ -1227,7 +1227,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner, NSDraggingSou
 
         // Sticky Left Header ("ALBUM FOTO")
         let leftRect = CGRect(x: stickyHeaderX, y: tracksTopY, width: headerWidth, height: max(0, bounds.height - tracksTopY))
-        ctx.setFillColor(NSColor(calibratedWhite: 0.10, alpha: 1.0).cgColor)
+        ctx.setFillColor(NSColor(calibratedWhite: 0.064, alpha: 1.0).cgColor)
         ctx.fill(leftRect)
         ctx.setStrokeColor(NSColor(calibratedWhite: 0.18, alpha: 1.0).cgColor)
         ctx.strokeLineSegments(between: [
@@ -1235,11 +1235,11 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner, NSDraggingSou
             CGPoint(x: stickyHeaderX + headerWidth - 0.5, y: bounds.height)
         ])
         let lblAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 11, weight: .bold),
+            .font: VisionFont.ui(size: 11, weight: .bold),
             .foregroundColor: NSColor.systemCyan
         ]
         let subAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 9.5, weight: .regular),
+            .font: VisionFont.ui(size: 9.5, weight: .regular),
             .foregroundColor: NSColor.secondaryLabelColor
         ]
         let cy = tracksTopY + max(20, (bounds.height - tracksTopY) * 0.5)
@@ -1320,44 +1320,44 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner, NSDraggingSou
     private static let clipLabelAttrsActive: [NSAttributedString.Key: Any] = {
         let p = NSMutableParagraphStyle()
         p.lineBreakMode = .byTruncatingTail
-        return [.font: NSFont.systemFont(ofSize: 10, weight: .medium), .foregroundColor: NSColor.white, .paragraphStyle: p]
+        return [.font: VisionFont.ui(size: 10, weight: .medium), .foregroundColor: NSColor.white, .paragraphStyle: p]
     }()
     private static let clipLabelAttrsMuted: [NSAttributedString.Key: Any] = {
         let p = NSMutableParagraphStyle()
         p.lineBreakMode = .byTruncatingTail
-        return [.font: NSFont.systemFont(ofSize: 10, weight: .medium), .foregroundColor: NSColor.lightGray, .paragraphStyle: p]
+        return [.font: VisionFont.ui(size: 10, weight: .medium), .foregroundColor: NSColor.lightGray, .paragraphStyle: p]
     }()
     private static let clipLabelAttrsOrphan: [NSAttributedString.Key: Any] = {
         let p = NSMutableParagraphStyle()
         p.lineBreakMode = .byTruncatingTail
-        return [.font: NSFont.systemFont(ofSize: 10, weight: .medium), .foregroundColor: NSColor(calibratedRed: 1.0, green: 0.85, blue: 0.85, alpha: 1.0), .paragraphStyle: p]
+        return [.font: VisionFont.ui(size: 10, weight: .medium), .foregroundColor: NSColor(calibratedRed: 1.0, green: 0.85, blue: 0.85, alpha: 1.0), .paragraphStyle: p]
     }()
     private static let badgeDarkAttrs: [NSAttributedString.Key: Any] = [
-        .font: NSFont.monospacedDigitSystemFont(ofSize: 8.5, weight: .bold),
+        .font: VisionFont.tabular(size: 8.5, weight: .bold),
         .foregroundColor: NSColor.black
     ]
     private static let badgeWhiteAttrs: [NSAttributedString.Key: Any] = [
-        .font: NSFont.monospacedDigitSystemFont(ofSize: 8.5, weight: .bold),
+        .font: VisionFont.tabular(size: 8.5, weight: .bold),
         .foregroundColor: NSColor.white
     ]
     private static let badgeCageAttrs: [NSAttributedString.Key: Any] = [
-        .font: NSFont.monospacedDigitSystemFont(ofSize: 8, weight: .semibold),
+        .font: VisionFont.tabular(size: 8, weight: .semibold),
         .foregroundColor: NSColor(calibratedWhite: 0.9, alpha: 1.0)
     ]
     private static let trackHeaderNameAttrs: [NSAttributedString.Key: Any] = [
-        .font: NSFont.boldSystemFont(ofSize: 11),
+        .font: VisionFont.ui(size: 11, weight: .bold),
         .foregroundColor: NSColor.white
     ]
     private static let rulerTimeAttrs: [NSAttributedString.Key: Any] = [
-        .font: NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .regular),
+        .font: VisionFont.tabular(size: 9, weight: .regular),
         .foregroundColor: NSColor(calibratedWhite: 0.72, alpha: 1.0)
     ]
     private static let rulerCageIndexAttrs: [NSAttributedString.Key: Any] = [
-        .font: NSFont.monospacedDigitSystemFont(ofSize: 7.5, weight: .bold),
+        .font: VisionFont.tabular(size: 7.5, weight: .bold),
         .foregroundColor: NSColor.systemCyan
     ]
     private static let rulerBpmTagAttrs: [NSAttributedString.Key: Any] = [
-        .font: NSFont.systemFont(ofSize: 9, weight: .bold),
+        .font: VisionFont.ui(size: 9, weight: .bold),
         .foregroundColor: NSColor.systemCyan
     ]
 
@@ -2248,7 +2248,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner, NSDraggingSou
         let rulerBottom = rulerTop + rulerHeight
         // Left Column background (sticky al bordo sinistro visibile)
         let headerRect = CGRect(x: originX, y: rulerBottom, width: headerWidth, height: max(0, bounds.height - rulerBottom))
-        ctx.setFillColor(NSColor(calibratedWhite: 0.095, alpha: 1.0).cgColor)
+        ctx.setFillColor(NSColor(calibratedWhite: 0.060, alpha: 1.0).cgColor)
         ctx.fill(headerRect)
 
         ctx.saveGState()
@@ -2331,7 +2331,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner, NSDraggingSou
         let rulerEndX = min(bounds.width, visibleRect.maxX + 4)
         let rulerW = max(0, rulerEndX - rulerStartX)
         let rulerRect = CGRect(x: rulerStartX, y: rulerTop, width: rulerW, height: rulerHeight)
-        ctx.setFillColor(NSColor(calibratedWhite: 0.115, alpha: 1.0).cgColor)
+        ctx.setFillColor(NSColor(calibratedWhite: 0.076, alpha: 1.0).cgColor)
         ctx.fill(rulerRect)
 
         ctx.setStrokeColor(NSColor(calibratedWhite: 0.22, alpha: 1.0).cgColor)
@@ -5459,7 +5459,7 @@ public final class TimelinePillButton: NSView {
 
         iconView.translatesAutoresizingMaskIntoConstraints = false
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        titleLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
+        titleLabel.font = VisionFont.ui(size: 11.5, weight: .semibold)
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.isEditable = false
         titleLabel.isSelectable = false
@@ -5642,12 +5642,12 @@ public final class TimelineViewController: NSViewController {
     public override func loadView() {
         let root = NSView()
         root.wantsLayer = true
-        root.layer?.backgroundColor = NSColor(calibratedWhite: 0.08, alpha: 1.0).cgColor
+        root.layer?.backgroundColor = NSColor(calibratedWhite: 0.050, alpha: 1.0).cgColor
 
         let toolbar = NSView()
         toolbar.translatesAutoresizingMaskIntoConstraints = false
         toolbar.wantsLayer = true
-        toolbar.layer?.backgroundColor = NSColor(calibratedWhite: 0.105, alpha: 1.0).cgColor
+        toolbar.layer?.backgroundColor = NSColor(calibratedWhite: 0.068, alpha: 1.0).cgColor
         root.addSubview(toolbar)
 
         setupToolbar(toolbar)
@@ -5725,7 +5725,7 @@ public final class TimelineViewController: NSViewController {
         scrollView.hasHorizontalScroller = false
         scrollView.hasVerticalScroller = false
         scrollView.drawsBackground = true
-        scrollView.backgroundColor = NSColor(calibratedWhite: 0.075, alpha: 1.0)
+        scrollView.backgroundColor = NSColor(calibratedWhite: 0.048, alpha: 1.0)
         scrollView.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(
             self,
@@ -5758,22 +5758,22 @@ public final class TimelineViewController: NSViewController {
         let timecodeHeaderView = NSView()
         timecodeHeaderView.translatesAutoresizingMaskIntoConstraints = false
         timecodeHeaderView.wantsLayer = true
-        timecodeHeaderView.layer?.backgroundColor = NSColor(calibratedWhite: 0.095, alpha: 1.0).cgColor
+        timecodeHeaderView.layer?.backgroundColor = NSColor(calibratedWhite: 0.062, alpha: 1.0).cgColor
 
         let tcRightBorder = NSView()
         tcRightBorder.translatesAutoresizingMaskIntoConstraints = false
         tcRightBorder.wantsLayer = true
-        tcRightBorder.layer?.backgroundColor = NSColor(calibratedWhite: 0.18, alpha: 1.0).cgColor
+        tcRightBorder.layer?.backgroundColor = NSColor(calibratedWhite: 0.122, alpha: 1.0).cgColor
         timecodeHeaderView.addSubview(tcRightBorder)
 
         let tcBottomBorder = NSView()
         tcBottomBorder.translatesAutoresizingMaskIntoConstraints = false
         tcBottomBorder.wantsLayer = true
-        tcBottomBorder.layer?.backgroundColor = NSColor(calibratedWhite: 0.18, alpha: 1.0).cgColor
+        tcBottomBorder.layer?.backgroundColor = NSColor(calibratedWhite: 0.122, alpha: 1.0).cgColor
         timecodeHeaderView.addSubview(tcBottomBorder)
 
         timecodeLabel.translatesAutoresizingMaskIntoConstraints = false
-        timecodeLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .bold)
+        timecodeLabel.font = VisionFont.tabular(size: 12, weight: .bold)
         timecodeLabel.textColor = .systemCyan
         timecodeLabel.alignment = .center
         timecodeHeaderView.addSubview(timecodeLabel)
@@ -5788,7 +5788,7 @@ public final class TimelineViewController: NSViewController {
         warningToastBox.isHidden = true
 
         warningToastLabel.translatesAutoresizingMaskIntoConstraints = false
-        warningToastLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
+        warningToastLabel.font = VisionFont.ui(size: 11.5, weight: .semibold)
         warningToastLabel.textColor = .systemYellow
         warningToastLabel.lineBreakMode = .byTruncatingTail
         warningToastBox.addSubview(warningToastLabel)
@@ -6082,7 +6082,7 @@ public final class TimelineViewController: NSViewController {
         editModeSwitchButton.translatesAutoresizingMaskIntoConstraints = false
         editModeSwitchButton.target = self
         editModeSwitchButton.action = #selector(onToggleEditModeClicked)
-        editModeSwitchButton.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+        editModeSwitchButton.font = VisionFont.ui(size: 10.5, weight: .semibold)
         editModeSwitchButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 92).isActive = true
         editModeSwitchButton.heightAnchor.constraint(equalToConstant: 24).isActive = true
         centerStack.addArrangedSubview(editModeSwitchButton)
@@ -6182,7 +6182,7 @@ public final class TimelineViewController: NSViewController {
 
         // RIGHT (lato opposto al selettore timeline): Ripristina Scarti + Selettore AI + Filtro Selezione + Zoom Slider
         restoreDiscardedButton.translatesAutoresizingMaskIntoConstraints = false
-        restoreDiscardedButton.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+        restoreDiscardedButton.font = VisionFont.ui(size: 10.5, weight: .semibold)
         restoreDiscardedButton.isAccentActive = true
         restoreDiscardedButton.activeTintColor = .systemGreen
         restoreDiscardedButton.toolTip = "Ripristina clip selezionata/sotto testina nella Selezione AI collegata (⇧R) — unisce automaticamente se adiacente"
@@ -6234,8 +6234,8 @@ public final class TimelineViewController: NSViewController {
         zoomSlider.widthAnchor.constraint(equalToConstant: 86).isActive = true
         rightStack.addArrangedSubview(zoomSlider)
 
-        compareExitButton.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
-        fpsWarningButton.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+        compareExitButton.font = VisionFont.ui(size: 10.5, weight: .semibold)
+        fpsWarningButton.font = VisionFont.ui(size: 10.5, weight: .semibold)
         updateFPSWarningButton()
     }
 
@@ -7009,12 +7009,12 @@ private final class SelectionFilterPopoverController: NSViewController {
         headerRow.translatesAutoresizingMaskIntoConstraints = false
 
         let titleLbl = NSTextField(labelWithString: "Filtro Smart Selezione")
-        titleLbl.font = NSFont.systemFont(ofSize: 12, weight: .bold)
+        titleLbl.font = VisionFont.ui(size: 12, weight: .bold)
         titleLbl.textColor = .white
 
         let clearBtn = FlatButton(title: "Azzera", target: self, action: #selector(onClearClicked))
         clearBtn.isBoxless = true
-        clearBtn.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        clearBtn.font = VisionFont.ui(size: 11, weight: .semibold)
         clearBtn.isAccentActive = true
 
         headerRow.addArrangedSubview(titleLbl)
@@ -7028,14 +7028,14 @@ private final class SelectionFilterPopoverController: NSViewController {
         stack.translatesAutoresizingMaskIntoConstraints = false
 
         let prioHeader = NSTextField(labelWithString: "PRIORITÀ")
-        prioHeader.font = NSFont.systemFont(ofSize: 9.5, weight: .bold)
+        prioHeader.font = VisionFont.ui(size: 9.5, weight: .bold)
         prioHeader.textColor = .secondaryLabelColor
         stack.addArrangedSubview(prioHeader)
 
         func makeColorRow(check: NSButton, dotColor: NSColor?) -> NSView {
             check.target = self
             check.action = #selector(onCheckboxToggled)
-            check.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+            check.font = VisionFont.ui(size: 11.5, weight: .medium)
             guard let dotColor = dotColor else { return check }
 
             let row = NSStackView()
@@ -7069,7 +7069,7 @@ private final class SelectionFilterPopoverController: NSViewController {
         stack.addArrangedSubview(divider)
 
         let markHeader = NSTextField(labelWithString: "MARCATORI")
-        markHeader.font = NSFont.systemFont(ofSize: 9.5, weight: .bold)
+        markHeader.font = VisionFont.ui(size: 9.5, weight: .bold)
         markHeader.textColor = .secondaryLabelColor
         stack.addArrangedSubview(markHeader)
 
@@ -7191,7 +7191,7 @@ private final class TimelineHorizontalScrollbarView: NSView {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
 
         // Track background (strictly confined to the timeline area right of track headers)
-        ctx.setFillColor(NSColor(calibratedWhite: 0.09, alpha: 0.92).cgColor)
+        ctx.setFillColor(NSColor(calibratedWhite: 0.056, alpha: 0.92).cgColor)
         ctx.fill(bounds)
 
         // Subtle top border
@@ -7310,19 +7310,19 @@ private final class ComparePopoverController: NSViewController {
         root.wantsLayer = true
 
         let titleLbl = NSTextField(labelWithString: "Modalità Confronta (Temporanea)")
-        titleLbl.font = NSFont.systemFont(ofSize: 12.5, weight: .bold)
+        titleLbl.font = VisionFont.ui(size: 12.5, weight: .bold)
         titleLbl.textColor = .white
         titleLbl.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(titleLbl)
 
         let subLbl = NSTextField(labelWithString: "Mostra in timeline il girato non usato (non salvato)")
-        subLbl.font = NSFont.systemFont(ofSize: 10.5, weight: .regular)
+        subLbl.font = VisionFont.ui(size: 10.5, weight: .regular)
         subLbl.textColor = NSColor(calibratedWhite: 0.62, alpha: 1.0)
         subLbl.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(subLbl)
 
         let srcLbl = NSTextField(labelWithString: "Mostra girato di:")
-        srcLbl.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        srcLbl.font = VisionFont.ui(size: 11, weight: .medium)
         srcLbl.textColor = NSColor(calibratedWhite: 0.78, alpha: 1.0)
         srcLbl.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(srcLbl)
@@ -7334,7 +7334,7 @@ private final class ComparePopoverController: NSViewController {
         root.addSubview(sourcePopUp)
 
         let refLbl = NSTextField(labelWithString: "Escludi già in:")
-        refLbl.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        refLbl.font = VisionFont.ui(size: 11, weight: .medium)
         refLbl.textColor = NSColor(calibratedWhite: 0.78, alpha: 1.0)
         refLbl.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(refLbl)
@@ -7346,12 +7346,12 @@ private final class ComparePopoverController: NSViewController {
         root.addSubview(referencePopUp)
 
         swapBtn.translatesAutoresizingMaskIntoConstraints = false
-        swapBtn.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
+        swapBtn.font = VisionFont.ui(size: 10.5, weight: .medium)
         swapBtn.target = self
         swapBtn.action = #selector(onSwapClicked)
         root.addSubview(swapBtn)
 
-        previewLabel.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        previewLabel.font = VisionFont.ui(size: 11, weight: .medium)
         previewLabel.textColor = .systemCyan
         previewLabel.maximumNumberOfLines = 2
         previewLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -7359,13 +7359,13 @@ private final class ComparePopoverController: NSViewController {
 
         openBtn.translatesAutoresizingMaskIntoConstraints = false
         openBtn.isAccentActive = true
-        openBtn.font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
+        openBtn.font = VisionFont.ui(size: 11.5, weight: .semibold)
         openBtn.target = self
         openBtn.action = #selector(onOpenClicked)
         root.addSubview(openBtn)
 
         exitBtn.translatesAutoresizingMaskIntoConstraints = false
-        exitBtn.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        exitBtn.font = VisionFont.ui(size: 11, weight: .medium)
         exitBtn.target = self
         exitBtn.action = #selector(onExitClicked)
         exitBtn.isHidden = !isCurrentlyComparing

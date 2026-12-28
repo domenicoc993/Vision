@@ -160,7 +160,7 @@ public final class KeyboardShortcutsDialog: NSViewController, NSSearchFieldDeleg
         panel.minSize = NSSize(width: 740, height: 560)
         panel.title = "Tastiera & Speed Editor"
         panel.appearance = NSAppearance(named: .darkAqua)
-        panel.backgroundColor = NSColor(calibratedWhite: 0.08, alpha: 1.0)
+        panel.backgroundColor = NSColor(calibratedWhite: 0.050, alpha: 1.0)
         panel.isFloatingPanel = true
 
         if let parent = parentWindow {
@@ -205,13 +205,13 @@ public final class KeyboardShortcutsDialog: NSViewController, NSSearchFieldDeleg
     public override func loadView() {
         let root = NSView(frame: NSRect(x: 0, y: 0, width: 980, height: 760))
         root.wantsLayer = true
-        root.layer?.backgroundColor = NSColor(calibratedWhite: 0.08, alpha: 1.0).cgColor
+        root.layer?.backgroundColor = NSColor(calibratedWhite: 0.050, alpha: 1.0).cgColor
         self.view = root
 
         let header = NSView()
         header.translatesAutoresizingMaskIntoConstraints = false
         header.wantsLayer = true
-        header.layer?.backgroundColor = NSColor(calibratedWhite: 0.105, alpha: 1.0).cgColor
+        header.layer?.backgroundColor = NSColor(calibratedWhite: 0.068, alpha: 1.0).cgColor
         root.addSubview(header)
 
         let iconView = NSImageView()
@@ -220,7 +220,7 @@ public final class KeyboardShortcutsDialog: NSViewController, NSSearchFieldDeleg
         header.addSubview(iconView)
 
         let headerTitle = NSTextField(labelWithString: "Tastiera & Speed Editor")
-        headerTitle.font = NSFont.systemFont(ofSize: 14, weight: .semibold)
+        headerTitle.font = VisionFont.ui(size: 14, weight: .semibold)
         headerTitle.textColor = .white
         headerTitle.translatesAutoresizingMaskIntoConstraints = false
         header.addSubview(headerTitle)
@@ -273,7 +273,7 @@ public final class KeyboardShortcutsDialog: NSViewController, NSSearchFieldDeleg
         docView.addSubview(contentStack)
 
         emptyLabel.translatesAutoresizingMaskIntoConstraints = false
-        emptyLabel.font = NSFont.systemFont(ofSize: 12, weight: .medium)
+        emptyLabel.font = VisionFont.ui(size: 12, weight: .medium)
         emptyLabel.textColor = NSColor(calibratedWhite: 0.52, alpha: 1.0)
         emptyLabel.isHidden = true
         root.addSubview(emptyLabel)
@@ -281,7 +281,7 @@ public final class KeyboardShortcutsDialog: NSViewController, NSSearchFieldDeleg
         let footer = NSView()
         footer.translatesAutoresizingMaskIntoConstraints = false
         footer.wantsLayer = true
-        footer.layer?.backgroundColor = NSColor(calibratedWhite: 0.105, alpha: 1.0).cgColor
+        footer.layer?.backgroundColor = NSColor(calibratedWhite: 0.068, alpha: 1.0).cgColor
         root.addSubview(footer)
 
         let footerDivider = NSBox()
@@ -405,7 +405,7 @@ public final class KeyboardShortcutsDialog: NSViewController, NSSearchFieldDeleg
     private func setupKeyboardStage() {
         keyboardStageView.translatesAutoresizingMaskIntoConstraints = false
         keyboardStageView.wantsLayer = true
-        keyboardStageView.layer?.backgroundColor = NSColor(calibratedWhite: 0.068, alpha: 1.0).cgColor
+        keyboardStageView.layer?.backgroundColor = NSColor(calibratedWhite: 0.044, alpha: 1.0).cgColor
 
         let filterBar = NSView()
         filterBar.translatesAutoresizingMaskIntoConstraints = false
@@ -426,7 +426,7 @@ public final class KeyboardShortcutsDialog: NSViewController, NSSearchFieldDeleg
         legendStack.addArrangedSubview(makeLegendItem(color: .systemCyan, text: "Tasto diretto"))
         legendStack.addArrangedSubview(makeLegendItem(color: .systemOrange, text: "Con modificatore"))
         addCustomShortcutBtn.translatesAutoresizingMaskIntoConstraints = false
-        addCustomShortcutBtn.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+        addCustomShortcutBtn.font = VisionFont.ui(size: 10.5, weight: .semibold)
         addCustomShortcutBtn.toolTip = "Crea una nuova scorciatoia personalizzata"
         addCustomShortcutBtn.target = self
         addCustomShortcutBtn.action = #selector(onAddCustomShortcutClicked)
@@ -450,13 +450,13 @@ public final class KeyboardShortcutsDialog: NSViewController, NSSearchFieldDeleg
 
         inspectorCard.translatesAutoresizingMaskIntoConstraints = false
         inspectorCard.wantsLayer = true
-        inspectorCard.layer?.backgroundColor = NSColor(calibratedWhite: 0.11, alpha: 1.0).cgColor
-        inspectorCard.layer?.borderColor = NSColor(calibratedWhite: 0.21, alpha: 1.0).cgColor
+        inspectorCard.layer?.backgroundColor = NSColor(calibratedWhite: 0.071, alpha: 1.0).cgColor
+        inspectorCard.layer?.borderColor = NSColor(calibratedWhite: 0.148, alpha: 1.0).cgColor
         inspectorCard.layer?.borderWidth = 1.0
         inspectorCard.layer?.cornerRadius = 7
         keyboardStageView.addSubview(inspectorCard)
 
-        inspectorTitleLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
+        inspectorTitleLabel.font = VisionFont.ui(size: 11.5, weight: .semibold)
         inspectorTitleLabel.textColor = .white
         inspectorTitleLabel.translatesAutoresizingMaskIntoConstraints = false
         inspectorCard.addSubview(inspectorTitleLabel)
@@ -531,7 +531,7 @@ public final class KeyboardShortcutsDialog: NSViewController, NSSearchFieldDeleg
         dot.translatesAutoresizingMaskIntoConstraints = false
 
         let lbl = NSTextField(labelWithString: text)
-        lbl.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
+        lbl.font = VisionFont.ui(size: 10.5, weight: .medium)
         lbl.textColor = NSColor(calibratedWhite: 0.68, alpha: 1.0)
         lbl.translatesAutoresizingMaskIntoConstraints = false
 
@@ -679,7 +679,7 @@ public final class KeyboardShortcutsDialog: NSViewController, NSSearchFieldDeleg
             inspectorTitleLabel.stringValue = "Registrazione nuova scorciatoia: \(selectedNewShortcutAction?.displayTitle ?? "")"
             inspectorTitleLabel.textColor = .systemOrange
             let capLbl = NSTextField(labelWithString: "Premi ora il tasto (o combinazione ⌘ / ⌥ / ⌃ / ⇧ + tasto) sulla tastiera. Premi Esc per annullare.")
-            capLbl.font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
+            capLbl.font = VisionFont.ui(size: 11.5, weight: .semibold)
             capLbl.textColor = .systemOrange
             inspectorBodyStack.addArrangedSubview(capLbl)
             return
@@ -692,7 +692,7 @@ public final class KeyboardShortcutsDialog: NSViewController, NSSearchFieldDeleg
             let hintLbl = NSTextField(labelWithString: activeModifierFilter == .all
                 ? "Puoi personalizzare qualsiasi comando cliccando sul tasto nella lista o selezionando un tasto fisico qui sopra."
                 : "Filtro attivo: \(activeModifierFilter.rawValue) — clicca di nuovo il modificatore o scegli \"Tutti\" per vedere tutte le scorciatoie.")
-            hintLbl.font = NSFont.systemFont(ofSize: 11, weight: .regular)
+            hintLbl.font = VisionFont.ui(size: 11, weight: .regular)
             hintLbl.textColor = NSColor(calibratedWhite: 0.56, alpha: 1.0)
             inspectorBodyStack.addArrangedSubview(hintLbl)
             return
@@ -708,7 +708,7 @@ public final class KeyboardShortcutsDialog: NSViewController, NSSearchFieldDeleg
             let noneLbl = NSTextField(labelWithString: activeModifierFilter == .all
                 ? "Nessun comando Vision assegnato a questo tasto."
                 : "Nessun comando assegnato a questo tasto con filtro \(activeModifierFilter.rawValue).")
-            noneLbl.font = NSFont.systemFont(ofSize: 11.5, weight: .regular)
+            noneLbl.font = VisionFont.ui(size: 11.5, weight: .regular)
             noneLbl.textColor = NSColor(calibratedWhite: 0.58, alpha: 1.0)
             inspectorBodyStack.addArrangedSubview(noneLbl)
         } else {
@@ -739,11 +739,11 @@ public final class KeyboardShortcutsDialog: NSViewController, NSSearchFieldDeleg
                 ])
 
                 let descLbl = NSTextField(labelWithString: "\(binding.description)  •  \(binding.section.capitalized)")
-                descLbl.font = NSFont.systemFont(ofSize: 11.5, weight: .regular)
+                descLbl.font = VisionFont.ui(size: 11.5, weight: .regular)
                 descLbl.textColor = NSColor(calibratedWhite: 0.90, alpha: 1.0)
 
                 let removeBtn = FlatButton(title: "Rimuovi")
-                removeBtn.font = NSFont.systemFont(ofSize: 10, weight: .medium)
+                removeBtn.font = VisionFont.ui(size: 10, weight: .medium)
                 removeBtn.toolTip = "Rimuovi scorciatoia"
                 removeBtn.target = self
                 removeBtn.action = #selector(onRemoveBindingByIdentifierClicked(_:))
@@ -763,12 +763,12 @@ public final class KeyboardShortcutsDialog: NSViewController, NSSearchFieldDeleg
         assignRow.alignment = .centerY
 
         let assignLbl = NSTextField(labelWithString: "Assegna comando:")
-        assignLbl.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        assignLbl.font = VisionFont.ui(size: 11, weight: .medium)
         assignLbl.textColor = NSColor(calibratedWhite: 0.72, alpha: 1.0)
 
         let actionPopUp = NSPopUpButton(frame: .zero, pullsDown: false)
         actionPopUp.controlSize = .small
-        actionPopUp.font = NSFont.systemFont(ofSize: 11, weight: .regular)
+        actionPopUp.font = VisionFont.ui(size: 11, weight: .regular)
         for act in VisionCommandAction.keyboardAssignableCases {
             actionPopUp.addItem(withTitle: act.displayTitle)
             actionPopUp.lastItem?.representedObject = act.rawValue
@@ -779,7 +779,7 @@ public final class KeyboardShortcutsDialog: NSViewController, NSSearchFieldDeleg
         func makeModCheck(_ title: String, isOn: Bool) -> NSButton {
             let b = NSButton(checkboxWithTitle: title, target: nil, action: nil)
             b.controlSize = .small
-            b.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+            b.font = VisionFont.ui(size: 10.5, weight: .semibold)
             b.state = isOn ? .on : .off
             return b
         }
@@ -793,7 +793,7 @@ public final class KeyboardShortcutsDialog: NSViewController, NSSearchFieldDeleg
         self.keyAssignShiftBtn = shiftCheck
 
         let assignBtn = FlatButton(title: "Assegna a \(keyTitle)")
-        assignBtn.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+        assignBtn.font = VisionFont.ui(size: 10.5, weight: .semibold)
         assignBtn.isAccentActive = true
         assignBtn.target = self
         assignBtn.action = #selector(onAssignToSelectedKeyClicked)
@@ -828,7 +828,7 @@ public final class KeyboardShortcutsDialog: NSViewController, NSSearchFieldDeleg
     private func setupSpeedEditorStage() {
         speedEditorStageView.translatesAutoresizingMaskIntoConstraints = false
         speedEditorStageView.wantsLayer = true
-        speedEditorStageView.layer?.backgroundColor = NSColor(calibratedWhite: 0.068, alpha: 1.0).cgColor
+        speedEditorStageView.layer?.backgroundColor = NSColor(calibratedWhite: 0.044, alpha: 1.0).cgColor
 
         let topBar = NSView()
         topBar.translatesAutoresizingMaskIntoConstraints = false
@@ -842,7 +842,7 @@ public final class KeyboardShortcutsDialog: NSViewController, NSSearchFieldDeleg
         self.statusDotRef = dot
 
         let stLabel = NSTextField(labelWithString: SpeedEditorManager.shared.connectionStatusText)
-        stLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
+        stLabel.font = VisionFont.ui(size: 11.5, weight: .semibold)
         stLabel.textColor = .white
         stLabel.translatesAutoresizingMaskIntoConstraints = false
         topBar.addSubview(stLabel)
@@ -876,13 +876,13 @@ public final class KeyboardShortcutsDialog: NSViewController, NSSearchFieldDeleg
 
         seInspectorCard.translatesAutoresizingMaskIntoConstraints = false
         seInspectorCard.wantsLayer = true
-        seInspectorCard.layer?.backgroundColor = NSColor(calibratedWhite: 0.11, alpha: 1.0).cgColor
-        seInspectorCard.layer?.borderColor = NSColor(calibratedWhite: 0.21, alpha: 1.0).cgColor
+        seInspectorCard.layer?.backgroundColor = NSColor(calibratedWhite: 0.071, alpha: 1.0).cgColor
+        seInspectorCard.layer?.borderColor = NSColor(calibratedWhite: 0.148, alpha: 1.0).cgColor
         seInspectorCard.layer?.borderWidth = 1.0
         seInspectorCard.layer?.cornerRadius = 7
         speedEditorStageView.addSubview(seInspectorCard)
 
-        seInspectorTitleLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
+        seInspectorTitleLabel.font = VisionFont.ui(size: 11.5, weight: .semibold)
         seInspectorTitleLabel.textColor = .white
         seInspectorTitleLabel.translatesAutoresizingMaskIntoConstraints = false
         seInspectorCard.addSubview(seInspectorTitleLabel)
@@ -972,7 +972,7 @@ public final class KeyboardShortcutsDialog: NSViewController, NSSearchFieldDeleg
         let popup = NSPopUpButton(frame: .zero, pullsDown: false)
         popup.translatesAutoresizingMaskIntoConstraints = false
         popup.controlSize = .small
-        popup.font = NSFont.systemFont(ofSize: 11.5, weight: .regular)
+        popup.font = VisionFont.ui(size: 11.5, weight: .regular)
         popup.tag = Int(button.rawValue)
         popup.target = self
         popup.action = isDoubleTap ? #selector(onSpeedEditorDoubleTapActionChanged(_:)) : #selector(onSpeedEditorActionChanged(_:))
@@ -999,7 +999,7 @@ public final class KeyboardShortcutsDialog: NSViewController, NSSearchFieldDeleg
         row.alignment = .centerY
 
         let modeLbl = NSTextField(labelWithString: compact ? "Search Dial:" : "Modalità:")
-        modeLbl.font = NSFont.systemFont(ofSize: compact ? 11 : 11.5, weight: .medium)
+        modeLbl.font = VisionFont.ui(size: compact ? 11 : 11.5, weight: .medium)
         modeLbl.textColor = NSColor(calibratedWhite: compact ? 0.68 : 0.78, alpha: 1.0)
 
         let wheelSeg = NSSegmentedControl(
@@ -1016,7 +1016,7 @@ public final class KeyboardShortcutsDialog: NSViewController, NSSearchFieldDeleg
         }
 
         let sensLbl = NSTextField(labelWithString: "Sensibilità:")
-        sensLbl.font = NSFont.systemFont(ofSize: compact ? 11 : 11.5, weight: .medium)
+        sensLbl.font = VisionFont.ui(size: compact ? 11 : 11.5, weight: .medium)
         sensLbl.textColor = NSColor(calibratedWhite: compact ? 0.68 : 0.78, alpha: 1.0)
 
         let sensSlider = VisionSlider(
@@ -1032,7 +1032,7 @@ public final class KeyboardShortcutsDialog: NSViewController, NSSearchFieldDeleg
         sensSlider.widthAnchor.constraint(equalToConstant: compact ? 140 : 170).isActive = true
 
         let valLbl = NSTextField(labelWithString: String(format: "%.1fx", mgr.wheelSensitivity))
-        valLbl.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+        valLbl.font = VisionFont.tabular(size: 11, weight: .semibold)
         valLbl.textColor = .systemCyan
         valLbl.alignment = .left
         valLbl.widthAnchor.constraint(equalToConstant: 36).isActive = true
@@ -1084,13 +1084,13 @@ public final class KeyboardShortcutsDialog: NSViewController, NSSearchFieldDeleg
         controlsRow.translatesAutoresizingMaskIntoConstraints = false
 
         let tapLbl = NSTextField(labelWithString: "Tap singolo:")
-        tapLbl.font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
+        tapLbl.font = VisionFont.ui(size: 11.5, weight: .semibold)
         tapLbl.textColor = .systemCyan
         let tapPopup = makeActionPopUp(for: btn, isDoubleTap: false)
         tapPopup.widthAnchor.constraint(greaterThanOrEqualToConstant: 240).isActive = true
 
         let dtLbl = NSTextField(labelWithString: "Double Tap:")
-        dtLbl.font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
+        dtLbl.font = VisionFont.ui(size: 11.5, weight: .semibold)
         dtLbl.textColor = .systemOrange
         let dtPopup = makeActionPopUp(for: btn, isDoubleTap: true)
         dtPopup.widthAnchor.constraint(greaterThanOrEqualToConstant: 240).isActive = true
@@ -1227,7 +1227,7 @@ public final class KeyboardShortcutsDialog: NSViewController, NSSearchFieldDeleg
             sectionStack.translatesAutoresizingMaskIntoConstraints = false
 
             let secLabel = NSTextField(labelWithString: sectionTitle)
-            secLabel.font = NSFont.systemFont(ofSize: 10, weight: .bold)
+            secLabel.font = VisionFont.ui(size: 10, weight: .bold)
             secLabel.textColor = .systemCyan
             sectionStack.addArrangedSubview(secLabel)
 
@@ -1262,7 +1262,7 @@ public final class KeyboardShortcutsDialog: NSViewController, NSSearchFieldDeleg
         let hTap = NSTextField(labelWithString: "TAP SINGOLO")
         let hDouble = NSTextField(labelWithString: "DOUBLE TAP")
         for lbl in [hKey, hTap, hDouble] {
-            lbl.font = NSFont.systemFont(ofSize: 9.5, weight: .bold)
+            lbl.font = VisionFont.ui(size: 9.5, weight: .bold)
             lbl.textColor = NSColor(calibratedWhite: 0.52, alpha: 1.0)
             lbl.translatesAutoresizingMaskIntoConstraints = false
             headerRow.addSubview(lbl)
@@ -1310,7 +1310,7 @@ public final class KeyboardShortcutsDialog: NSViewController, NSSearchFieldDeleg
             secStack.translatesAutoresizingMaskIntoConstraints = false
 
             let secLabel = NSTextField(labelWithString: group.uppercased())
-            secLabel.font = NSFont.systemFont(ofSize: 10, weight: .bold)
+            secLabel.font = VisionFont.ui(size: 10, weight: .bold)
             secLabel.textColor = .systemCyan
             secStack.addArrangedSubview(secLabel)
 
@@ -1393,8 +1393,8 @@ public final class KeyboardShortcutsDialog: NSViewController, NSSearchFieldDeleg
             badge.layer?.backgroundColor = NSColor.systemCyan.withAlphaComponent(0.28).cgColor
             badge.layer?.borderColor = NSColor.systemCyan.cgColor
         } else {
-            badge.layer?.backgroundColor = NSColor(calibratedWhite: 0.14, alpha: 1.0).cgColor
-            badge.layer?.borderColor = NSColor(calibratedWhite: 0.25, alpha: 1.0).cgColor
+            badge.layer?.backgroundColor = NSColor(calibratedWhite: 0.092, alpha: 1.0).cgColor
+            badge.layer?.borderColor = NSColor(calibratedWhite: 0.175, alpha: 1.0).cgColor
         }
     }
 
@@ -1489,7 +1489,7 @@ public final class KeyboardShortcutsDialog: NSViewController, NSSearchFieldDeleg
         }
 
         let descLabel = NSTextField(labelWithString: binding.isCustom ? "\(binding.description) ★" : binding.description)
-        descLabel.font = NSFont.systemFont(ofSize: 12, weight: .regular)
+        descLabel.font = VisionFont.ui(size: 12, weight: .regular)
         descLabel.textColor = NSColor(calibratedWhite: 0.88, alpha: 1.0)
         descLabel.lineBreakMode = .byTruncatingTail
         descLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -1504,7 +1504,7 @@ public final class KeyboardShortcutsDialog: NSViewController, NSSearchFieldDeleg
         captureBtn.translatesAutoresizingMaskIntoConstraints = false
 
         let clearBtn = FlatButton(title: "✕")
-        clearBtn.font = NSFont.systemFont(ofSize: 10.5, weight: .bold)
+        clearBtn.font = VisionFont.ui(size: 10.5, weight: .bold)
         clearBtn.toolTip = binding.isCustom ? "Elimina scorciatoia personalizzata" : "Rimuovi assegnazione"
         clearBtn.identifier = NSUserInterfaceItemIdentifier(binding.id)
         clearBtn.target = self
@@ -1592,7 +1592,7 @@ private final class ClickableShortcutRowView: NSView {
     override func mouseEntered(with event: NSEvent) {
         NSCursor.pointingHand.set()
         if !highlighted {
-            layer?.backgroundColor = NSColor(calibratedWhite: 0.13, alpha: 1.0).cgColor
+            layer?.backgroundColor = NSColor(calibratedWhite: 0.086, alpha: 1.0).cgColor
         }
     }
 

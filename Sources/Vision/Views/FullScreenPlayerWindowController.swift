@@ -132,7 +132,7 @@ public final class FullScreenPlayerWindowController: NSWindowController {
         stack.addArrangedSubview(stopButton)
 
         // Current Timecode
-        timecodeLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .bold)
+        timecodeLabel.font = VisionFont.tabular(size: 12, weight: .bold)
         timecodeLabel.textColor = .white
         stack.addArrangedSubview(timecodeLabel)
 
@@ -146,7 +146,7 @@ public final class FullScreenPlayerWindowController: NSWindowController {
         stack.addArrangedSubview(timeSlider)
 
         // Duration Label
-        durationLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        durationLabel.font = VisionFont.tabular(size: 11, weight: .regular)
         durationLabel.textColor = .secondaryLabelColor
         durationLabel.stringValue = playbackController.formattedDuration
         stack.addArrangedSubview(durationLabel)

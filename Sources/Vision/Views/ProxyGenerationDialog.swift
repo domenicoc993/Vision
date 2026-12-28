@@ -56,18 +56,18 @@ public final class ProxyGenerationDialog: NSWindowController, NSWindowDelegate {
         guard let window = self.window else { return }
         let contentView = NSView(frame: window.contentView!.bounds)
         contentView.wantsLayer = true
-        contentView.layer?.backgroundColor = NSColor(calibratedWhite: 0.085, alpha: 1.0).cgColor
+        contentView.layer?.backgroundColor = NSColor(calibratedWhite: 0.054, alpha: 1.0).cgColor
         window.contentView = contentView
 
         let infoLabel = NSTextField(labelWithString: "Generazione Proxy conforme per \(mediaItems.count) clip selezionate.\nI proxy conterranno lo stesso timecode, durata, framerate e tracce audio.")
-        infoLabel.font = NSFont.systemFont(ofSize: 12, weight: .regular)
+        infoLabel.font = VisionFont.ui(size: 12, weight: .regular)
         infoLabel.textColor = NSColor(calibratedWhite: 0.85, alpha: 1.0)
         infoLabel.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(infoLabel)
 
         // Codec Row
         let codecLabel = NSTextField(labelWithString: "Formato Video:")
-        codecLabel.font = NSFont.systemFont(ofSize: 12, weight: .medium)
+        codecLabel.font = VisionFont.ui(size: 12, weight: .medium)
         codecLabel.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(codecLabel)
 
@@ -79,7 +79,7 @@ public final class ProxyGenerationDialog: NSWindowController, NSWindowDelegate {
 
         // Scale Row
         let scaleLabel = NSTextField(labelWithString: "Risoluzione:")
-        scaleLabel.font = NSFont.systemFont(ofSize: 12, weight: .medium)
+        scaleLabel.font = VisionFont.ui(size: 12, weight: .medium)
         scaleLabel.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(scaleLabel)
 
@@ -92,12 +92,12 @@ public final class ProxyGenerationDialog: NSWindowController, NSWindowDelegate {
 
         // Folder Row
         let folderTitleLabel = NSTextField(labelWithString: "Cartella Salvataggio:")
-        folderTitleLabel.font = NSFont.systemFont(ofSize: 12, weight: .medium)
+        folderTitleLabel.font = VisionFont.ui(size: 12, weight: .medium)
         folderTitleLabel.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(folderTitleLabel)
 
         pathLabel.stringValue = chosenFolderURL.path
-        pathLabel.font = NSFont.systemFont(ofSize: 11, weight: .regular)
+        pathLabel.font = VisionFont.ui(size: 11, weight: .regular)
         pathLabel.textColor = NSColor(calibratedWhite: 0.7, alpha: 1.0)
         pathLabel.lineBreakMode = .byTruncatingHead
         pathLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -119,7 +119,7 @@ public final class ProxyGenerationDialog: NSWindowController, NSWindowDelegate {
         progressBar.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(progressBar)
 
-        statusLabel.font = NSFont.systemFont(ofSize: 11, weight: .regular)
+        statusLabel.font = VisionFont.ui(size: 11, weight: .regular)
         statusLabel.textColor = NSColor.systemCyan
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(statusLabel)

@@ -42,7 +42,7 @@ public final class ProjectBackupDialog: NSViewController, NSTableViewDataSource,
         panel.minSize = NSSize(width: 620, height: 340)
         panel.title = "Backup Incrementali — \(project.name)"
         panel.appearance = NSAppearance(named: .darkAqua)
-        panel.backgroundColor = NSColor(calibratedWhite: 0.08, alpha: 1.0)
+        panel.backgroundColor = NSColor(calibratedWhite: 0.050, alpha: 1.0)
         panel.isFloatingPanel = true
 
         if let parent = parentWindow {
@@ -102,14 +102,14 @@ public final class ProjectBackupDialog: NSViewController, NSTableViewDataSource,
     public override func loadView() {
         let root = NSView(frame: NSRect(origin: .zero, size: NSSize(width: 720, height: 420)))
         root.wantsLayer = true
-        root.layer?.backgroundColor = NSColor(calibratedWhite: 0.08, alpha: 1.0).cgColor
+        root.layer?.backgroundColor = NSColor(calibratedWhite: 0.050, alpha: 1.0).cgColor
         self.view = root
 
         // Top info bar
         let header = NSView()
         header.translatesAutoresizingMaskIntoConstraints = false
         header.wantsLayer = true
-        header.layer?.backgroundColor = NSColor(calibratedWhite: 0.105, alpha: 1.0).cgColor
+        header.layer?.backgroundColor = NSColor(calibratedWhite: 0.068, alpha: 1.0).cgColor
         root.addSubview(header)
 
         let iconView = NSImageView()
@@ -117,7 +117,7 @@ public final class ProjectBackupDialog: NSViewController, NSTableViewDataSource,
         iconView.image = Lucide.image(.history, size: 16, color: .systemCyan)
         header.addSubview(iconView)
 
-        infoLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+        infoLabel.font = VisionFont.ui(size: 11.5, weight: .medium)
         infoLabel.textColor = NSColor(calibratedWhite: 0.82, alpha: 1.0)
         infoLabel.lineBreakMode = .byTruncatingTail
         infoLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -136,10 +136,10 @@ public final class ProjectBackupDialog: NSViewController, NSTableViewDataSource,
         scrollView.hasHorizontalScroller = false
         scrollView.borderType = .noBorder
         scrollView.drawsBackground = true
-        scrollView.backgroundColor = NSColor(calibratedWhite: 0.075, alpha: 1.0)
+        scrollView.backgroundColor = NSColor(calibratedWhite: 0.048, alpha: 1.0)
         root.addSubview(scrollView)
 
-        emptyLabel.font = NSFont.systemFont(ofSize: 12.5, weight: .medium)
+        emptyLabel.font = VisionFont.ui(size: 12.5, weight: .medium)
         emptyLabel.textColor = NSColor(calibratedWhite: 0.48, alpha: 1.0)
         emptyLabel.alignment = .center
         emptyLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -149,7 +149,7 @@ public final class ProjectBackupDialog: NSViewController, NSTableViewDataSource,
         let footer = NSView()
         footer.translatesAutoresizingMaskIntoConstraints = false
         footer.wantsLayer = true
-        footer.layer?.backgroundColor = NSColor(calibratedWhite: 0.105, alpha: 1.0).cgColor
+        footer.layer?.backgroundColor = NSColor(calibratedWhite: 0.068, alpha: 1.0).cgColor
         root.addSubview(footer)
 
         let footerDivider = NSBox()
@@ -243,7 +243,7 @@ public final class ProjectBackupDialog: NSViewController, NSTableViewDataSource,
         tableView.dataSource = self
         tableView.usesAlternatingRowBackgroundColors = false
         tableView.rowHeight = 36
-        tableView.backgroundColor = NSColor(calibratedWhite: 0.08, alpha: 1.0)
+        tableView.backgroundColor = NSColor(calibratedWhite: 0.050, alpha: 1.0)
         tableView.selectionHighlightStyle = .regular
         tableView.headerView = NSTableHeaderView()
         tableView.autoresizingMask = [.width, .height]
@@ -375,11 +375,11 @@ public final class ProjectBackupDialog: NSViewController, NSTableViewDataSource,
         switch colId {
         case "Date":
             tf.stringValue = "\(rec.formattedDate) (\(rec.formattedRelative()))"
-            tf.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: row == 0 ? .semibold : .regular)
+            tf.font = VisionFont.tabular(size: 11.5, weight: row == 0 ? .semibold : .regular)
             tf.textColor = row == 0 ? .white : NSColor(calibratedWhite: 0.85, alpha: 1.0)
         case "Reason":
             tf.stringValue = rec.reason
-            tf.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+            tf.font = VisionFont.ui(size: 11.5, weight: .medium)
             if rec.reason == "Pre-ripristino" {
                 tf.textColor = .systemOrange
             } else if rec.reason == "Manuale" {
@@ -389,11 +389,11 @@ public final class ProjectBackupDialog: NSViewController, NSTableViewDataSource,
             }
         case "Summary":
             tf.stringValue = rec.formattedSummary
-            tf.font = NSFont.systemFont(ofSize: 11.5, weight: .regular)
+            tf.font = VisionFont.ui(size: 11.5, weight: .regular)
             tf.textColor = NSColor(calibratedWhite: 0.72, alpha: 1.0)
         case "Size":
             tf.stringValue = rec.formattedSize
-            tf.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .regular)
+            tf.font = VisionFont.tabular(size: 11.5, weight: .regular)
             tf.textColor = NSColor(calibratedWhite: 0.58, alpha: 1.0)
         default:
             break

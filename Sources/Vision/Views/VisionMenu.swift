@@ -131,7 +131,7 @@ private final class VisionMenuRowView: NSView {
 
         case .header(let title):
             let lbl = NSTextField(labelWithString: title)
-            lbl.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+            lbl.font = VisionFont.ui(size: 10.5, weight: .semibold)
             lbl.textColor = NSColor(calibratedWhite: 0.54, alpha: 1.0)
             lbl.lineBreakMode = .byTruncatingTail
             lbl.translatesAutoresizingMaskIntoConstraints = false
@@ -209,7 +209,7 @@ private final class VisionMenuRowView: NSView {
         addSubview(leadingIconView)
 
         let titleLbl = NSTextField(labelWithString: title)
-        titleLbl.font = NSFont.systemFont(ofSize: 12, weight: .medium)
+        titleLbl.font = VisionFont.ui(size: 12, weight: .medium)
         titleLbl.textColor = baseTextColor
         titleLbl.lineBreakMode = .byTruncatingTail
         titleLbl.translatesAutoresizingMaskIntoConstraints = false
@@ -478,7 +478,7 @@ public final class VisionMenu: NSObject {
     }
 
     private func computeMenuWidth(minWidth: CGFloat) -> CGFloat {
-        let font = NSFont.systemFont(ofSize: 12, weight: .medium)
+        let font = VisionFont.ui(size: 12, weight: .medium)
         var maxW = minWidth
         for item in items {
             switch item {
@@ -492,7 +492,7 @@ public final class VisionMenu: NSObject {
                 let iconW: CGFloat = (icon != nil) ? 24 : 0
                 maxW = max(maxW, titleW + iconW + 52)
             case .header(let title):
-                let titleW = (title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 10.5, weight: .semibold)]).width
+                let titleW = (title as NSString).size(withAttributes: [.font: VisionFont.ui(size: 10.5, weight: .semibold)]).width
                 maxW = max(maxW, titleW + 28)
             case .separator:
                 break
@@ -698,12 +698,12 @@ public final class VisionDropdownButton: NSView {
         layer?.cornerRadius = 7
         layer?.borderWidth = 1
         layer?.borderColor = NSColor.white.withAlphaComponent(0.14).cgColor
-        layer?.backgroundColor = NSColor(calibratedWhite: 0.145, alpha: 1.0).cgColor
+        layer?.backgroundColor = NSColor(calibratedWhite: 0.096, alpha: 1.0).cgColor
 
         leadingIconView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(leadingIconView)
 
-        titleLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+        titleLabel.font = VisionFont.ui(size: 11.5, weight: .medium)
         titleLabel.textColor = .white
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)

@@ -74,7 +74,7 @@ public final class ClipColorPalette: NSObject {
         // Header
         let titleText = targetCount > 1 ? "Colore Clip (\(targetCount))" : "Colore Clip"
         let headerLbl = NSTextField(labelWithString: titleText)
-        headerLbl.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        headerLbl.font = VisionFont.ui(size: 11, weight: .semibold)
         headerLbl.textColor = NSColor(calibratedWhite: 0.88, alpha: 1.0)
         headerLbl.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(headerLbl)
@@ -142,7 +142,7 @@ public final class ClipColorPalette: NSObject {
         }
 
         // Footer label showing hovered color name
-        footerLabel.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
+        footerLabel.font = VisionFont.ui(size: 10.5, weight: .medium)
         footerLabel.textColor = NSColor(calibratedWhite: 0.60, alpha: 1.0)
         footerLabel.alignment = .center
         footerLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -323,7 +323,7 @@ private final class DefaultColorRowView: NSView {
         ctx.strokeEllipse(in: swatchRect)
 
         let titleAttr: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 11.5, weight: .medium),
+            .font: VisionFont.ui(size: 11.5, weight: .medium),
             .foregroundColor: NSColor(calibratedWhite: 0.93, alpha: 1.0)
         ]
         ("Default (Neutro)" as NSString).draw(at: NSPoint(x: swatchRect.maxX + 8, y: (bounds.height - 14) * 0.5), withAttributes: titleAttr)

@@ -8,6 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.appearance = NSAppearance(named: .darkAqua)
+        VisionFont.registerBundledFonts()
         _ = CloudSyncManager.shared
         AppUpdateManager.shared.onWillRestartForUpdate = { [weak self] in
             if let editor = self?.window?.contentViewController as? MainEditorViewController {

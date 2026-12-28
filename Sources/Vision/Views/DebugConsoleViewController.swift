@@ -44,7 +44,7 @@ public final class DebugConsoleViewController: NSViewController, NSTextFieldDele
         panel.minSize = NSSize(width: 620, height: 380)
         panel.title = "Log & Diagnostica Vision"
         panel.appearance = NSAppearance(named: .darkAqua)
-        panel.backgroundColor = NSColor(calibratedWhite: 0.08, alpha: 1.0)
+        panel.backgroundColor = NSColor(calibratedWhite: 0.050, alpha: 1.0)
         panel.isReleasedWhenClosed = false
         if let parent = parentWindow {
             let pf = parent.frame
@@ -76,13 +76,13 @@ public final class DebugConsoleViewController: NSViewController, NSTextFieldDele
     public override func loadView() {
         let root = NSView(frame: NSRect(x: 0, y: 0, width: 880, height: 560))
         root.wantsLayer = true
-        root.layer?.backgroundColor = NSColor(calibratedWhite: 0.08, alpha: 1.0).cgColor
+        root.layer?.backgroundColor = NSColor(calibratedWhite: 0.050, alpha: 1.0).cgColor
 
         // Header
         let header = NSView()
         header.translatesAutoresizingMaskIntoConstraints = false
         header.wantsLayer = true
-        header.layer?.backgroundColor = NSColor(calibratedWhite: 0.115, alpha: 1.0).cgColor
+        header.layer?.backgroundColor = NSColor(calibratedWhite: 0.074, alpha: 1.0).cgColor
         root.addSubview(header)
 
         let iconView = NSImageView()
@@ -92,7 +92,7 @@ public final class DebugConsoleViewController: NSViewController, NSTextFieldDele
 
         let titleLabel = NSTextField(labelWithString: "Log & Diagnostica")
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        titleLabel.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+        titleLabel.font = VisionFont.ui(size: 13, weight: .semibold)
         titleLabel.textColor = .white
         header.addSubview(titleLabel)
 
@@ -121,7 +121,7 @@ public final class DebugConsoleViewController: NSViewController, NSTextFieldDele
         let searchBar = NSView()
         searchBar.translatesAutoresizingMaskIntoConstraints = false
         searchBar.wantsLayer = true
-        searchBar.layer?.backgroundColor = NSColor(calibratedWhite: 0.095, alpha: 1.0).cgColor
+        searchBar.layer?.backgroundColor = NSColor(calibratedWhite: 0.062, alpha: 1.0).cgColor
         root.addSubview(searchBar)
 
         let searchIcon = NSImageView()
@@ -135,14 +135,14 @@ public final class DebugConsoleViewController: NSViewController, NSTextFieldDele
         searchField.isBezeled = false
         searchField.drawsBackground = false
         searchField.focusRingType = .none
-        searchField.font = NSFont.systemFont(ofSize: 12, weight: .light)
+        searchField.font = VisionFont.ui(size: 12, weight: .light)
         searchField.textColor = .white
         searchField.cell?.usesSingleLineMode = true
         searchField.cell?.lineBreakMode = .byTruncatingTail
         searchField.placeholderAttributedString = NSAttributedString(
             string: "Cerca nei log (es. SPEED, JOG, HID, FPS, ERROR)...",
             attributes: [
-                .font: NSFont.systemFont(ofSize: 12, weight: .light),
+                .font: VisionFont.ui(size: 12, weight: .light),
                 .foregroundColor: NSColor.tertiaryLabelColor
             ]
         )
@@ -152,7 +152,7 @@ public final class DebugConsoleViewController: NSViewController, NSTextFieldDele
         clearSearchBtn.translatesAutoresizingMaskIntoConstraints = false
         clearSearchBtn.isBordered = false
         clearSearchBtn.title = "✕"
-        clearSearchBtn.font = NSFont.systemFont(ofSize: 10.5, weight: .regular)
+        clearSearchBtn.font = VisionFont.ui(size: 10.5, weight: .regular)
         clearSearchBtn.contentTintColor = .tertiaryLabelColor
         clearSearchBtn.isHidden = true
         clearSearchBtn.target = self
@@ -178,7 +178,7 @@ public final class DebugConsoleViewController: NSViewController, NSTextFieldDele
         searchBar.addSubview(errorFilterBtn)
 
         matchCountLabel.translatesAutoresizingMaskIntoConstraints = false
-        matchCountLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .medium)
+        matchCountLabel.font = VisionFont.tabular(size: 10.5, weight: .medium)
         matchCountLabel.textColor = .secondaryLabelColor
         matchCountLabel.alignment = .right
         searchBar.addSubview(matchCountLabel)
@@ -201,13 +201,13 @@ public final class DebugConsoleViewController: NSViewController, NSTextFieldDele
         scrollView.autohidesScrollers = true
         scrollView.borderType = .noBorder
         scrollView.drawsBackground = true
-        scrollView.backgroundColor = NSColor(calibratedWhite: 0.068, alpha: 1.0)
+        scrollView.backgroundColor = NSColor(calibratedWhite: 0.044, alpha: 1.0)
         scrollView.documentView = textView
         root.addSubview(scrollView)
 
         textView.isEditable = false
         textView.isSelectable = true
-        textView.backgroundColor = NSColor(calibratedWhite: 0.068, alpha: 1.0)
+        textView.backgroundColor = NSColor(calibratedWhite: 0.044, alpha: 1.0)
         textView.textColor = NSColor.textColor
         textView.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
         textView.textContainerInset = NSSize(width: 10, height: 8)
@@ -220,7 +220,7 @@ public final class DebugConsoleViewController: NSViewController, NSTextFieldDele
         let footer = NSView()
         footer.translatesAutoresizingMaskIntoConstraints = false
         footer.wantsLayer = true
-        footer.layer?.backgroundColor = NSColor(calibratedWhite: 0.105, alpha: 1.0).cgColor
+        footer.layer?.backgroundColor = NSColor(calibratedWhite: 0.068, alpha: 1.0).cgColor
         root.addSubview(footer)
 
         let footerDivider = NSBox()

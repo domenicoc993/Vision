@@ -4,6 +4,7 @@ import CoreGraphics
 import CoreImage
 import AppKit
 import Metal
+import ImageIO
 
 public enum CompositionRenderMode: Sendable {
     case livePlayback
@@ -27,6 +28,43 @@ public final class VisionLUTInstruction: NSObject, AVVideoCompositionInstruction
         public let stabilization: ClipStabilization
         public let fadeInSeconds: Double
         public let fadeOutSeconds: Double
+        public let isStillImage: Bool
+
+        public init(
+            clipID: UUID,
+            start: CMTime,
+            end: CMTime,
+            sourceInSeconds: Double,
+            speed: Double,
+            sourceMediaURL: URL,
+            naturalSize: CGSize,
+            preferredTransform: CGAffineTransform,
+            orientationRadians: Double,
+            transformPrimary: ClipTransform,
+            transformSecondary: ClipTransform,
+            colorGrade: ClipColorGrade,
+            stabilization: ClipStabilization,
+            fadeInSeconds: Double,
+            fadeOutSeconds: Double,
+            isStillImage: Bool = false
+        ) {
+            self.clipID = clipID
+            self.start = start
+            self.end = end
+            self.sourceInSeconds = sourceInSeconds
+            self.speed = speed
+            self.sourceMediaURL = sourceMediaURL
+            self.naturalSize = naturalSize
+            self.preferredTransform = preferredTransform
+            self.orientationRadians = orientationRadians
+            self.transformPrimary = transformPrimary
+            self.transformSecondary = transformSecondary
+            self.colorGrade = colorGrade
+            self.stabilization = stabilization
+            self.fadeInSeconds = fadeInSeconds
+            self.fadeOutSeconds = fadeOutSeconds
+            self.isStillImage = isStillImage
+        }
     }
 
     public struct TrackLayer {
@@ -77,6 +115,54 @@ public final class VisionLUTInstruction: NSObject, AVVideoCompositionInstruction
 public final class VisionLUTCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
     private static let offlineImageLock = NSLock()
     private static var cachedOfflineImages: [String: CIImage] = [:]
+    private static let stillImageCache: NSCache<NSURL, CIImage> = {
+        let c = NSCache<NSURL, CIImage>()
+        c.countLimit = 48
+        return c
+    }()
+
+    private static func loadStillCIImage(from url: URL) -> CIImage? {
+        if let cached = stillImageCache.object(forKey: url as NSURL) {
+            return cached
+        }
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        guard let cgImg = CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCache: true] as CFDictionary) else {
+            return nil
+        }
+        var orientation: CGImagePropertyOrientation = .up
+        if let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+           let raw = (props[kCGImagePropertyOrientation] as? NSNumber)?.uint32Value,
+           let o = CGImagePropertyOrientation(rawValue: raw) {
+            orientation = o
+        }
+        let srgb = CGColorSpace(name: CGColorSpace.sRGB)
+        var ci = CIImage(cgImage: cgImg, options: srgb != nil ? [.colorSpace: srgb!] : nil)
+        if orientation != .up {
+            ci = ci.oriented(orientation)
+        }
+        // Normalize origin to (0, 0) for predictable scaling & transforms
+        let ext = ci.extent
+        if ext.minX != 0 || ext.minY != 0 {
+            ci = ci.transformed(by: CGAffineTransform(translationX: -ext.minX, y: -ext.minY))
+        }
+        stillImageCache.setObject(ci, forKey: url as NSURL)
+        return ci
+    }
+
+    private static func applyLanczosScale(_ image: CIImage, scaleX: CGFloat, scaleY: CGFloat) -> CIImage {
+        let absX = abs(scaleX)
+        let absY = abs(scaleY)
+        guard absX > 0.001, absY > 0.001, abs(absX - 1.0) > 0.005 || abs(absY - 1.0) > 0.005 else {
+            return image
+        }
+        guard let lanczos = CIFilter(name: "CILanczosScaleTransform") else {
+            return image
+        }
+        lanczos.setValue(image, forKey: kCIInputImageKey)
+        lanczos.setValue(absY, forKey: kCIInputScaleKey)
+        lanczos.setValue(absX / absY, forKey: kCIInputAspectRatioKey)
+        return lanczos.outputImage ?? image
+    }
 
     private static func offlineImage(for size: CGSize) -> CIImage {
         let w = max(64, Int(size.width.rounded()))
@@ -180,47 +266,33 @@ public final class VisionLUTCompositor: NSObject, AVVideoCompositing, @unchecked
         return (upright, orientedSize)
     }
 
-    /// Renderizza un singolo viewport (`R1` o `R2`) applicando crop, scaling stile Resolve, transform utente e LUT.
-    private static func renderPane(
-        instruction: VisionLUTInstruction,
+    private static func compositeLayer(
+        layer: VisionLUTInstruction.TrackLayer,
+        entry: (image: CIImage, size: CGSize, seg: VisionLUTInstruction.ClipTransformSegment),
         compTime: CMTime,
         slot: TimelineResolutionSlot,
-        logicalSize: CGSize,
+        lw: CGFloat,
+        lh: CGFloat,
+        vpScaleX: CGFloat,
+        vpScaleY: CGFloat,
         viewportRect: CGRect,
-        gradedSources: [CMPersistentTrackID: (image: CIImage, size: CGSize, seg: VisionLUTInstruction.ClipTransformSegment)],
-        lutParams: LUTParameters?,
         isOfflineExport: Bool,
+        pane: inout CIImage,
         perfStabMs: inout Double,
         perfStabApplied: inout Bool
-    ) -> CIImage {
-        var pane = CIImage(color: CIColor.black).cropped(to: viewportRect)
-        let lw = max(1.0, logicalSize.width)
-        let lh = max(1.0, logicalSize.height)
-        let vpScaleX = viewportRect.width / lw
-        let vpScaleY = viewportRect.height / lh
+    ) {
+        let seg = entry.seg
+        let fallbackT = (slot == .primary) ? seg.transformPrimary : seg.transformSecondary
+        let t = isOfflineExport
+            ? fallbackT
+            : LiveTransformEngine.shared.resolvedTransform(for: seg.clipID, slot: slot, fallback: fallbackT)
 
-        for layer in instruction.trackLayers {
-            if layer.offlineRanges.contains(where: { CMTimeRangeContainsTime($0, time: compTime) }) {
-                let offImg = Self.offlineImage(for: logicalSize)
-                    .transformed(by: CGAffineTransform(scaleX: vpScaleX, y: vpScaleY)
-                        .concatenating(CGAffineTransform(translationX: viewportRect.minX, y: viewportRect.minY)))
-                    .cropped(to: viewportRect)
-                pane = offImg.composited(over: pane)
-                continue
-            }
+        var img = entry.image
+        let orientedW = max(1.0, entry.size.width)
+        let orientedH = max(1.0, entry.size.height)
 
-            guard let entry = gradedSources[layer.trackID] else { continue }
-            let seg = entry.seg
-            let fallbackT = (slot == .primary) ? seg.transformPrimary : seg.transformSecondary
-            let t = isOfflineExport
-                ? fallbackT
-                : LiveTransformEngine.shared.resolvedTransform(for: seg.clipID, slot: slot, fallback: fallbackT)
-
-            var img = entry.image
-            let orientedW = max(1.0, entry.size.width)
-            let orientedH = max(1.0, entry.size.height)
-
-            // 0. Stabilizzazione video non-distruttiva 16-bit (Metal Catmull-Rom 4×4, aware di R1 vs R2)
+        // 0. Stabilizzazione video non-distruttiva 16-bit (skip per immagini statiche)
+        if !seg.isStillImage {
             let stab = isOfflineExport
                 ? seg.stabilization
                 : LiveStabilizationEngine.shared.resolvedStabilization(for: seg.clipID, fallback: seg.stabilization)
@@ -260,72 +332,100 @@ public final class VisionLUTCompositor: NSObject, AVVideoCompositing, @unchecked
                 }
                 perfStabMs += (CFAbsoluteTimeGetCurrent() - stabT0) * 1000.0
             }
+        }
 
-            // 1. Crop percentuale in spazio upright (senza spostare il centro geometrico, stile Resolve)
-            if t.hasCrop {
-                let cropL = orientedW * CGFloat(t.cropLeft / 100.0)
-                let cropR = orientedW * CGFloat(t.cropRight / 100.0)
-                let cropT = orientedH * CGFloat(t.cropTop / 100.0)
-                let cropB = orientedH * CGFloat(t.cropBottom / 100.0)
-                let cropRect = CGRect(
-                    x: cropL,
-                    y: cropB,
-                    width: max(1.0, orientedW - cropL - cropR),
-                    height: max(1.0, orientedH - cropT - cropB)
-                )
-                img = img.cropped(to: cropRect)
+        // 1. Crop percentuale in spazio upright (senza spostare il centro geometrico, stile Resolve)
+        if t.hasCrop {
+            let cropL = orientedW * CGFloat(t.cropLeft / 100.0)
+            let cropR = orientedW * CGFloat(t.cropRight / 100.0)
+            let cropT = orientedH * CGFloat(t.cropTop / 100.0)
+            let cropB = orientedH * CGFloat(t.cropBottom / 100.0)
+            let cropRect = CGRect(
+                x: cropL,
+                y: cropB,
+                width: max(1.0, orientedW - cropL - cropR),
+                height: max(1.0, orientedH - cropT - cropB)
+            )
+            img = img.cropped(to: cropRect)
+        }
+
+        // 1b. Prospettiva (Pitch / Yaw) in spazio upright prima del transform finale
+        if t.hasPerspective, let pFilter = CIFilter(name: "CIPerspectiveTransform") {
+            let corners = t.perspectiveCorners(for: CGSize(width: orientedW, height: orientedH))
+            pFilter.setValue(img, forKey: kCIInputImageKey)
+            pFilter.setValue(CIVector(cgPoint: corners.tl), forKey: "inputTopLeft")
+            pFilter.setValue(CIVector(cgPoint: corners.tr), forKey: "inputTopRight")
+            pFilter.setValue(CIVector(cgPoint: corners.bl), forKey: "inputBottomLeft")
+            pFilter.setValue(CIVector(cgPoint: corners.br), forKey: "inputBottomRight")
+            if let pOut = pFilter.outputImage {
+                img = pOut.cropped(to: CGRect(x: 0, y: 0, width: orientedW, height: orientedH))
             }
+        }
 
-            // 1b. Prospettiva (Pitch / Yaw) in spazio upright prima del transform finale
-            if t.hasPerspective, let pFilter = CIFilter(name: "CIPerspectiveTransform") {
-                let corners = t.perspectiveCorners(for: CGSize(width: orientedW, height: orientedH))
-                pFilter.setValue(img, forKey: kCIInputImageKey)
-                pFilter.setValue(CIVector(cgPoint: corners.tl), forKey: "inputTopLeft")
-                pFilter.setValue(CIVector(cgPoint: corners.tr), forKey: "inputTopRight")
-                pFilter.setValue(CIVector(cgPoint: corners.bl), forKey: "inputBottomLeft")
-                pFilter.setValue(CIVector(cgPoint: corners.br), forKey: "inputBottomRight")
-                if let pOut = pFilter.outputImage {
-                    img = pOut.cropped(to: CGRect(x: 0, y: 0, width: orientedW, height: orientedH))
-                }
+        // 2. Scaling base verso logicalSize
+        let fitX = lw / orientedW
+        let fitY = lh / orientedH
+        let baseScaleX: CGFloat
+        let baseScaleY: CGFloat
+        switch t.scalingMode {
+        case .fit:
+            let s = min(fitX, fitY)
+            baseScaleX = s
+            baseScaleY = s
+        case .fill:
+            let s = max(fitX, fitY)
+            baseScaleX = s
+            baseScaleY = s
+        case .crop:
+            baseScaleX = 1.0
+            baseScaleY = 1.0
+        case .stretch:
+            baseScaleX = fitX
+            baseScaleY = fitY
+        }
+
+        // 3. Transform utente in spazio bottom-left (coerente con Resolve: +X destra, +Y su, +angle antiorario)
+        let autoZoom = CGFloat(t.autoZoomScaleFactor(for: CGSize(width: orientedW, height: orientedH)))
+        let segDurSec = max(0.001, CMTimeGetSeconds(CMTimeSubtract(seg.end, seg.start)))
+        let segElapsed = max(0.0, CMTimeGetSeconds(CMTimeSubtract(compTime, seg.start)))
+        let dynZoom = CGFloat(t.dynamicZoomFactor(atNormalizedProgress: segElapsed / segDurSec))
+        let combinedExtraZoom = autoZoom * dynZoom
+
+        let ax = CGFloat(t.anchorX)
+        let ay = CGFloat(t.anchorY)
+        let px = CGFloat(t.positionX)
+        let py = CGFloat(t.positionY)
+        let zx = CGFloat(t.zoomX) * combinedExtraZoom * (t.flipHorizontal ? -1.0 : 1.0)
+        let zy = CGFloat(t.zoomY) * combinedExtraZoom * (t.flipVertical ? -1.0 : 1.0)
+        let rotRad = CGFloat(t.rotationDegrees * .pi / 180.0)
+
+        var transformed: CIImage
+        if seg.isStillImage {
+            // High-quality Lanczos resampling for logos/graphics/stills before rotation & translation
+            let targetSX = abs(baseScaleX * zx) * vpScaleX
+            let targetSY = abs(baseScaleY * zy) * vpScaleY
+            let signX: CGFloat = zx < 0 ? -1.0 : 1.0
+            let signY: CGFloat = zy < 0 ? -1.0 : 1.0
+            let scaledImg = Self.applyLanczosScale(img, scaleX: targetSX, scaleY: targetSY)
+            let scaledW = orientedW * targetSX
+            let scaledH = orientedH * targetSY
+
+            var postT = CGAffineTransform(translationX: -scaledW * 0.5, y: -scaledH * 0.5)
+            if signX < 0 || signY < 0 {
+                postT = postT.concatenating(CGAffineTransform(scaleX: signX, y: signY))
             }
-
-            // 2. Scaling base verso logicalSize
-            let fitX = lw / orientedW
-            let fitY = lh / orientedH
-            let baseScaleX: CGFloat
-            let baseScaleY: CGFloat
-            switch t.scalingMode {
-            case .fit:
-                let s = min(fitX, fitY)
-                baseScaleX = s
-                baseScaleY = s
-            case .fill:
-                let s = max(fitX, fitY)
-                baseScaleX = s
-                baseScaleY = s
-            case .crop:
-                baseScaleX = 1.0
-                baseScaleY = 1.0
-            case .stretch:
-                baseScaleX = fitX
-                baseScaleY = fitY
+            if ax != 0 || ay != 0 {
+                postT = postT.concatenating(CGAffineTransform(translationX: -ax * vpScaleX, y: -ay * vpScaleY))
             }
-
-            // 3. Transform utente in spazio bottom-left (coerente con Resolve: +X destra, +Y su, +angle antiorario)
-            let autoZoom = CGFloat(t.autoZoomScaleFactor(for: CGSize(width: orientedW, height: orientedH)))
-            let segDurSec = max(0.001, CMTimeGetSeconds(CMTimeSubtract(seg.end, seg.start)))
-            let segElapsed = max(0.0, CMTimeGetSeconds(CMTimeSubtract(compTime, seg.start)))
-            let dynZoom = CGFloat(t.dynamicZoomFactor(atNormalizedProgress: segElapsed / segDurSec))
-            let combinedExtraZoom = autoZoom * dynZoom
-
-            let ax = CGFloat(t.anchorX)
-            let ay = CGFloat(t.anchorY)
-            let px = CGFloat(t.positionX)
-            let py = CGFloat(t.positionY)
-            let zx = CGFloat(t.zoomX) * combinedExtraZoom * (t.flipHorizontal ? -1.0 : 1.0)
-            let zy = CGFloat(t.zoomY) * combinedExtraZoom * (t.flipVertical ? -1.0 : 1.0)
-            let rotRad = CGFloat(t.rotationDegrees * .pi / 180.0)
-
+            if rotRad != 0 {
+                postT = postT.concatenating(CGAffineTransform(rotationAngle: rotRad))
+            }
+            postT = postT.concatenating(CGAffineTransform(
+                translationX: viewportRect.minX + (ax + px + lw * 0.5) * vpScaleX,
+                y: viewportRect.minY + (ay + py + lh * 0.5) * vpScaleY
+            ))
+            transformed = scaledImg.transformed(by: postT).cropped(to: viewportRect)
+        } else {
             var logicalT = CGAffineTransform(translationX: -orientedW * 0.5, y: -orientedH * 0.5)
             logicalT = logicalT.concatenating(CGAffineTransform(scaleX: baseScaleX, y: baseScaleY))
             if ax != 0 || ay != 0 {
@@ -339,34 +439,89 @@ public final class VisionLUTCompositor: NSObject, AVVideoCompositing, @unchecked
             }
             logicalT = logicalT.concatenating(CGAffineTransform(translationX: ax + px + lw * 0.5, y: ay + py + lh * 0.5))
 
-            // 4. Mappa dallo spazio logico al viewport sul canvas finale
             if vpScaleX != 1.0 || vpScaleY != 1.0 || viewportRect.minX != 0 || viewportRect.minY != 0 {
                 logicalT = logicalT
                     .concatenating(CGAffineTransform(scaleX: vpScaleX, y: vpScaleY))
                     .concatenating(CGAffineTransform(translationX: viewportRect.minX, y: viewportRect.minY))
             }
-
-            var transformed = img.transformed(by: logicalT).cropped(to: viewportRect)
-            // 5. Video Fade In / Fade Out opacity dissolve (timeline-only)
-            var fadeAlpha: Double = 1.0
-            if seg.fadeInSeconds > 0.005 && segElapsed < seg.fadeInSeconds {
-                fadeAlpha = min(fadeAlpha, max(0.0, segElapsed / seg.fadeInSeconds))
-            }
-            let remaining = segDurSec - segElapsed
-            if seg.fadeOutSeconds > 0.005 && remaining < seg.fadeOutSeconds {
-                fadeAlpha = min(fadeAlpha, max(0.0, remaining / seg.fadeOutSeconds))
-            }
-            if fadeAlpha < 0.999 {
-                transformed = transformed.applyingFilter("CIColorMatrix", parameters: [
-                    "inputAVector": CIVector(x: 0, y: 0, z: 0, w: CGFloat(fadeAlpha))
-                ])
-            }
-            pane = transformed.composited(over: pane)
+            transformed = img.transformed(by: logicalT).cropped(to: viewportRect)
         }
 
+        // 5. Video Fade In / Fade Out opacity dissolve (timeline-only)
+        var fadeAlpha: Double = 1.0
+        if seg.fadeInSeconds > 0.005 && segElapsed < seg.fadeInSeconds {
+            fadeAlpha = min(fadeAlpha, max(0.0, segElapsed / seg.fadeInSeconds))
+        }
+        let remaining = segDurSec - segElapsed
+        if seg.fadeOutSeconds > 0.005 && remaining < seg.fadeOutSeconds {
+            fadeAlpha = min(fadeAlpha, max(0.0, remaining / seg.fadeOutSeconds))
+        }
+        if fadeAlpha < 0.999 {
+            transformed = transformed.applyingFilter("CIColorMatrix", parameters: [
+                "inputAVector": CIVector(x: 0, y: 0, z: 0, w: CGFloat(fadeAlpha))
+            ])
+        }
+        pane = transformed.composited(over: pane)
+    }
+
+    /// Renderizza un singolo viewport (`R1` o `R2`) applicando crop, scaling stile Resolve, transform utente, LUT (solo video camera) e immagini/loghi sopra con Lanczos.
+    private static func renderPane(
+        instruction: VisionLUTInstruction,
+        compTime: CMTime,
+        slot: TimelineResolutionSlot,
+        logicalSize: CGSize,
+        viewportRect: CGRect,
+        gradedSources: [CMPersistentTrackID: (image: CIImage, size: CGSize, seg: VisionLUTInstruction.ClipTransformSegment)],
+        lutParams: LUTParameters?,
+        isOfflineExport: Bool,
+        perfStabMs: inout Double,
+        perfStabApplied: inout Bool
+    ) -> CIImage {
+        var pane = CIImage(color: CIColor.black).cropped(to: viewportRect)
+        let lw = max(1.0, logicalSize.width)
+        let lh = max(1.0, logicalSize.height)
+        let vpScaleX = viewportRect.width / lw
+        let vpScaleY = viewportRect.height / lh
+
+        // Pass 1: video tracks + offline banners
+        var stillLayers: [(layer: VisionLUTInstruction.TrackLayer, entry: (image: CIImage, size: CGSize, seg: VisionLUTInstruction.ClipTransformSegment))] = []
+        for layer in instruction.trackLayers {
+            if layer.offlineRanges.contains(where: { CMTimeRangeContainsTime($0, time: compTime) }) {
+                let offImg = Self.offlineImage(for: logicalSize)
+                    .transformed(by: CGAffineTransform(scaleX: vpScaleX, y: vpScaleY)
+                        .concatenating(CGAffineTransform(translationX: viewportRect.minX, y: viewportRect.minY)))
+                    .cropped(to: viewportRect)
+                pane = offImg.composited(over: pane)
+                continue
+            }
+            guard let entry = gradedSources[layer.trackID] else { continue }
+            if entry.seg.isStillImage {
+                stillLayers.append((layer, entry))
+                continue
+            }
+            Self.compositeLayer(
+                layer: layer, entry: entry, compTime: compTime, slot: slot,
+                lw: lw, lh: lh, vpScaleX: vpScaleX, vpScaleY: vpScaleY, viewportRect: viewportRect,
+                isOfflineExport: isOfflineExport, pane: &pane,
+                perfStabMs: &perfStabMs, perfStabApplied: &perfStabApplied
+            )
+        }
+
+        // Apply camera LUT to video base before overlaying sRGB/alpha logos & still images
         if let lutParams = lutParams {
-            return LUTEngine.apply(lutParams, to: pane.clampedToExtent()).cropped(to: viewportRect)
+            pane = LUTEngine.apply(lutParams, to: pane.clampedToExtent()).cropped(to: viewportRect)
         }
+
+        // Pass 2: still images & transparent logos on top with Lanczos scaling (preserving exact colors & alpha)
+        for item in stillLayers {
+            Self.compositeLayer(
+                layer: item.layer, entry: item.entry, compTime: compTime, slot: slot,
+                lw: lw, lh: lh, vpScaleX: vpScaleX, vpScaleY: vpScaleY, viewportRect: viewportRect,
+                isOfflineExport: isOfflineExport, pane: &pane,
+                perfStabMs: &perfStabMs, perfStabApplied: &perfStabApplied
+            )
+        }
+
         return pane.cropped(to: viewportRect)
     }
 
@@ -430,6 +585,18 @@ public final class VisionLUTCompositor: NSObject, AVVideoCompositing, @unchecked
                 }) ?? layer.segments.first(where: {
                     CMTimeCompare(compTime, $0.start) >= 0 && CMTimeCompare(compTime, $0.end) <= 0
                 }) else {
+                    continue
+                }
+                if seg.isStillImage {
+                    guard let stillImg = Self.loadStillCIImage(from: seg.sourceMediaURL) else {
+                        continue
+                    }
+                    let oriented = Self.orientSourceImage(
+                        stillImg,
+                        preferredTransform: .identity,
+                        orientationRadians: seg.orientationRadians
+                    )
+                    gradedSources[layer.trackID] = (image: oriented.image, size: oriented.size, seg: seg)
                     continue
                 }
                 guard let srcBuffer = asyncVideoCompositionRequest.sourceFrame(byTrackID: layer.trackID) else {
@@ -820,6 +987,38 @@ public final class CompositionEngine {
                     continue
                 }
                 totalClipsCount += 1
+                if clip.mediaItem.isStillImage {
+                    if let blankURL = await ensureOfflineBlankVideoURL(),
+                       let blankMeta = try? await getMetadata(for: blankURL),
+                       let blankTrack = blankMeta.videoTrack {
+                        let baseRange = CMTimeRange(start: .zero, duration: CMTime(value: 1, timescale: 25))
+                        if (try? compTrack.insertTimeRange(baseRange, of: blankTrack, at: clip.timelineStart)) != nil {
+                            let insertedRange = CMTimeRange(start: clip.timelineStart, duration: baseRange.duration)
+                            compTrack.scaleTimeRange(insertedRange, toDuration: clip.duration)
+                        }
+                    }
+                    let tPrimary = model.resolvedTransform(for: clip, slot: .primary)
+                    let tSecondary = model.resolvedTransform(for: clip, slot: .secondary)
+                    clipTransforms[track.id]?.append(VisionLUTInstruction.ClipTransformSegment(
+                        clipID: clip.id,
+                        start: clip.timelineStart,
+                        end: clip.timelineEnd,
+                        sourceInSeconds: 0.0,
+                        speed: 1.0,
+                        sourceMediaURL: effURL,
+                        naturalSize: clip.mediaItem.resolution.width > 0 ? clip.mediaItem.resolution : CGSize(width: 1920, height: 1080),
+                        preferredTransform: .identity,
+                        orientationRadians: clip.orientation.radians,
+                        transformPrimary: tPrimary,
+                        transformSecondary: tSecondary,
+                        colorGrade: .identity,
+                        stabilization: ClipStabilization(),
+                        fadeInSeconds: clip.fadeInSeconds,
+                        fadeOutSeconds: clip.fadeOutSeconds,
+                        isStillImage: true
+                    ))
+                    continue
+                }
                 do {
                     let metadata = try await getMetadata(for: effURL)
                     if let videoTrack = metadata.videoTrack {
