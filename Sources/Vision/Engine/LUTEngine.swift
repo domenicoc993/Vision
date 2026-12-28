@@ -488,6 +488,7 @@ public final class LUTEngine: @unchecked Sendable {
         var customPath: String?
         var matchQuickTimeRec709Viewer: Bool?
         var autoSatBoostOnWB: Bool?
+        var isColorGradeEnabled: Bool?
     }
 
     private let stateLock = NSLock()
@@ -495,6 +496,16 @@ public final class LUTEngine: @unchecked Sendable {
     private var liveClipGrades: [UUID: ClipColorGrade] = [:]
     private var temporarySatBoostClipIDs: Set<UUID> = []
     private let temporarySatBoostFactor: Double = 5.0
+
+    /// Se attivo, applica in preview le correzioni Color Grade (EXP/Ombre/Luci/WB/SAT/CON) oltre la LUT di base.
+    public var isColorGradeEnabled: Bool = true {
+        didSet {
+            if !suppressNotifications {
+                persistStateToDefaults()
+                notifyStateChanged()
+            }
+        }
+    }
 
     /// Se attivo, porta temporaneamente la saturazione HSV (Nodo 6) a 5.0 durante lo sliding di Temp/Tinta WB.
     public var autoSatBoostOnWB: Bool = true {
@@ -610,7 +621,8 @@ public final class LUTEngine: @unchecked Sendable {
             presetRaw: currentPreset.rawValue,
             customPath: activeCustomLUTPath,
             matchQuickTimeRec709Viewer: matchQuickTimeRec709Viewer,
-            autoSatBoostOnWB: autoSatBoostOnWB
+            autoSatBoostOnWB: autoSatBoostOnWB,
+            isColorGradeEnabled: isColorGradeEnabled
         )
         if let data = try? JSONEncoder().encode(st) {
             UserDefaults.standard.set(data, forKey: Self.lutStateDefaultsKey)
@@ -643,6 +655,7 @@ public final class LUTEngine: @unchecked Sendable {
            let st = try? JSONDecoder().decode(PersistedLUTState.self, from: rawState) {
             self.matchQuickTimeRec709Viewer = st.matchQuickTimeRec709Viewer ?? true
             self.autoSatBoostOnWB = st.autoSatBoostOnWB ?? true
+            self.isColorGradeEnabled = st.isColorGradeEnabled ?? true
             let preset = LUTPreset(rawValue: st.presetRaw) ?? .panasonicVLog
             if preset == .custom || st.customPath != nil {
                 if let path = st.customPath, fm.fileExists(atPath: path),
@@ -818,6 +831,7 @@ public final class LUTEngine: @unchecked Sendable {
     }
 
     public func resolvedColorGrade(for clipID: UUID, fallback: ClipColorGrade) -> ClipColorGrade {
+        guard isColorGradeEnabled else { return .identity }
         stateLock.lock()
         var grade = liveClipGrades[clipID] ?? fallback
         if temporarySatBoostClipIDs.contains(clipID) {

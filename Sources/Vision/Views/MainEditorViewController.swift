@@ -108,6 +108,10 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         mediaPoolVC.timelineModel = timelineModel
 
         playerVC = PlayerViewController(playbackController: playbackController)
+        playerVC.onInspectorToggleClicked = { [weak self] in
+            self?.toggleAudioInspector()
+        }
+        playerVC.setInspectorToggleActive(isInspectorVisible)
         playerVC.hasAnyProxyProvider = { [weak self] in
             guard let self = self else { return false }
             if self.mediaPoolVC.mediaItems.contains(where: { $0.hasProxy }) {
@@ -1455,6 +1459,13 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
                     performSmartRestore(from: timelineModel, targetClipIds: ids)
                 }
             }
+        case .toggleColorGrade:
+            LUTEngine.shared.isColorGradeEnabled.toggle()
+            playbackController.refreshCurrentVideoFrame(forceImmediate: true)
+            DebugLogger.shared.log(
+                "Color Grade (oltre LUT di base): \(LUTEngine.shared.isColorGradeEnabled ? "ATTIVA" : "BYPASS")",
+                level: .info
+            )
         case .toggleLink:
             timelineVC.onLinkToggleClicked()
         case .toggleSnap:
@@ -1801,7 +1812,7 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         keyboardBtn.widthAnchor.constraint(equalToConstant: 24).isActive = true
         keyboardBtn.heightAnchor.constraint(equalToConstant: 24).isActive = true
 
-        let rightStack = NSStackView(views: [navUndoBtn, navRedoBtn, historyBtn, inspectorBtn, keyboardBtn])
+        let rightStack = NSStackView(views: [navUndoBtn, navRedoBtn, historyBtn, keyboardBtn])
         rightStack.orientation = .horizontal
         rightStack.spacing = 10
         rightStack.alignment = .centerY
@@ -1890,11 +1901,6 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         header.layer?.backgroundColor = NSColor(calibratedWhite: 0.105, alpha: 1.0).cgColor
         dualBottomGridContainer.addSubview(header)
 
-        let titleLbl = NSTextField(labelWithString: "TIMELINE GRID")
-        titleLbl.translatesAutoresizingMaskIntoConstraints = false
-        titleLbl.font = NSFont.systemFont(ofSize: 9.5, weight: .bold)
-        titleLbl.textColor = NSColor(calibratedWhite: 0.58, alpha: 1.0)
-
         dualBottomGridSwitchBtn.translatesAutoresizingMaskIntoConstraints = false
         dualBottomGridSwitchBtn.image = Lucide.template(.layoutGrid, size: 15)
         dualBottomGridSwitchBtn.activeTintColor = .systemCyan
@@ -1939,25 +1945,26 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
 
         let leftStack = NSStackView(views: [
             dualBottomGridSwitchBtn,
-            titleLbl,
-            dualBottomGridLinkBtn,
             dualBottomGridTimelinePillBtn,
             dualBottomGridTrackPopUp,
+            dualBottomGridLinkBtn,
             dualBottomGridCagesBtn,
             dualBottomGridInfoLabel
         ])
         leftStack.translatesAutoresizingMaskIntoConstraints = false
         leftStack.orientation = .horizontal
         leftStack.alignment = .centerY
-        leftStack.spacing = 8
+        leftStack.spacing = 6
         header.addSubview(leftStack)
 
         let scaleIcon = NSImageView()
         scaleIcon.translatesAutoresizingMaskIntoConstraints = false
-        scaleIcon.image = Lucide.template(.layoutGrid, size: 12)
+        scaleIcon.image = Lucide.template(.zoomIn, size: 15)
         scaleIcon.contentTintColor = .secondaryLabelColor
         header.addSubview(scaleIcon)
 
+        dualBottomGridScaleSlider.controlSize = .small
+        dualBottomGridScaleSlider.isContinuous = true
         dualBottomGridScaleSlider.translatesAutoresizingMaskIntoConstraints = false
         dualBottomGridScaleSlider.target = self
         dualBottomGridScaleSlider.action = #selector(onDualBottomGridScaleChanged(_:))
@@ -2107,21 +2114,21 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
             header.topAnchor.constraint(equalTo: dualBottomGridContainer.topAnchor),
             header.leadingAnchor.constraint(equalTo: dualBottomGridContainer.leadingAnchor),
             header.trailingAnchor.constraint(equalTo: dualBottomGridContainer.trailingAnchor),
-            header.heightAnchor.constraint(equalToConstant: 32),
+            header.heightAnchor.constraint(equalToConstant: 42),
 
-            leftStack.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 12),
+            leftStack.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 10),
             leftStack.centerYAnchor.constraint(equalTo: header.centerYAnchor),
             leftStack.trailingAnchor.constraint(lessThanOrEqualTo: scaleIcon.leadingAnchor, constant: -10),
 
-            dualBottomGridScaleSlider.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -12),
+            dualBottomGridScaleSlider.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -10),
             dualBottomGridScaleSlider.centerYAnchor.constraint(equalTo: header.centerYAnchor),
             dualBottomGridScaleSlider.widthAnchor.constraint(equalToConstant: 86),
             dualBottomGridScaleSlider.heightAnchor.constraint(equalToConstant: 18),
 
-            scaleIcon.trailingAnchor.constraint(equalTo: dualBottomGridScaleSlider.leadingAnchor, constant: -6),
+            scaleIcon.trailingAnchor.constraint(equalTo: dualBottomGridScaleSlider.leadingAnchor, constant: -8),
             scaleIcon.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-            scaleIcon.widthAnchor.constraint(equalToConstant: 13),
-            scaleIcon.heightAnchor.constraint(equalToConstant: 13),
+            scaleIcon.widthAnchor.constraint(equalToConstant: 15),
+            scaleIcon.heightAnchor.constraint(equalToConstant: 15),
 
             dualBottomGridScrollView.topAnchor.constraint(equalTo: header.bottomAnchor),
             dualBottomGridScrollView.leadingAnchor.constraint(equalTo: dualBottomGridContainer.leadingAnchor),
@@ -2256,6 +2263,7 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
             audioInspectorVC.setWorkspaceMode(.colore)
             isInspectorVisible = true
             inspectorBtn.isToggleActive = true
+            playerVC.setInspectorToggleActive(true)
             audioInspectorVC.view.isHidden = false
             inspectorWidthConstraint?.constant = 286
         } else {
@@ -2379,6 +2387,7 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
     private func setAudioInspectorVisible(_ visible: Bool) {
         isInspectorVisible = visible
         inspectorBtn.isToggleActive = visible
+        playerVC.setInspectorToggleActive(visible)
         audioInspectorVC.view.isHidden = !visible
         inspectorWidthConstraint?.constant = visible ? (workspaceMode == .colore ? 286 : 268) : 0
         if visible {

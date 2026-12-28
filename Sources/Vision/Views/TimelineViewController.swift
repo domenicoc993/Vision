@@ -6018,7 +6018,17 @@ public final class TimelineViewController: NSViewController {
             rightStack.centerYAnchor.constraint(equalTo: toolbar.centerYAnchor)
         ])
 
-        // LEFT: Selettore Timeline / Selezione (con ▾ solo se esiste più di una scelta) + Exit Compare + FPS Warning
+        // LEFT: Toggle Timeline Grid (sempre allo stesso posto prima del selettore) + Selettore Timeline / Selezione
+        timelineGridSwitchBtn.translatesAutoresizingMaskIntoConstraints = false
+        timelineGridSwitchBtn.image = Lucide.template(.layoutGrid, size: 15)
+        timelineGridSwitchBtn.activeTintColor = .systemCyan
+        timelineGridSwitchBtn.isToggleActive = false
+        timelineGridSwitchBtn.target = self
+        timelineGridSwitchBtn.action = #selector(onTimelineGridSwitchBtnClicked)
+        timelineGridSwitchBtn.widthAnchor.constraint(equalToConstant: 24).isActive = true
+        timelineGridSwitchBtn.heightAnchor.constraint(equalToConstant: 24).isActive = true
+        leftStack.addArrangedSubview(timelineGridSwitchBtn)
+
         timelineIndicatorBtn.translatesAutoresizingMaskIntoConstraints = false
         timelineIndicatorBtn.configure(
             name: model.name,
@@ -6031,16 +6041,6 @@ public final class TimelineViewController: NSViewController {
             self?.onTimelineIndicatorClicked()
         }
         leftStack.addArrangedSubview(timelineIndicatorBtn)
-
-        timelineGridSwitchBtn.translatesAutoresizingMaskIntoConstraints = false
-        timelineGridSwitchBtn.image = Lucide.template(.layoutGrid, size: 15)
-        timelineGridSwitchBtn.activeTintColor = .systemCyan
-        timelineGridSwitchBtn.isToggleActive = false
-        timelineGridSwitchBtn.target = self
-        timelineGridSwitchBtn.action = #selector(onTimelineGridSwitchBtnClicked)
-        timelineGridSwitchBtn.widthAnchor.constraint(equalToConstant: 24).isActive = true
-        timelineGridSwitchBtn.heightAnchor.constraint(equalToConstant: 24).isActive = true
-        leftStack.addArrangedSubview(timelineGridSwitchBtn)
 
         albumModeButton.translatesAutoresizingMaskIntoConstraints = false
         albumModeButton.image = Lucide.template(.galleryHorizontalEnd, size: 16)

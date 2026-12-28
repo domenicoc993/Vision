@@ -12,9 +12,12 @@ public final class PlayerViewController: NSViewController {
     private let timecodeLabel = NSTextField(labelWithString: "00:00:00:00")
     private let durationLabel = NSTextField(labelWithString: "/ 00:00:00:00")
 
-    // LUT Hardware Accelerator Controls
-    private let lutToggleButton = IconActionButton(toolTip: "LUT (Click: ON/OFF, Pressione lunga: Scegli LUT)")
+    // Color Grade Bypass (short-click) + LUT Selector (long-press)
+    private let lutToggleButton = IconActionButton(toolTip: "Color Grade (Click / ⇧D: ON/OFF oltre la LUT di base • Pressione lunga: Scegli LUT)")
     private var lutPopover: NSPopover?
+    // Top-right Inspector Toggle Button (aligned with "Adatta ▾")
+    private let viewerInspectorButton = IconActionButton(toolTip: "Mostra / nascondi Inspector (⌘I)")
+    public var onInspectorToggleClicked: (() -> Void)?
 
     // Proxy Playback Controls
     private let proxyToggleButton = IconActionButton(toolTip: "Riproduzione Proxy")
@@ -284,6 +287,14 @@ public final class PlayerViewController: NSViewController {
         zoomButton.action = #selector(onZoomDropdownClicked)
         workspaceView.addSubview(zoomButton)
 
+        // Top-right Inspector Toggle Button inside workspaceView (aligned with "Adatta ▾")
+        viewerInspectorButton.translatesAutoresizingMaskIntoConstraints = false
+        viewerInspectorButton.image = Lucide.template(.slidersHorizontal, size: 15)
+        viewerInspectorButton.activeTintColor = .systemCyan
+        viewerInspectorButton.target = self
+        viewerInspectorButton.action = #selector(onViewerInspectorBtnClicked)
+        workspaceView.addSubview(viewerInspectorButton)
+
         // Hybrid Dual-Resolution Mode Pill Bar (next to zoomButton, visible only when isHybridMode == true)
         hybridModeContainer.translatesAutoresizingMaskIntoConstraints = false
         hybridModeContainer.wantsLayer = true
@@ -407,6 +418,11 @@ public final class PlayerViewController: NSViewController {
             zoomButton.leadingAnchor.constraint(equalTo: workspaceView.leadingAnchor, constant: 10),
             zoomButton.heightAnchor.constraint(equalToConstant: 24),
             zoomButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 74),
+
+            viewerInspectorButton.centerYAnchor.constraint(equalTo: zoomButton.centerYAnchor),
+            viewerInspectorButton.trailingAnchor.constraint(equalTo: workspaceView.trailingAnchor, constant: -10),
+            viewerInspectorButton.widthAnchor.constraint(equalToConstant: 26),
+            viewerInspectorButton.heightAnchor.constraint(equalToConstant: 24),
 
             hybridModeContainer.centerYAnchor.constraint(equalTo: zoomButton.centerYAnchor),
             hybridModeContainer.leadingAnchor.constraint(equalTo: zoomButton.trailingAnchor, constant: 8),
@@ -737,7 +753,15 @@ public final class PlayerViewController: NSViewController {
     }
 
     private func updateLUTButtonState() {
-        lutToggleButton.isToggleActive = LUTEngine.shared.isEnabled
+        lutToggleButton.isToggleActive = LUTEngine.shared.isColorGradeEnabled
+    }
+
+    public func setInspectorToggleActive(_ active: Bool) {
+        viewerInspectorButton.isToggleActive = active
+    }
+
+    @objc private func onViewerInspectorBtnClicked() {
+        onInspectorToggleClicked?()
     }
 
     private func applyLUTToPlayerItemIfNeeded(_ playerItem: AVPlayerItem, hasVideo: Bool) {
@@ -786,10 +810,13 @@ public final class PlayerViewController: NSViewController {
     }
 
     @objc private func onLUTToggleClicked() {
-        LUTEngine.shared.isEnabled.toggle()
+        LUTEngine.shared.isColorGradeEnabled.toggle()
         updateLUTButtonState()
         updateLUTFilter()
-        DebugLogger.shared.log("Filtro LUT Hardware: \(LUTEngine.shared.isEnabled ? "ATTIVO (Accelerato Metal)" : "DISATTIVATO")", level: .info)
+        DebugLogger.shared.log(
+            "Color Grade (oltre LUT di base): \(LUTEngine.shared.isColorGradeEnabled ? "ATTIVA" : "BYPASS")",
+            level: .info
+        )
     }
 
     private func presentLUTSelectorModal() {
