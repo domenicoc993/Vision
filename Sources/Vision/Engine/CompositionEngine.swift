@@ -25,6 +25,8 @@ public final class VisionLUTInstruction: NSObject, AVVideoCompositionInstruction
         public let transformSecondary: ClipTransform
         public let colorGrade: ClipColorGrade
         public let stabilization: ClipStabilization
+        public let fadeInSeconds: Double
+        public let fadeOutSeconds: Double
     }
 
     public struct TrackLayer {
@@ -344,7 +346,21 @@ public final class VisionLUTCompositor: NSObject, AVVideoCompositing, @unchecked
                     .concatenating(CGAffineTransform(translationX: viewportRect.minX, y: viewportRect.minY))
             }
 
-            let transformed = img.transformed(by: logicalT).cropped(to: viewportRect)
+            var transformed = img.transformed(by: logicalT).cropped(to: viewportRect)
+            // 5. Video Fade In / Fade Out opacity dissolve (timeline-only)
+            var fadeAlpha: Double = 1.0
+            if seg.fadeInSeconds > 0.005 && segElapsed < seg.fadeInSeconds {
+                fadeAlpha = min(fadeAlpha, max(0.0, segElapsed / seg.fadeInSeconds))
+            }
+            let remaining = segDurSec - segElapsed
+            if seg.fadeOutSeconds > 0.005 && remaining < seg.fadeOutSeconds {
+                fadeAlpha = min(fadeAlpha, max(0.0, remaining / seg.fadeOutSeconds))
+            }
+            if fadeAlpha < 0.999 {
+                transformed = transformed.applyingFilter("CIColorMatrix", parameters: [
+                    "inputAVector": CIVector(x: 0, y: 0, z: 0, w: CGFloat(fadeAlpha))
+                ])
+            }
             pane = transformed.composited(over: pane)
         }
 
@@ -835,7 +851,9 @@ public final class CompositionEngine {
                             transformPrimary: tPrimary,
                             transformSecondary: tSecondary,
                             colorGrade: grade,
-                            stabilization: clip.stabilization
+                            stabilization: clip.stabilization,
+                            fadeInSeconds: clip.fadeInSeconds,
+                            fadeOutSeconds: clip.fadeOutSeconds
                         ))
                     }
                 } catch {

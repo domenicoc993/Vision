@@ -733,19 +733,12 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
 
         controlsStack.addArrangedSubview(volCard)
         controlsStack.addArrangedSubview(viCard)
-        controlsStack.addArrangedSubview(fiCard)
-        controlsStack.addArrangedSubview(foCard)
-        controlsStack.addArrangedSubview(presetsRow)
         controlsStack.addArrangedSubview(resetAllBtn)
 
         volCard.widthAnchor.constraint(equalTo: controlsStack.widthAnchor).isActive = true
         viCard.widthAnchor.constraint(equalTo: controlsStack.widthAnchor).isActive = true
-        fiCard.widthAnchor.constraint(equalTo: controlsStack.widthAnchor).isActive = true
-        foCard.widthAnchor.constraint(equalTo: controlsStack.widthAnchor).isActive = true
-        presetsRow.widthAnchor.constraint(equalTo: controlsStack.widthAnchor).isActive = true
         resetAllBtn.widthAnchor.constraint(equalTo: controlsStack.widthAnchor).isActive = true
         resetAllBtn.heightAnchor.constraint(equalToConstant: 24).isActive = true
-        presetsRow.heightAnchor.constraint(equalToConstant: 24).isActive = true
     }
 
     private func makeVoiceIsolationCard() -> NSView {

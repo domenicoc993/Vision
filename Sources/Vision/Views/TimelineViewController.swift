@@ -36,6 +36,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner, NSDraggingSou
 
     private struct AudioFadeDragState {
         let clipId: UUID
+        let isVideo: Bool
         let isFadeIn: Bool
         let clipStartSec: Double
         let clipDurationSec: Double
@@ -1415,8 +1416,8 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner, NSDraggingSou
             drawWaveform(for: clip, displayStart: displayStart, in: rect, ctx: ctx)
         }
 
-        // Audio Fade In / Fade Out visual overlays & corner handles
-        if !isVideo && !isOffline && w > 12 {
+        // Audio & Video Fade In / Fade Out visual overlays & corner handles (timeline-only)
+        if !isOffline && w > 12 {
             drawAudioFades(for: clip, in: rect, isSelected: isSelected, ctx: ctx)
         }
 
@@ -2672,7 +2673,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner, NSDraggingSou
 
         let fadeHit = audioFadeHandleHitTest(at: localPoint, sepY: sepY)
         if fadeHit?.clipId != hoveredFadeHandle?.clipId || fadeHit?.isFadeIn != hoveredFadeHandle?.isFadeIn {
-            hoveredFadeHandle = fadeHit
+            hoveredFadeHandle = fadeHit.map { (clipId: $0.clipId, isFadeIn: $0.isFadeIn) }
             needsDisplay = true
         }
         if fadeHit != nil {
@@ -2979,26 +2980,50 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner, NSDraggingSou
             return
         }
 
-        // 2b. Fade In / Fade Out corner handle drag on audio clips
+        // 2b. Fade In / Fade Out corner handle drag on audio & video clips
         if !isShift && !isCommand && !isTabKeyHeld && event.clickCount == 1,
            let fadeTarget = audioFadeHandleHitTest(at: localPoint, sepY: sepY) {
-            for track in model.audioTracks where !track.isLocked {
-                if let (clip, dStart) = model.displayedClips(isVideo: false, trackIndex: track.id).first(where: { $0.0.id == fadeTarget.clipId }) {
-                    let durSec = max(0.05, CMTimeGetSeconds(clip.duration))
-                    let maxFade = max(0.0, durSec - (fadeTarget.isFadeIn ? clip.fadeOutSeconds : clip.fadeInSeconds))
-                    draggingFadeState = AudioFadeDragState(
-                        clipId: clip.id,
-                        isFadeIn: fadeTarget.isFadeIn,
-                        clipStartSec: CMTimeGetSeconds(dStart),
-                        clipDurationSec: durSec,
-                        maxFadeSec: maxFade
-                    )
-                    didChangeFadeHandle = false
-                    model.selectedClipIds = [clip.id]
-                    onSelectionChanged?()
-                    NSCursor.resizeLeftRight.set()
-                    needsDisplay = true
-                    return
+            if fadeTarget.isVideo {
+                for track in model.videoTracks where !track.isLocked {
+                    if let (clip, dStart) = model.displayedClips(isVideo: true, trackIndex: track.id).first(where: { $0.0.id == fadeTarget.clipId }) {
+                        let durSec = max(0.05, CMTimeGetSeconds(clip.duration))
+                        let maxFade = max(0.0, durSec - (fadeTarget.isFadeIn ? clip.fadeOutSeconds : clip.fadeInSeconds))
+                        draggingFadeState = AudioFadeDragState(
+                            clipId: clip.id,
+                            isVideo: true,
+                            isFadeIn: fadeTarget.isFadeIn,
+                            clipStartSec: CMTimeGetSeconds(dStart),
+                            clipDurationSec: durSec,
+                            maxFadeSec: maxFade
+                        )
+                        didChangeFadeHandle = false
+                        model.selectedClipIds = [clip.id]
+                        onSelectionChanged?()
+                        NSCursor.resizeLeftRight.set()
+                        needsDisplay = true
+                        return
+                    }
+                }
+            } else {
+                for track in model.audioTracks where !track.isLocked {
+                    if let (clip, dStart) = model.displayedClips(isVideo: false, trackIndex: track.id).first(where: { $0.0.id == fadeTarget.clipId }) {
+                        let durSec = max(0.05, CMTimeGetSeconds(clip.duration))
+                        let maxFade = max(0.0, durSec - (fadeTarget.isFadeIn ? clip.fadeOutSeconds : clip.fadeInSeconds))
+                        draggingFadeState = AudioFadeDragState(
+                            clipId: clip.id,
+                            isVideo: false,
+                            isFadeIn: fadeTarget.isFadeIn,
+                            clipStartSec: CMTimeGetSeconds(dStart),
+                            clipDurationSec: durSec,
+                            maxFadeSec: maxFade
+                        )
+                        didChangeFadeHandle = false
+                        model.selectedClipIds = [clip.id]
+                        onSelectionChanged?()
+                        NSCursor.resizeLeftRight.set()
+                        needsDisplay = true
+                        return
+                    }
                 }
             }
         }
@@ -3314,7 +3339,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner, NSDraggingSou
         onSelectionChanged?()
     }
 
-    private func audioFadeHandleHitTest(at localPoint: CGPoint, sepY: CGFloat) -> (clipId: UUID, isFadeIn: Bool)? {
+    private func audioFadeHandleHitTest(at localPoint: CGPoint, sepY: CGFloat) -> (clipId: UUID, isFadeIn: Bool, isVideo: Bool)? {
         let stickyHeaderRight = max(0, visibleRect.minX) + headerWidth
         guard localPoint.x >= stickyHeaderRight else { return nil }
         for track in model.audioTracks where !track.isLocked {
@@ -3332,10 +3357,32 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner, NSDraggingSou
                 let outHandleX = max(clipX + 8, clipX + clipW - max(4, fadeOutW))
 
                 if abs(localPoint.x - inHandleX) <= 7.0 {
-                    return (clip.id, true)
+                    return (clip.id, true, false)
                 }
                 if abs(localPoint.x - outHandleX) <= 7.0 {
-                    return (clip.id, false)
+                    return (clip.id, false, false)
+                }
+            }
+        }
+        for track in model.videoTracks where !track.isLocked {
+            let trackH = heightForVideoTrack(track.id)
+            let trackY = yForVideoTrack(track.id, sepY: sepY)
+            guard localPoint.y >= trackY + 1 && localPoint.y <= trackY + min(18.0, trackH * 0.45) else { continue }
+            for (clip, dStart) in model.displayedClips(isVideo: true, trackIndex: track.id) where !clip.isEffectivelyLocked {
+                let clipX = headerWidth + CGFloat(CMTimeGetSeconds(dStart) * pixelsPerSecond)
+                let clipW = CGFloat(CMTimeGetSeconds(clip.duration) * pixelsPerSecond)
+                guard clipW >= minClipWidthForFadeHandles else { continue }
+                let durSec = max(0.05, CMTimeGetSeconds(clip.duration))
+                let fadeInW = min(clipW, CGFloat(clip.fadeInSeconds / durSec) * clipW)
+                let fadeOutW = min(clipW - fadeInW, CGFloat(clip.fadeOutSeconds / durSec) * clipW)
+                let inHandleX = min(clipX + clipW - 8, clipX + max(4, fadeInW))
+                let outHandleX = max(clipX + 8, clipX + clipW - max(4, fadeOutW))
+
+                if abs(localPoint.x - inHandleX) <= 7.0 {
+                    return (clip.id, true, true)
+                }
+                if abs(localPoint.x - outHandleX) <= 7.0 {
+                    return (clip.id, false, true)
                 }
             }
         }
@@ -3480,10 +3527,18 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner, NSDraggingSou
                 desiredFade = max(0.0, min(fDrag.maxFadeSec, clipEndSec - cursorSec))
             }
             let ok: Bool
-            if fDrag.isFadeIn {
-                ok = model.setAudioProperties(clipIds: [fDrag.clipId], fadeInSeconds: desiredFade, notify: false)
+            if fDrag.isVideo {
+                if fDrag.isFadeIn {
+                    ok = model.setVideoFadeProperties(clipIds: [fDrag.clipId], fadeInSeconds: desiredFade, notify: false)
+                } else {
+                    ok = model.setVideoFadeProperties(clipIds: [fDrag.clipId], fadeOutSeconds: desiredFade, notify: false)
+                }
             } else {
-                ok = model.setAudioProperties(clipIds: [fDrag.clipId], fadeOutSeconds: desiredFade, notify: false)
+                if fDrag.isFadeIn {
+                    ok = model.setAudioProperties(clipIds: [fDrag.clipId], fadeInSeconds: desiredFade, notify: false)
+                } else {
+                    ok = model.setAudioProperties(clipIds: [fDrag.clipId], fadeOutSeconds: desiredFade, notify: false)
+                }
             }
             if ok {
                 didChangeFadeHandle = true
@@ -4088,12 +4143,12 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner, NSDraggingSou
             return
         }
 
-        if draggingFadeState != nil {
+        if let fDrag = draggingFadeState {
             draggingFadeState = nil
             NSCursor.arrow.set()
             if didChangeFadeHandle {
                 didChangeFadeHandle = false
-                notifyModified("Fade Audio")
+                notifyModified(fDrag.isVideo ? "Fade Video" : "Fade Audio")
             }
             needsDisplay = true
             return

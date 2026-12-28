@@ -79,7 +79,17 @@ public final class CloudConfigStore: @unchecked Sendable {
             }
             lock.unlock()
 
-            let loaded = Self.readTokenFromKeychain() ?? ""
+            // Primary storage: chmod 600 file in Application Support (never triggers macOS Keychain prompts on ad-hoc updates!)
+            let loaded: String
+            if let fileToken = Self.readTokenFromFile() {
+                loaded = fileToken
+            } else if let legacy = Self.readTokenFromKeychain(), !legacy.isEmpty {
+                // One-time migration from legacy Keychain so subsequent updates never prompt again.
+                Self.writeTokenToFile(legacy)
+                loaded = legacy
+            } else {
+                loaded = ""
+            }
             lock.lock()
             cachedToken = loaded
             lock.unlock()
@@ -88,9 +98,9 @@ public final class CloudConfigStore: @unchecked Sendable {
         set {
             let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty {
-                Self.deleteTokenFromKeychain()
+                Self.deleteTokenFile()
             } else {
-                Self.writeTokenToKeychain(trimmed)
+                Self.writeTokenToFile(trimmed)
             }
             lock.lock()
             cachedToken = trimmed
@@ -160,7 +170,40 @@ public final class CloudConfigStore: @unchecked Sendable {
         return s
     }
 
-    // MARK: - macOS Keychain
+    // MARK: - Private Token File (chmod 600 — survives ad-hoc re-signing with zero Keychain prompts)
+
+    private static var tokenFileURL: URL {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        return appSupport.appendingPathComponent("Vision/cloud_token", isDirectory: false)
+    }
+
+    private static func readTokenFromFile() -> String? {
+        let url = tokenFileURL
+        guard FileManager.default.fileExists(atPath: url.path),
+              let data = try? Data(contentsOf: url),
+              let str = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+        let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private static func writeTokenToFile(_ token: String) {
+        let fm = FileManager.default
+        let url = tokenFileURL
+        let dir = url.deletingLastPathComponent()
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+        guard let data = token.data(using: .utf8) else { return }
+        try? data.write(to: url, options: .atomic)
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+
+    private static func deleteTokenFile() {
+        try? FileManager.default.removeItem(at: tokenFileURL)
+    }
+
+    // MARK: - Legacy macOS Keychain (read-only one-time migration)
 
     private static func readTokenFromKeychain() -> String? {
         let query: [String: Any] = [

@@ -3728,6 +3728,44 @@ public final class TimelineModel {
     }
 
     @discardableResult
+    public func setVideoFadeProperties(
+        clipIds: [UUID],
+        fadeInSeconds: Double? = nil,
+        fadeOutSeconds: Double? = nil,
+        notify: Bool = true
+    ) -> Bool {
+        let idSet = Set(clipIds)
+        guard !idSet.isEmpty else { return false }
+        var changed = false
+
+        for tIdx in 0..<videoTracks.count where !videoTracks[tIdx].isLocked {
+            for cIdx in 0..<videoTracks[tIdx].clips.count where idSet.contains(videoTracks[tIdx].clips[cIdx].id) {
+                let dur = max(0.02, CMTimeGetSeconds(videoTracks[tIdx].clips[cIdx].duration))
+                if let fIn = fadeInSeconds {
+                    let maxIn = max(0.0, dur - videoTracks[tIdx].clips[cIdx].fadeOutSeconds)
+                    let clampedIn = max(0.0, min(maxIn, fIn))
+                    if abs(videoTracks[tIdx].clips[cIdx].fadeInSeconds - clampedIn) > 0.001 {
+                        videoTracks[tIdx].clips[cIdx].fadeInSeconds = clampedIn
+                        changed = true
+                    }
+                }
+                if let fOut = fadeOutSeconds {
+                    let maxOut = max(0.0, dur - videoTracks[tIdx].clips[cIdx].fadeInSeconds)
+                    let clampedOut = max(0.0, min(maxOut, fOut))
+                    if abs(videoTracks[tIdx].clips[cIdx].fadeOutSeconds - clampedOut) > 0.001 {
+                        videoTracks[tIdx].clips[cIdx].fadeOutSeconds = clampedOut
+                        changed = true
+                    }
+                }
+            }
+        }
+        if changed && notify {
+            onModelChanged?()
+        }
+        return changed
+    }
+
+    @discardableResult
     public func setVoiceIsolation(
         clipIds: [UUID],
         isEnabled: Bool? = nil,
