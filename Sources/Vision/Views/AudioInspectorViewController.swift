@@ -284,6 +284,7 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
     private let videoCopyCrossSlotBtn = FlatButton(title: "Copia R1 → R2")
 
     // Segment-wise Orientation (shared across R1 and R2, decoupled from fine Rotation & Media Pool orientation)
+    private let orientTitleLabel = NSTextField(labelWithString: "ORIENTAMENTO (R1 + R2)")
     private let orientationBtns: [FlatButton] = [
         FlatButton(title: "0°"),
         FlatButton(title: "90°"),
@@ -1809,6 +1810,20 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
             for (idx, btn) in orientationBtns.enumerated() where idx < orientCases.count {
                 btn.isAccentActive = (first.orientation == orientCases[idx])
             }
+            if model.isHybridMode {
+                let r1 = model.resolvedTransform(for: first, slot: .primary).rotationDegrees
+                let r2 = model.resolvedTransform(for: first, slot: .secondary).rotationDegrees
+                if abs(r1 - r2) > 1.0 {
+                    orientTitleLabel.stringValue = String(format: "ORIENTAMENTO (⚠ R1 %.0f° ≠ R2 %.0f°)", r1, r2)
+                    orientTitleLabel.textColor = .systemOrange
+                } else {
+                    orientTitleLabel.stringValue = "ORIENTAMENTO (R1 + R2)"
+                    orientTitleLabel.textColor = NSColor(calibratedWhite: 0.62, alpha: 1.0)
+                }
+            } else {
+                orientTitleLabel.stringValue = "ORIENTAMENTO"
+                orientTitleLabel.textColor = NSColor(calibratedWhite: 0.62, alpha: 1.0)
+            }
             isRefreshingUI = true
             if let sIdx = ClipScalingMode.allCases.firstIndex(of: t.scalingMode) {
                 scalingDropdown.selectItem(at: sIdx)
@@ -3214,10 +3229,10 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         orientationCard.layer?.borderWidth = 1.0
         orientationCard.layer?.cornerRadius = 6
 
-        let orientLbl = NSTextField(labelWithString: "Orientamento")
+        let orientLbl = orientTitleLabel
         orientLbl.translatesAutoresizingMaskIntoConstraints = false
-        orientLbl.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
-        orientLbl.textColor = NSColor(calibratedWhite: 0.80, alpha: 1.0)
+        orientLbl.font = NSFont.systemFont(ofSize: 9.5, weight: .bold)
+        orientLbl.textColor = NSColor(calibratedWhite: 0.62, alpha: 1.0)
         orientationCard.addSubview(orientLbl)
 
         let orientRow = NSStackView(views: orientationBtns)
@@ -3227,7 +3242,7 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         orientRow.spacing = 4
         for (idx, btn) in orientationBtns.enumerated() {
             btn.tag = idx
-            btn.font = NSFont.monospacedDigitSystemFont(ofSize: 10.0, weight: .semibold)
+            btn.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
             btn.activeTintColor = .systemCyan
             btn.toolTip = "Orientamento dello spezzone (coerente tra R1 e R2, slegato da Rotazione e Media Pool)"
             btn.target = self
@@ -3236,13 +3251,14 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         orientationCard.addSubview(orientRow)
 
         NSLayoutConstraint.activate([
+            orientLbl.topAnchor.constraint(equalTo: orientationCard.topAnchor, constant: 7),
             orientLbl.leadingAnchor.constraint(equalTo: orientationCard.leadingAnchor, constant: 10),
-            orientLbl.centerYAnchor.constraint(equalTo: orientationCard.centerYAnchor),
+            orientLbl.trailingAnchor.constraint(equalTo: orientationCard.trailingAnchor, constant: -10),
 
-            orientRow.leadingAnchor.constraint(equalTo: orientLbl.trailingAnchor, constant: 8),
+            orientRow.topAnchor.constraint(equalTo: orientLbl.bottomAnchor, constant: 6),
+            orientRow.leadingAnchor.constraint(equalTo: orientationCard.leadingAnchor, constant: 10),
             orientRow.trailingAnchor.constraint(equalTo: orientationCard.trailingAnchor, constant: -10),
-            orientRow.topAnchor.constraint(equalTo: orientationCard.topAnchor, constant: 7),
-            orientRow.bottomAnchor.constraint(equalTo: orientationCard.bottomAnchor, constant: -7),
+            orientRow.bottomAnchor.constraint(equalTo: orientationCard.bottomAnchor, constant: -8),
             orientRow.heightAnchor.constraint(equalToConstant: 22)
         ])
 
