@@ -1356,10 +1356,13 @@ public final class CompositionEngine {
                 let offRanges = offlineVideoRanges[firstTrack.key] ?? []
                 layers.append(VisionLUTInstruction.TrackLayer(trackID: firstTrack.value.trackID, segments: [], offlineRanges: offRanges))
             }
-            // Unified 1-13-1 (Rec.709 Primaries + IEC_sRGB gamma 2.2 Transfer + Rec.709 Matrix) across BOTH live viewer and offline export
-            // so Vision, QuickTime Player, Safari, iPhone, YouTube, Instagram, and VLC all match identically.
+            // Keep vComp input pipeline at 1-1-1 (ITU_R_709_2) so CoreVideo delivers EXACT raw camera V-Log code values
+            // to both 32BGRA (live) and 64RGBAHalf (10-bit HEVC / ProRes export).
+            // Setting vComp.colorTransferFunction = IEC_sRGB causes CoreVideo to linearize 64RGBAHalf inputs (pow(x, 2.2),
+            // crushing shadows to pure black!) and lift 32BGRA inputs (+8/255) before our V-Log LUT runs.
+            // Output tagging to 1-13-1 (IEC_sRGB) is applied strictly AFTER rendering on dstBuffer & AVAssetWriter.
             vComp.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
-            vComp.colorTransferFunction = LUTEngine.unifiedTransferFunctionString
+            vComp.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
             vComp.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
             if case .offlineExport = renderMode {
                 vComp.customVideoCompositorClass = useHighBitDepthCompositor
