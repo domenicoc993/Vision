@@ -283,6 +283,13 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
     private let videoSlotR2Btn = FlatButton(title: "R2")
     private let videoCopyCrossSlotBtn = FlatButton(title: "Copia R1 → R2")
 
+    // Segment-wise Orientation (shared across R1 and R2, decoupled from fine Rotation & Media Pool orientation)
+    private let orientationBtns: [FlatButton] = [
+        FlatButton(title: "0°"),
+        FlatButton(title: "90°"),
+        FlatButton(title: "180°"),
+        FlatButton(title: "270°")
+    ]
     private let scalingDropdown = VisionDropdownButton()
     private let resetScalingBtn = FlatButton(title: "")
 
@@ -1798,6 +1805,10 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
             }
 
             let t = model.resolvedTransform(for: first, slot: slot)
+            let orientCases = ClipOrientation.allCases
+            for (idx, btn) in orientationBtns.enumerated() where idx < orientCases.count {
+                btn.isAccentActive = (first.orientation == orientCases[idx])
+            }
             isRefreshingUI = true
             if let sIdx = ClipScalingMode.allCases.firstIndex(of: t.scalingMode) {
                 scalingDropdown.selectItem(at: sIdx)
@@ -3194,6 +3205,47 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
             return row
         }
 
+        // 1b) Segment-wise Orientation Card (shared across R1 & R2, decoupled from Rotation)
+        let orientationCard = NSView()
+        orientationCard.translatesAutoresizingMaskIntoConstraints = false
+        orientationCard.wantsLayer = true
+        orientationCard.layer?.backgroundColor = NSColor(calibratedWhite: 0.12, alpha: 1.0).cgColor
+        orientationCard.layer?.borderColor = NSColor(calibratedWhite: 0.20, alpha: 1.0).cgColor
+        orientationCard.layer?.borderWidth = 1.0
+        orientationCard.layer?.cornerRadius = 6
+
+        let orientLbl = NSTextField(labelWithString: "Orientamento")
+        orientLbl.translatesAutoresizingMaskIntoConstraints = false
+        orientLbl.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+        orientLbl.textColor = NSColor(calibratedWhite: 0.80, alpha: 1.0)
+        orientationCard.addSubview(orientLbl)
+
+        let orientRow = NSStackView(views: orientationBtns)
+        orientRow.translatesAutoresizingMaskIntoConstraints = false
+        orientRow.orientation = .horizontal
+        orientRow.distribution = .fillEqually
+        orientRow.spacing = 4
+        for (idx, btn) in orientationBtns.enumerated() {
+            btn.tag = idx
+            btn.font = NSFont.monospacedDigitSystemFont(ofSize: 10.0, weight: .semibold)
+            btn.activeTintColor = .systemCyan
+            btn.toolTip = "Orientamento dello spezzone (coerente tra R1 e R2, slegato da Rotazione e Media Pool)"
+            btn.target = self
+            btn.action = #selector(onSegmentOrientationClicked(_:))
+        }
+        orientationCard.addSubview(orientRow)
+
+        NSLayoutConstraint.activate([
+            orientLbl.leadingAnchor.constraint(equalTo: orientationCard.leadingAnchor, constant: 10),
+            orientLbl.centerYAnchor.constraint(equalTo: orientationCard.centerYAnchor),
+
+            orientRow.leadingAnchor.constraint(equalTo: orientLbl.trailingAnchor, constant: 8),
+            orientRow.trailingAnchor.constraint(equalTo: orientationCard.trailingAnchor, constant: -10),
+            orientRow.topAnchor.constraint(equalTo: orientationCard.topAnchor, constant: 7),
+            orientRow.bottomAnchor.constraint(equalTo: orientationCard.bottomAnchor, constant: -7),
+            orientRow.heightAnchor.constraint(equalToConstant: 22)
+        ])
+
         // 2) Scaling Card (Single row: "Scaling" | dropdown | borderless reset icon)
         let scalingCard = NSView()
         scalingCard.translatesAutoresizingMaskIntoConstraints = false
@@ -3381,7 +3433,7 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         resetVideoTransformBtn.widthAnchor.constraint(equalTo: propBody.widthAnchor).isActive = true
         resetVideoTransformBtn.heightAnchor.constraint(equalToConstant: 22).isActive = true
 
-        for card in [hybridSlotCard, scalingCard, transformCard, perspectiveCard, dynamicZoomCard, cropCard, stabCard, propCard] {
+        for card in [hybridSlotCard, orientationCard, scalingCard, transformCard, perspectiveCard, dynamicZoomCard, cropCard, stabCard, propCard] {
             videoControlsStack.addArrangedSubview(card)
             card.widthAnchor.constraint(equalTo: videoControlsStack.widthAnchor).isActive = true
         }
@@ -3662,6 +3714,20 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         ])
 
         return card
+    }
+
+    @objc private func onSegmentOrientationClicked(_ sender: NSButton) {
+        guard let model = timelineModel, !activeTargetVideoClipIds.isEmpty else { return }
+        let cases = ClipOrientation.allCases
+        let idx = sender.tag
+        guard idx >= 0 && idx < cases.count else { return }
+        let orient = cases[idx]
+        let count = model.setClipOrientation(ids: Set(activeTargetVideoClipIds), orientation: orient)
+        if count > 0 {
+            refreshFromModel()
+            // Rebuild composition so both R1 and R2 update immediately (orientation is baked in gradedSources)
+            onCommittedEdit?("Orientamento Spezzone (\(orient.degrees)°)")
+        }
     }
 
     private func commitPerspectiveSliderEnd(_ title: String) {
