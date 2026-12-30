@@ -1082,8 +1082,21 @@ public final class TimelineModel {
         audioDuckingRules.contains { $0.isEnabled && $0.sourceTrackIds.contains(trackId) }
     }
 
+    public func duckingRulesUsingSourceTrack(_ trackId: Int) -> [AudioDuckingRule] {
+        audioDuckingRules.filter { $0.isEnabled && $0.sourceTrackIds.contains(trackId) }
+    }
+
     public func upsertDuckingRule(_ rawRule: AudioDuckingRule) {
-        let normTargets = Array(Set(rawRule.targetTrackIds)).sorted()
+        var normTargets = Array(Set(rawRule.targetTrackIds)).sorted()
+        // Prevent an inactive/draft rule from stealing target tracks owned by an active rule.
+        if !rawRule.isEnabled {
+            let activeOtherTargets = Set(
+                audioDuckingRules
+                    .filter { $0.id != rawRule.id && $0.isEnabled }
+                    .flatMap(\.targetTrackIds)
+            )
+            normTargets = normTargets.filter { !activeOtherTargets.contains($0) }
+        }
         let normSources = Array(Set(rawRule.sourceTrackIds).subtracting(normTargets)).sorted()
         guard !normTargets.isEmpty else {
             audioDuckingRules.removeAll { $0.id == rawRule.id }
