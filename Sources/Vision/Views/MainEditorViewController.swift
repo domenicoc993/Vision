@@ -55,6 +55,8 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
     private let navUndoBtn = IconActionButton(toolTip: "Annulla (⌘Z)", isToggleMode: false)
     private let navRedoBtn = IconActionButton(toolTip: "Ripeti (⇧⌘Z)", isToggleMode: false)
     private let inspectorBtn = IconActionButton(toolTip: "Mostra / nascondi Inspector Audio (⌘I)")
+    private let bgJobsIndicatorBtn = FlatButton(title: "")
+    private let utilityMenuBtn = IconActionButton(toolTip: "Impostazioni, Tastiera, Log & Cache", isToggleMode: false)
     private let keyboardBtn = IconActionButton(toolTip: "Scorciatoie da tastiera", isToggleMode: false)
 
     private var activeSection: FocusedSection = .timeline
@@ -67,10 +69,18 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
     private var voiceIsolationObserver: Any?
     private var viRebuildWorkItem: DispatchWorkItem?
     private var videoStabilizationObserver: Any?
+    private var bgJobsObserver: Any?
+    private var audioDuckerObserver: Any?
 
     deinit {
         viRebuildWorkItem?.cancel()
         if let obs = voiceIsolationObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        if let obs = bgJobsObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        if let obs = audioDuckerObserver {
             NotificationCenter.default.removeObserver(obs)
         }
         if let obs = videoStabilizationObserver {
@@ -260,6 +270,21 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         }
         timelineVC.onSelectionChanged = { [weak self] in
             self?.audioInspectorVC.refreshFromModel()
+        }
+        timelineVC.onAudioTrackSelected = { [weak self] _ in
+            guard let self = self else { return }
+            if !self.isInspectorVisible {
+                self.setAudioInspectorVisible(true)
+            }
+            self.audioInspectorVC.refreshFromModel()
+        }
+        timelineVC.onAudioTrackFormatChanged = { [weak self] trackId, fmt in
+            guard let self = self else { return }
+            if self.timelineModel.setAudioTrackChannelFormat(trackId: trackId, format: fmt) {
+                self.timelineVC.reloadTimelineUI()
+                self.audioInspectorVC.refreshFromModel()
+                self.commitTimelineEdit(title: "Formato Traccia A\(trackId + 1): \(fmt.displayName)", rebuild: true, preserveSelection: true)
+            }
         }
         timelineVC.onAlbumModeToggled = { [weak self] isEnabled in
             guard let self = self else { return }
@@ -714,18 +739,27 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
             self.syncHybridViewerAndInspector(for: self.timelineModel)
             ProjectDatabase.shared.scheduleRealtimeAutosave(project: EditorProject.shared, mediaItems: self.mediaPoolVC.mediaItems)
         }
-        audioInspectorVC.onVoiceIsolationChanged = { [weak self] clipIds, shouldRebuildNow in
+        audioInspectorVC.onVoiceIsolationChanged = { [weak self] _, shouldRebuildNow in
             guard let self = self else { return }
-            let idSet = Set(clipIds)
-            for track in self.timelineModel.audioTracks {
-                for clip in track.clips where idSet.contains(clip.id) && clip.voiceIsolation.isActive {
-                    VoiceIsolationEngine.shared.ensureProcessed(for: clip)
-                }
-            }
+            self.triggerAudioCacheAudit()
             self.timelineVC.reloadTimelineUI()
             if shouldRebuildNow {
                 self.rebuildComposition(preserveVisualSnapshot: true)
             }
+        }
+        audioInspectorVC.onAudioTrackChanged = { [weak self] _, shouldRebuildNow in
+            guard let self = self else { return }
+            self.triggerAudioCacheAudit()
+            self.timelineVC.reloadTimelineUI()
+            if shouldRebuildNow {
+                self.commitTimelineEdit(title: "Impostazioni Traccia Audio", rebuild: true, preserveSelection: true)
+            }
+        }
+        audioInspectorVC.onAudioDuckerChanged = { [weak self] forceRecompute in
+            guard let self = self else { return }
+            self.triggerAudioCacheAudit(forceDuckerRecompute: forceRecompute)
+            self.timelineVC.reloadTimelineUI()
+            self.commitTimelineEdit(title: "Auto-Ducker Audio", rebuild: true, preserveSelection: true)
         }
         audioInspectorVC.onCommittedEdit = { [weak self] title in
             self?.commitTimelineEdit(title: title, rebuild: true, preserveSelection: true)
@@ -775,6 +809,23 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         setupInitialProject()
         setupKeyboardMonitor()
         setupSpeedEditor()
+
+        bgJobsObserver = NotificationCenter.default.addObserver(
+            forName: BackgroundJobsManager.stateChangedNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.updateBackgroundJobsIndicator()
+        }
+        audioDuckerObserver = NotificationCenter.default.addObserver(
+            forName: AudioDuckerEngine.stateChangedNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.timelineVC.reloadTimelineUI()
+            self?.audioInspectorVC.refreshFromModel()
+        }
+        triggerAudioCacheAudit()
 
         DebugLogger.shared.log("Vision avviato. Scorciatoie: ⌘F (Schermo Intero), Z (Viewer Adatta), Spazio (Play/Pausa), 1/2/3/0 (Priorità), M/⌥M (Marcatori), Q/W/S (Trim/Spezza).", level: .info)
     }
@@ -1766,14 +1817,23 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         autosaveStatusLabel.textColor = NSColor.systemGreen.withAlphaComponent(0.85)
         autosaveStatusLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        let leftStack = NSStackView(views: [projectManagerBtn, copyDebugBtn, autosaveStatusLabel])
+        let leftStack = NSStackView(views: [projectManagerBtn, autosaveStatusLabel])
         leftStack.orientation = .horizontal
         leftStack.spacing = 10
         leftStack.alignment = .centerY
         leftStack.translatesAutoresizingMaskIntoConstraints = false
         bottomNavBar.addSubview(leftStack)
 
-        // Right: Undo, Redo, History Panel, Keyboard Shortcuts
+        // Right: live Background Jobs indicator, Undo, Redo, History Panel, Utility Menu (Shortcuts / Log / Cache / Jobs)
+        bgJobsIndicatorBtn.translatesAutoresizingMaskIntoConstraints = false
+        bgJobsIndicatorBtn.font = VisionFont.tabular(size: 10, weight: .semibold)
+        bgJobsIndicatorBtn.activeTintColor = .systemOrange
+        bgJobsIndicatorBtn.isAccentActive = true
+        bgJobsIndicatorBtn.target = self
+        bgJobsIndicatorBtn.action = #selector(onOpenBackgroundJobsClicked)
+        bgJobsIndicatorBtn.heightAnchor.constraint(equalToConstant: 22).isActive = true
+        bgJobsIndicatorBtn.isHidden = true
+
         navUndoBtn.image = Lucide.template(.undo2, size: 16)
         navUndoBtn.activeTintColor = .white
         navUndoBtn.target = self
@@ -1797,22 +1857,14 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         historyBtn.widthAnchor.constraint(equalToConstant: 24).isActive = true
         historyBtn.heightAnchor.constraint(equalToConstant: 24).isActive = true
 
-        inspectorBtn.image = Lucide.template(.slidersHorizontal, size: 16)
-        inspectorBtn.activeTintColor = .systemCyan
-        inspectorBtn.isToggleActive = isInspectorVisible
-        inspectorBtn.target = self
-        inspectorBtn.action = #selector(toggleAudioInspector)
-        inspectorBtn.widthAnchor.constraint(equalToConstant: 24).isActive = true
-        inspectorBtn.heightAnchor.constraint(equalToConstant: 24).isActive = true
+        utilityMenuBtn.image = Lucide.template(.settings2, size: 16)
+        utilityMenuBtn.activeTintColor = .white
+        utilityMenuBtn.target = self
+        utilityMenuBtn.action = #selector(onUtilityMenuClicked)
+        utilityMenuBtn.widthAnchor.constraint(equalToConstant: 24).isActive = true
+        utilityMenuBtn.heightAnchor.constraint(equalToConstant: 24).isActive = true
 
-        keyboardBtn.image = Lucide.template(.keyboard, size: 16)
-        keyboardBtn.activeTintColor = .white
-        keyboardBtn.target = self
-        keyboardBtn.action = #selector(onKeyboardShortcutsClicked)
-        keyboardBtn.widthAnchor.constraint(equalToConstant: 24).isActive = true
-        keyboardBtn.heightAnchor.constraint(equalToConstant: 24).isActive = true
-
-        let rightStack = NSStackView(views: [navUndoBtn, navRedoBtn, historyBtn, keyboardBtn])
+        let rightStack = NSStackView(views: [bgJobsIndicatorBtn, navUndoBtn, navRedoBtn, historyBtn, utilityMenuBtn])
         rightStack.orientation = .horizontal
         rightStack.spacing = 10
         rightStack.alignment = .centerY
@@ -2531,6 +2583,7 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
             self?.timelineVC.centerViewportOnPlayheadIfOutsideVisibleArea()
         }
         self.refreshSourcePreviewUsedRangesIfNeeded()
+        self.triggerAudioCacheAudit()
         if !timeline.isTemporaryCompare {
             ProjectDatabase.shared.scheduleRealtimeAutosave(project: EditorProject.shared, mediaItems: mediaPoolVC.mediaItems)
         }
@@ -3292,6 +3345,74 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         KeyboardShortcutsDialog.showModal(relativeTo: view.window)
     }
 
+    @objc private func onOpenBackgroundJobsClicked() {
+        BackgroundJobsPanel.shared.showPanel(relativeTo: view.window, force: true)
+    }
+
+    @objc private func onUtilityMenuClicked() {
+        let items: [VisionMenuItem] = [
+            .action(title: "Impostazioni Tastiera & Speed Editor...", icon: .keyboard) { [weak self] in
+                self?.onKeyboardShortcutsClicked()
+            },
+            .action(title: "Log & Diagnostica...", icon: .fileCode2) { [weak self] in
+                self?.onCopyDebugClicked()
+            },
+            .separator,
+            .action(title: "Stato Cache Progetto...", icon: .database, iconColor: .systemCyan) { [weak self] in
+                self?.onOpenCacheManagerClicked()
+            },
+            .action(title: "Coda Elaborazioni Background...", icon: .rocket, iconColor: .systemOrange) { [weak self] in
+                self?.onOpenBackgroundJobsClicked()
+            }
+        ]
+        VisionMenu(items: items).show(below: utilityMenuBtn, minWidth: 230)
+    }
+
+    @objc private func onOpenCacheManagerClicked() {
+        let dlg = CacheManagerDialog(
+            mediaItemsProvider: { [weak self] in self?.mediaPoolVC.mediaItems ?? [] },
+            onRemoveProjectProxies: { [weak self] in
+                guard let self = self else { return }
+                var updated = self.mediaPoolVC.mediaItems
+                for i in 0..<updated.count {
+                    if let p = updated[i].proxyURL {
+                        try? FileManager.default.removeItem(at: p)
+                        updated[i].proxyURL = nil
+                    }
+                }
+                self.mediaPoolVC.setMediaItems(updated)
+                self.playerVC.updateProxyUI()
+                ProjectDatabase.shared.saveProjectImmediately(project: EditorProject.shared, mediaItems: updated)
+            },
+            onAuditTimelineRequested: { [weak self] in
+                self?.triggerAudioCacheAudit()
+            }
+        )
+        dlg.showModal(relativeTo: view.window)
+    }
+
+    private func updateBackgroundJobsIndicator() {
+        let busy = BackgroundJobsManager.shared.isBusy
+        bgJobsIndicatorBtn.isHidden = !busy
+        if busy {
+            let pct = Int((BackgroundJobsManager.shared.overallActiveProgress * 100.0).rounded())
+            bgJobsIndicatorBtn.title = "● Cache \(pct)%"
+        }
+    }
+
+    private func triggerAudioCacheAudit(forceDuckerRecompute: Bool = false) {
+        let tl = self.timelineModel
+        BackgroundJobsManager.shared.auditTimelineAudioCache(
+            for: tl,
+            forceDuckerRecompute: forceDuckerRecompute
+        ) { [weak self] in
+            guard let self = self else { return }
+            self.timelineVC.reloadTimelineUI()
+            self.audioInspectorVC.refreshFromModel()
+            self.rebuildComposition(preserveVisualSnapshot: true)
+        }
+    }
+
     @objc public func exportCurrentProjectArchive() {
         timelineModel.playheadSeconds = max(0.0, CMTimeGetSeconds(playbackController.accurateCurrentTime))
         let currentDoc = ProjectDocumentData(project: EditorProject.shared, mediaItems: mediaPoolVC.mediaItems)
@@ -3470,6 +3591,7 @@ public final class MainEditorViewController: NSViewController, MediaPoolDelegate
         self.updateActiveTimelinePill()
         self.rebuildComposition(preserveVisualSnapshot: false, explicitSeekTime: savedPlayhead)
         self.timelineVC.centerViewportOnPlayheadIfOutsideVisibleArea()
+        self.triggerAudioCacheAudit()
         self.view.window?.title = "Vision — \(EditorProject.shared.projectName)"
         updateHistoryNavButtons()
         if !preservePerTimelinePlayheads && backfilledCount > 0 {

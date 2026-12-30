@@ -206,62 +206,20 @@ public final class ProxyGenerationDialog: NSWindowController, NSWindowDelegate {
     }
 
     @objc private func onStartGenerationClicked() {
-        startBtn.isEnabled = false
-        chooseFolderBtn.isEnabled = false
-        codecPopUp.isEnabled = false
-        scalePopUp.isEnabled = false
-        progressBar.isHidden = false
-        progressBar.doubleValue = 0.0
-
         let selectedCodec = ProxyCodec.allCases[max(0, codecPopUp.selectedIndex)]
         let selectedScale = ProxyScale.allCases[max(0, scalePopUp.selectedIndex)]
         let folder = chosenFolderURL
+        let completion = self.onCompletion
 
-        Task {
-            let total = mediaItems.count
-            for (idx, item) in mediaItems.enumerated() {
-                await MainActor.run {
-                    self.statusLabel.stringValue = "[\(idx + 1)/\(total)] Generazione proxy: \(item.name)..."
-                }
-
-                do {
-                    let proxyURL = try await ProxyEngine.shared.generateProxy(
-                        for: item,
-                        codec: selectedCodec,
-                        scale: selectedScale,
-                        destinationFolder: folder
-                    ) { progress in
-                        let overall = (Double(idx) + progress) / Double(total)
-                        self.progressBar.doubleValue = overall
-                    }
-
-                    // Update mediaItem in project
-                    await MainActor.run {
-                        if let itemIndex = EditorProject.shared.folders.firstIndex(where: { $0.itemIds.contains(item.id) }) {
-                            _ = itemIndex
-                        }
-                        // Assign proxyURL
-                        NotificationCenter.default.post(
-                            name: NSNotification.Name("MediaItemProxyGenerated"),
-                            object: nil,
-                            userInfo: ["itemId": item.id, "proxyURL": proxyURL]
-                        )
-                    }
-                } catch {
-                    DebugLogger.shared.log("Errore generazione proxy per \(item.name): \(error.localizedDescription)", level: .error)
-                }
-            }
-
-            await MainActor.run {
-                self.progressBar.doubleValue = 1.0
-                self.statusLabel.stringValue = "Completato! \(total) proxy generati con successo."
-                self.startBtn.title = "Chiudi"
-                self.startBtn.isEnabled = true
-                self.startBtn.action = #selector(self.onCloseClicked)
-                self.cancelBtn.isHidden = true
-                self.onCompletion?()
-            }
-        }
+        BackgroundJobsManager.shared.enqueueProxyGeneration(
+            mediaItems: mediaItems,
+            codec: selectedCodec,
+            scale: selectedScale,
+            destinationFolder: folder,
+            onCompletion: completion
+        )
+        BackgroundJobsPanel.shared.showPanel(relativeTo: window?.sheetParent ?? window, force: true)
+        window?.close()
     }
 
     @objc private func onCancelClicked() {

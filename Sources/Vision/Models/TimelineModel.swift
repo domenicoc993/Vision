@@ -254,6 +254,122 @@ public struct AutoFillResult {
     }
 }
 
+public enum AudioTrackChannelFormat: String, Codable, CaseIterable, Sendable {
+    case mono
+    case stereo
+    case surround51
+    case surround71
+
+    public var displayName: String {
+        switch self {
+        case .mono: return "Mono (1.0)"
+        case .stereo: return "Stereo (2.0)"
+        case .surround51: return "5.1 Surround"
+        case .surround71: return "7.1 Surround"
+        }
+    }
+
+    public var shortTag: String {
+        switch self {
+        case .mono: return "1.0"
+        case .stereo: return "2.0"
+        case .surround51: return "5.1"
+        case .surround71: return "7.1"
+        }
+    }
+
+    public var shortButtonTitle: String {
+        switch self {
+        case .mono: return "Mono"
+        case .stereo: return "Stereo"
+        case .surround51: return "5.1"
+        case .surround71: return "7.1"
+        }
+    }
+
+    public var channelCount: Int {
+        switch self {
+        case .mono: return 1
+        case .stereo: return 2
+        case .surround51: return 6
+        case .surround71: return 8
+        }
+    }
+}
+
+public struct AudioDuckingRule: Identifiable, Codable, Hashable, Sendable {
+    public var id: UUID
+    public var isEnabled: Bool
+    /// Track IDs (0-based) grouped as a single ducked music bed (e.g. [3, 4] for A4 + A5).
+    public var targetTrackIds: [Int]
+    /// Track IDs (0-based) listened to post-VI as speech/sidechain triggers (e.g. [1, 2] for A2 + A3).
+    public var sourceTrackIds: [Int]
+    /// Gain reduction in dB while speech is active (`-30.0 ... -1.0`).
+    public var duckAmountDb: Double
+    /// Activity detection threshold in dB RMS (`-55.0 ... -12.0`).
+    public var sensitivityDb: Double
+    /// Short pause threshold in seconds (`1.0 ... 15.0`): pauses shorter than this stay down or barely breathe.
+    public var shortPauseHoldSeconds: Double
+    /// Long pause threshold in seconds (`6.0 ... 30.0`): pauses >= this smoothly swell back to 0 dB (100%).
+    public var longPauseFullLiftSeconds: Double
+    /// Subtle lift fraction (`0.0 ... 0.60`) during intermediate pauses near `shortPauseHoldSeconds`.
+    public var partialLiftPercent: Double
+
+    public init(
+        id: UUID = UUID(),
+        isEnabled: Bool = true,
+        targetTrackIds: [Int],
+        sourceTrackIds: [Int],
+        duckAmountDb: Double = -14.0,
+        sensitivityDb: Double = -34.0,
+        shortPauseHoldSeconds: Double = 5.5,
+        longPauseFullLiftSeconds: Double = 14.0,
+        partialLiftPercent: Double = 0.25
+    ) {
+        self.id = id
+        self.isEnabled = isEnabled
+        self.targetTrackIds = Array(Set(targetTrackIds)).sorted()
+        self.sourceTrackIds = Array(Set(sourceTrackIds).subtracting(targetTrackIds)).sorted()
+        self.duckAmountDb = max(-30.0, min(-1.0, duckAmountDb))
+        self.sensitivityDb = max(-55.0, min(-12.0, sensitivityDb))
+        self.shortPauseHoldSeconds = max(1.0, min(15.0, shortPauseHoldSeconds))
+        self.longPauseFullLiftSeconds = max(self.shortPauseHoldSeconds + 1.0, min(30.0, max(6.0, longPauseFullLiftSeconds)))
+        self.partialLiftPercent = max(0.0, min(0.60, partialLiftPercent))
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        let isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
+        let targets = try c.decodeIfPresent([Int].self, forKey: .targetTrackIds) ?? []
+        let sources = try c.decodeIfPresent([Int].self, forKey: .sourceTrackIds) ?? []
+        let duckAmount = try c.decodeIfPresent(Double.self, forKey: .duckAmountDb) ?? -14.0
+        let sens = try c.decodeIfPresent(Double.self, forKey: .sensitivityDb) ?? -34.0
+        let shortHold = try c.decodeIfPresent(Double.self, forKey: .shortPauseHoldSeconds) ?? 5.5
+        let longLift = try c.decodeIfPresent(Double.self, forKey: .longPauseFullLiftSeconds) ?? 14.0
+        let partial = try c.decodeIfPresent(Double.self, forKey: .partialLiftPercent) ?? 0.25
+        self.init(
+            id: id,
+            isEnabled: isEnabled,
+            targetTrackIds: targets,
+            sourceTrackIds: sources,
+            duckAmountDb: duckAmount,
+            sensitivityDb: sens,
+            shortPauseHoldSeconds: shortHold,
+            longPauseFullLiftSeconds: longLift,
+            partialLiftPercent: partial
+        )
+    }
+
+    public var clampedDuckAmountDb: Double { max(-30.0, min(-1.0, duckAmountDb)) }
+    public var clampedSensitivityDb: Double { max(-55.0, min(-12.0, sensitivityDb)) }
+    public var clampedShortPauseHoldSeconds: Double { max(1.0, min(15.0, shortPauseHoldSeconds)) }
+    public var clampedLongPauseFullLiftSeconds: Double {
+        max(clampedShortPauseHoldSeconds + 1.0, min(30.0, max(6.0, longPauseFullLiftSeconds)))
+    }
+    public var clampedPartialLiftPercent: Double { max(0.0, min(0.60, partialLiftPercent)) }
+}
+
 public struct TimelineTrack: Identifiable, Hashable {
     public var id: Int
     public var name: String
@@ -263,6 +379,14 @@ public struct TimelineTrack: Identifiable, Hashable {
     public var isLocked: Bool
     /// `nil` = default (attivo solo per clip audio pure senza video), `true` = forzato attivo, `false` = disattivo su tutta la traccia.
     public var generatesCages: Bool?
+    public var channelFormat: AudioTrackChannelFormat
+    public var volumeDb: Double
+    public var voiceIsolation: ClipVoiceIsolation
+
+    public var linearGain: Float {
+        if volumeDb <= -59.5 { return 0.0 }
+        return Float(pow(10.0, volumeDb / 20.0))
+    }
 
     public init(
         id: Int,
@@ -271,7 +395,10 @@ public struct TimelineTrack: Identifiable, Hashable {
         clips: [TimelineClip] = [],
         isEnabled: Bool = true,
         isLocked: Bool = false,
-        generatesCages: Bool? = nil
+        generatesCages: Bool? = nil,
+        channelFormat: AudioTrackChannelFormat = .stereo,
+        volumeDb: Double = 0.0,
+        voiceIsolation: ClipVoiceIsolation = ClipVoiceIsolation()
     ) {
         self.id = id
         self.name = name
@@ -280,6 +407,9 @@ public struct TimelineTrack: Identifiable, Hashable {
         self.isEnabled = isEnabled
         self.isLocked = isLocked
         self.generatesCages = generatesCages
+        self.channelFormat = channelFormat
+        self.volumeDb = max(-60.0, min(12.0, volumeDb))
+        self.voiceIsolation = voiceIsolation
     }
 }
 
@@ -311,11 +441,22 @@ public final class TimelineModel {
 
     public var videoTracks: [TimelineTrack]
     public var audioTracks: [TimelineTrack]
+    public var audioDuckingRules: [AudioDuckingRule] = []
+    public var selectedAudioTrackId: Int? = nil {
+        didSet {
+            if oldValue != selectedAudioTrackId {
+                NotificationCenter.default.post(name: Self.selectionChangedNotification, object: self)
+            }
+        }
+    }
 
     // Multi-selection support (Marquee box selection & multi-select)
     public static let selectionChangedNotification = Notification.Name("TimelineModel.selectionChanged")
     public var selectedClipIds: Set<UUID> = [] {
         didSet {
+            if !selectedClipIds.isEmpty && selectedAudioTrackId != nil {
+                selectedAudioTrackId = nil
+            }
             if oldValue != selectedClipIds {
                 NotificationCenter.default.post(name: Self.selectionChangedNotification, object: self)
             }
@@ -862,6 +1003,122 @@ public final class TimelineModel {
             DebugLogger.shared.log("Traccia A\(id + 1) \(audioTracks[id].isEnabled ? "ATTIVATA 🔊" : "DISATTIVATA 🔇")", level: .info)
         }
         onModelChanged?()
+    }
+
+    // MARK: - Audio Track Settings, Track-Level Voice Isolation & Auto-Ducker
+
+    public func effectiveVoiceIsolation(for clip: TimelineClip, on track: TimelineTrack) -> ClipVoiceIsolation {
+        if clip.voiceIsolation.isActive {
+            return clip.voiceIsolation
+        }
+        if track.voiceIsolation.isActive {
+            return track.voiceIsolation
+        }
+        return ClipVoiceIsolation()
+    }
+
+    public func effectiveVoiceIsolation(for clip: TimelineClip) -> ClipVoiceIsolation {
+        if clip.voiceIsolation.isActive {
+            return clip.voiceIsolation
+        }
+        if clip.trackIndex >= 0 && clip.trackIndex < audioTracks.count,
+           audioTracks[clip.trackIndex].clips.contains(where: { $0.id == clip.id }) {
+            return effectiveVoiceIsolation(for: clip, on: audioTracks[clip.trackIndex])
+        }
+        for track in audioTracks {
+            if track.clips.contains(where: { $0.id == clip.id }) {
+                return effectiveVoiceIsolation(for: clip, on: track)
+            }
+        }
+        return ClipVoiceIsolation()
+    }
+
+    @discardableResult
+    public func setAudioTrackChannelFormat(trackId: Int, format: AudioTrackChannelFormat) -> Bool {
+        guard let idx = audioTracks.firstIndex(where: { $0.id == trackId }) else { return false }
+        guard audioTracks[idx].channelFormat != format else { return false }
+        audioTracks[idx].channelFormat = format
+        onModelChanged?()
+        return true
+    }
+
+    @discardableResult
+    public func setAudioTrackVolumeDb(trackId: Int, volumeDb: Double) -> Bool {
+        guard let idx = audioTracks.firstIndex(where: { $0.id == trackId }) else { return false }
+        let clamped = max(-60.0, min(12.0, volumeDb))
+        guard abs(audioTracks[idx].volumeDb - clamped) > 0.01 else { return false }
+        audioTracks[idx].volumeDb = clamped
+        onModelChanged?()
+        return true
+    }
+
+    @discardableResult
+    public func setAudioTrackVoiceIsolation(
+        trackId: Int,
+        isEnabled: Bool? = nil,
+        engine: VoiceIsolationEngineMode? = nil,
+        intensity: Double? = nil
+    ) -> Bool {
+        guard let idx = audioTracks.firstIndex(where: { $0.id == trackId }) else { return false }
+        var vi = audioTracks[idx].voiceIsolation
+        if let e = isEnabled { vi.isEnabled = e }
+        if let eng = engine { vi.engine = eng }
+        if let intVal = intensity { vi.intensity = max(0.0, min(1.0, intVal)) }
+        guard vi != audioTracks[idx].voiceIsolation else { return false }
+        audioTracks[idx].voiceIsolation = vi
+        onModelChanged?()
+        return true
+    }
+
+    public func duckingRule(forTargetTrackId trackId: Int) -> AudioDuckingRule? {
+        audioDuckingRules.first { $0.targetTrackIds.contains(trackId) }
+    }
+
+    public func activeDuckingRule(forTargetTrackId trackId: Int) -> AudioDuckingRule? {
+        audioDuckingRules.first { $0.isEnabled && $0.targetTrackIds.contains(trackId) && !$0.sourceTrackIds.isEmpty }
+    }
+
+    public func isSourceTrackInAnyActiveDucker(trackId: Int) -> Bool {
+        audioDuckingRules.contains { $0.isEnabled && $0.sourceTrackIds.contains(trackId) }
+    }
+
+    public func upsertDuckingRule(_ rawRule: AudioDuckingRule) {
+        let normTargets = Array(Set(rawRule.targetTrackIds)).sorted()
+        let normSources = Array(Set(rawRule.sourceTrackIds).subtracting(normTargets)).sorted()
+        guard !normTargets.isEmpty else {
+            audioDuckingRules.removeAll { $0.id == rawRule.id }
+            onModelChanged?()
+            return
+        }
+        var rule = rawRule
+        rule.targetTrackIds = normTargets
+        rule.sourceTrackIds = normSources
+        rule.duckAmountDb = rawRule.clampedDuckAmountDb
+        rule.sensitivityDb = rawRule.clampedSensitivityDb
+        rule.shortPauseHoldSeconds = rawRule.clampedShortPauseHoldSeconds
+        rule.longPauseFullLiftSeconds = rawRule.clampedLongPauseFullLiftSeconds
+        rule.partialLiftPercent = rawRule.clampedPartialLiftPercent
+
+        let targetSet = Set(normTargets)
+        // Ensure a target track belongs to at most one ducking rule
+        audioDuckingRules = audioDuckingRules.compactMap { existing in
+            if existing.id == rule.id { return nil }
+            let remainingTargets = existing.targetTrackIds.filter { !targetSet.contains($0) }
+            if remainingTargets.isEmpty { return nil }
+            var updated = existing
+            updated.targetTrackIds = remainingTargets
+            return updated
+        }
+        audioDuckingRules.append(rule)
+        onModelChanged?()
+    }
+
+    public func removeDuckingRule(id: UUID) {
+        let before = audioDuckingRules.count
+        audioDuckingRules.removeAll { $0.id == id }
+        if audioDuckingRules.count != before {
+            onModelChanged?()
+        }
     }
 
     // MARK: - Selection Follows Playhead (Resolve Style)
@@ -9717,6 +9974,7 @@ public final class TimelineModel {
             return t
         }
         copy.audioTracks = base.audioTracks
+        copy.audioDuckingRules = base.audioDuckingRules
         return copy
     }
 

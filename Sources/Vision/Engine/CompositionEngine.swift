@@ -5,6 +5,67 @@ import CoreImage
 import AppKit
 import Metal
 import ImageIO
+import MediaToolbox
+
+/// Stateless `MTAudioProcessingTap` that averages all channels into centered Mono so single-channel lapels play in both ears.
+private enum AudioMonoDownmixTap {
+    static func makeTap() -> MTAudioProcessingTap? {
+        var callbacks = MTAudioProcessingTapCallbacks(
+            version: kMTAudioProcessingTapCallbacksVersion_0,
+            clientInfo: nil,
+            init: { _, _, _ in },
+            finalize: { _ in },
+            prepare: { _, _, _ in },
+            unprepare: { _ in },
+            process: { tap, numberFrames, _, bufferListInOut, numberFramesOut, flagsOut in
+                let status = MTAudioProcessingTapGetSourceAudio(tap, numberFrames, bufferListInOut, flagsOut, nil, numberFramesOut)
+                guard status == noErr else { return }
+                let frames = Int(numberFramesOut.pointee)
+                guard frames > 0 else { return }
+                let abl = UnsafeMutableAudioBufferListPointer(bufferListInOut)
+                guard !abl.isEmpty else { return }
+
+                if abl.count >= 2 {
+                    // Non-interleaved (planar) Float32 buffers
+                    let chCount = abl.count
+                    let inv = Float(1.0 / Double(chCount))
+                    var ptrs: [UnsafeMutablePointer<Float>] = []
+                    ptrs.reserveCapacity(chCount)
+                    for i in 0..<chCount {
+                        if let data = abl[i].mData {
+                            ptrs.append(data.assumingMemoryBound(to: Float.self))
+                        }
+                    }
+                    guard ptrs.count >= 2 else { return }
+                    let pInv = Float(1.0 / Double(ptrs.count))
+                    _ = inv
+                    for f in 0..<frames {
+                        var sum: Float = 0
+                        for p in ptrs { sum += p[f] }
+                        let avg = sum * pInv
+                        for p in ptrs { p[f] = avg }
+                    }
+                } else if let buf = abl.first, buf.mNumberChannels >= 2, let data = buf.mData {
+                    // Interleaved Float32 buffer
+                    let chCount = Int(buf.mNumberChannels)
+                    let inv = Float(1.0 / Double(chCount))
+                    let samples = data.assumingMemoryBound(to: Float.self)
+                    for f in 0..<frames {
+                        let base = f * chCount
+                        var sum: Float = 0
+                        for c in 0..<chCount { sum += samples[base + c] }
+                        let avg = sum * inv
+                        for c in 0..<chCount { samples[base + c] = avg }
+                    }
+                }
+            }
+        )
+        var tap: MTAudioProcessingTap?
+        let err = MTAudioProcessingTapCreate(kCFAllocatorDefault, &callbacks, kMTAudioProcessingTapCreationFlag_PostEffects, &tap)
+        guard err == noErr else { return nil }
+        return tap
+    }
+}
 
 public enum CompositionRenderMode: Sendable {
     case livePlayback
@@ -1067,6 +1128,9 @@ public final class CompositionEngine {
             guard track.isEnabled else { continue }
             guard !track.clips.isEmpty else { continue }
 
+            let trackGain = track.linearGain
+            let duckEnvelope = AudioDuckerEngine.shared.cachedEnvelope(for: model, targetTrackId: track.id)
+
             var trackAudioChannels: [AVMutableCompositionTrack] = []
             var isolatedAudioTracks: [AVMutableCompositionTrack] = []
             var spilloverAudioTracks: [AVMutableCompositionTrack] = []
@@ -1132,16 +1196,16 @@ public final class CompositionEngine {
                     DebugLogger.shared.log("Media offline per '\(clip.mediaItem.name)' in A\(track.id + 1)", level: .warning)
                     continue
                 }
-                let clipGain = clip.linearGain
+                let clipGain = clip.linearGain * trackGain
                 let clipFadeIn = clip.fadeInSeconds
                 let clipFadeOut = clip.fadeOutSeconds
                 do {
                     let metadata = try await getMetadata(for: effURL)
-                    let vi = clip.voiceIsolation
+                    let vi = model.effectiveVoiceIsolation(for: clip, on: track)
                     var handledWithVoiceIsolation = false
 
                     if vi.isActive {
-                        if let stem = VoiceIsolationEngine.shared.cachedStem(for: clip),
+                        if let stem = VoiceIsolationEngine.shared.cachedStem(for: clip, effectiveVI: vi),
                            fileExistsCached(stem.fileURL) {
                             let mix = Float(vi.clampedIntensity)
                             do {
@@ -1223,8 +1287,6 @@ public final class CompositionEngine {
                             } catch {
                                 DebugLogger.shared.log("Fallback audio originale per stem VI '\(clip.mediaItem.name)': \(error)", level: .warning)
                             }
-                        } else if case .livePlayback = renderMode {
-                            VoiceIsolationEngine.shared.ensureProcessed(for: clip)
                         }
                     }
 
@@ -1244,9 +1306,72 @@ public final class CompositionEngine {
 
             for chTrack in trackAudioChannels + isolatedAudioTracks + spilloverAudioTracks {
                 let inputParam = AVMutableAudioMixInputParameters(track: chTrack)
+                if track.channelFormat == .mono, let monoTap = AudioMonoDownmixTap.makeTap() {
+                    inputParam.audioTapProcessor = monoTap
+                }
                 let segs = (audioSegmentsByTrackID[chTrack.trackID] ?? []).sorted { CMTimeCompare($0.start, $1.start) < 0 }
                 if segs.isEmpty {
-                    inputParam.setVolume(1.0, at: .zero)
+                    inputParam.setVolume(trackGain, at: .zero)
+                } else if let env = duckEnvelope, !env.points.isEmpty {
+                    let minStepSec = 1.0 / 600.0
+                    for seg in segs {
+                        let startSec = CMTimeGetSeconds(seg.start)
+                        let durSec = CMTimeGetSeconds(seg.duration)
+                        guard durSec > 0.01 else { continue }
+                        let endSec = startSec + durSec
+                        let fadeInSec = min(max(0.0, seg.fadeIn), durSec)
+                        let fadeOutSec = min(max(0.0, seg.fadeOut), max(0.0, durSec - fadeInSec))
+                        let baseGain = max(0.0, seg.gain)
+
+                        var ts: [Double] = [startSec, endSec]
+                        if fadeInSec > 0.005 { ts.append(startSec + fadeInSec) }
+                        if fadeOutSec > 0.005 { ts.append(endSec - fadeOutSec) }
+                        for pt in env.points where pt.timeSec > startSec + minStepSec && pt.timeSec < endSec - minStepSec {
+                            ts.append(pt.timeSec)
+                        }
+                        ts.sort()
+                        var dedup: [Double] = []
+                        dedup.reserveCapacity(ts.count)
+                        for t in ts {
+                            if let last = dedup.last, t - last < minStepSec * 2.0 { continue }
+                            dedup.append(t)
+                        }
+                        if dedup.count < 2 {
+                            inputParam.setVolume(baseGain * env.linearGain(at: startSec), at: seg.start)
+                            continue
+                        }
+
+                        func fadeFactor(at t: Double) -> Float {
+                            var f: Double = 1.0
+                            let local = t - startSec
+                            if fadeInSec > 0.005 && local < fadeInSec {
+                                f = min(f, max(0.0, local / fadeInSec))
+                            }
+                            let rem = endSec - t
+                            if fadeOutSec > 0.005 && rem < fadeOutSec {
+                                f = min(f, max(0.0, rem / fadeOutSec))
+                            }
+                            return Float(f)
+                        }
+
+                        for i in 0..<(dedup.count - 1) {
+                            let t0 = dedup[i]
+                            let t1 = dedup[i + 1]
+                            let dt = t1 - t0
+                            guard dt >= minStepSec else { continue }
+                            let g0 = baseGain * fadeFactor(at: t0) * env.linearGain(at: t0)
+                            let g1 = baseGain * fadeFactor(at: t1) * env.linearGain(at: t1)
+                            let cmStart = CMTime(seconds: t0, preferredTimescale: 600)
+                            let cmDur = CMTime(seconds: max(minStepSec, dt - (i == dedup.count - 2 ? minStepSec : 0.0)), preferredTimescale: 600)
+                            if CMTimeGetSeconds(cmDur) >= minStepSec {
+                                inputParam.setVolumeRamp(
+                                    fromStartVolume: g0,
+                                    toEndVolume: g1,
+                                    timeRange: CMTimeRange(start: cmStart, duration: cmDur)
+                                )
+                            }
+                        }
+                    }
                 } else {
                     let oneTick = CMTime(value: 1, timescale: 600)
                     for seg in segs {

@@ -510,7 +510,15 @@ public final class FCPXMLExporter {
                     let aAssetTCStr = formatRationalSeconds(aInfo.startTC, fps: aInfo.itemFps)
                     let aAssetDurStr = formatRationalSeconds(aInfo.itemDur, fps: aInfo.itemFps)
                     let srcCh = node.linkedAudioSrcCh
-                    let adjVol = adjustVolumeXML(for: linkedA, fps: seqFps, indent: "                                                ")
+                    let aTrackVol = timeline.audioTracks.first?.volumeDb ?? 0.0
+                    let aDuckEnv = AudioDuckerEngine.shared.cachedEnvelope(for: timeline, targetTrackId: 0)
+                    let adjVol = adjustVolumeXML(
+                        for: linkedA,
+                        trackVolumeDb: aTrackVol,
+                        duckEnvelope: aDuckEnv,
+                        fps: seqFps,
+                        indent: "                                                "
+                    )
                     let aTimeMap = (linkedA.speed > 0 && abs(linkedA.speed - 1.0) > 0.001)
                         ? speedTimeMapXML(
                             sourceStartSec: aLocalStartSec,
@@ -531,6 +539,7 @@ public final class FCPXMLExporter {
 
                 innerXML += renderConnectedChildren(
                     node.connected,
+                    timeline: timeline,
                     parentTimelineStart: node.timelineStartSec,
                     parentLocalStart: node.localStartSec,
                     seqFps: seqFps,
@@ -545,6 +554,7 @@ public final class FCPXMLExporter {
             } else {
                 let childXML = renderConnectedChildren(
                     node.connected,
+                    timeline: timeline,
                     parentTimelineStart: node.timelineStartSec,
                     parentLocalStart: node.localStartSec,
                     seqFps: seqFps,
@@ -592,6 +602,7 @@ public final class FCPXMLExporter {
 
     private static func renderConnectedChildren(
         _ entries: [ConnectedEntry],
+        timeline: TimelineModel,
         parentTimelineStart: Double,
         parentLocalStart: Double,
         seqFps: Double,
@@ -624,7 +635,9 @@ public final class FCPXMLExporter {
                 let srcCh = entry.srcChSpec
                 let roleAttr = entry.role.map { " role=\"\(xmlEscape($0))\"" } ?? ""
                 nested += "\(indent)    <audio ref=\"\(info.assetId)\" offset=\"\(assetTCStr)\" start=\"\(assetTCStr)\" duration=\"\(assetDurStr)\" srcCh=\"\(srcCh)\"\(roleAttr)/>\n"
-                nested += adjustVolumeXML(for: clip, fps: seqFps, indent: indent + "    ")
+                let trVol = timeline.audioTracks.first(where: { $0.id == clip.trackIndex })?.volumeDb ?? 0.0
+                let duckEnv = AudioDuckerEngine.shared.cachedEnvelope(for: timeline, targetTrackId: clip.trackIndex)
+                nested += adjustVolumeXML(for: clip, trackVolumeDb: trVol, duckEnvelope: duckEnv, fps: seqFps, indent: indent + "    ")
             }
 
             if clip.speed > 0 && abs(clip.speed - 1.0) > 0.001 {
@@ -689,16 +702,46 @@ public final class FCPXMLExporter {
         return out
     }
 
-    private static func adjustVolumeXML(for clip: TimelineClip, fps: Double, indent: String) -> String {
-        let hasVol = abs(clip.volumeDb) > 0.01
+    private static func adjustVolumeXML(
+        for clip: TimelineClip,
+        trackVolumeDb: Double = 0.0,
+        duckEnvelope: AudioDuckingEnvelope? = nil,
+        fps: Double,
+        indent: String
+    ) -> String {
+        let totalDb = clip.volumeDb + trackVolumeDb
+        let hasVol = abs(totalDb) > 0.01
         let hasIn = clip.fadeInSeconds > 0.005
         let hasOut = clip.fadeOutSeconds > 0.005
-        guard hasVol || hasIn || hasOut else { return "" }
-        let amountStr = String(format: "%.2fdB", clip.volumeDb)
-        if !hasIn && !hasOut {
+        let tlStart = CMTimeGetSeconds(clip.timelineStart)
+        let tlEnd = tlStart + CMTimeGetSeconds(clip.duration)
+        let duckPoints = duckEnvelope?.points.filter { $0.timeSec >= tlStart - 0.1 && $0.timeSec <= tlEnd + 0.1 } ?? []
+        let hasDuck = duckPoints.count >= 2 && duckPoints.contains(where: { abs($0.gainDb) > 0.1 })
+
+        guard hasVol || hasIn || hasOut || hasDuck else { return "" }
+        let amountStr = String(format: "%.2fdB", totalDb)
+        if !hasIn && !hasOut && !hasDuck {
             return "\(indent)<adjust-volume amount=\"\(amountStr)\"/>\n"
         }
         var out = "\(indent)<adjust-volume amount=\"\(amountStr)\">\n"
+        if hasDuck, let env = duckEnvelope {
+            let srcStart = max(0.0, CMTimeGetSeconds(clip.sourceIn))
+            let speed = clip.speed > 0.0 ? clip.speed : 1.0
+            out += "\(indent)    <param name=\"amount\" key=\"9999/999166631/999166633/2/100\" value=\"\(amountStr)\">\n"
+            out += "\(indent)        <keyframeAnimation>\n"
+            var ts: [Double] = [tlStart, tlEnd]
+            for pt in duckPoints where pt.timeSec > tlStart + 0.02 && pt.timeSec < tlEnd - 0.02 {
+                ts.append(pt.timeSec)
+            }
+            for t in ts.sorted() {
+                let localSrc = srcStart + (t - tlStart) * speed
+                let tStr = formatRationalSeconds(localSrc, fps: fps)
+                let dbVal = totalDb + env.gainDb(at: t)
+                out += "\(indent)            <keyframe time=\"\(tStr)\" value=\"\(String(format: "%.2fdB", dbVal))\"/>\n"
+            }
+            out += "\(indent)        </keyframeAnimation>\n"
+            out += "\(indent)    </param>\n"
+        }
         if hasIn {
             let inStr = formatRationalSeconds(clip.fadeInSeconds, fps: fps)
             out += "\(indent)    <fadeIn type=\"linear\" duration=\"\(inStr)\"/>\n"

@@ -90,7 +90,23 @@ public final class VideoExportEngine: @unchecked Sendable {
                     jobIndex: 0,
                     jobCount: jobs.count,
                     jobLabel: jobs.first?.label ?? "Audio",
-                    jobProgress: viProgress * 0.15,
+                    jobProgress: viProgress * 0.12,
+                    overallProgress: 0.0,
+                    currentFPS: 0.0,
+                    elapsedSeconds: CFAbsoluteTimeGetCurrent() - batchStart,
+                    etaSeconds: nil,
+                    statusText: statusText
+                ))
+            }
+            if isCancelled() || Task.isCancelled {
+                throw VideoExportError.cancelled
+            }
+            try await AudioDuckerEngine.shared.prepareCacheForExport(timeline: timeline) { dkProgress, statusText in
+                progressHandler(VideoExportProgress(
+                    jobIndex: 0,
+                    jobCount: jobs.count,
+                    jobLabel: jobs.first?.label ?? "Audio",
+                    jobProgress: 0.12 + dkProgress * 0.05,
                     overallProgress: 0.0,
                     currentFPS: 0.0,
                     elapsedSeconds: CFAbsoluteTimeGetCurrent() - batchStart,

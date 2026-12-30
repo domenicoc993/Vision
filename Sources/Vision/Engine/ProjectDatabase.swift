@@ -282,6 +282,9 @@ public struct TimelineTrackData: Codable {
     public var isEnabled: Bool
     public var isLocked: Bool
     public var generatesCages: Bool?
+    public var channelFormat: AudioTrackChannelFormat?
+    public var volumeDb: Double?
+    public var voiceIsolation: ClipVoiceIsolation?
 
     public init(track: TimelineTrack) {
         self.id = track.id
@@ -291,6 +294,9 @@ public struct TimelineTrackData: Codable {
         self.isEnabled = track.isEnabled
         self.isLocked = track.isLocked
         self.generatesCages = track.generatesCages
+        self.channelFormat = track.channelFormat == .stereo ? nil : track.channelFormat
+        self.volumeDb = abs(track.volumeDb) > 0.01 ? track.volumeDb : nil
+        self.voiceIsolation = track.voiceIsolation.isEnabled ? track.voiceIsolation : nil
     }
 
     public func toTrack(mediaItems: [UUID: MediaItem]) -> TimelineTrack {
@@ -303,7 +309,10 @@ public struct TimelineTrackData: Codable {
             clips: restoredClips,
             isEnabled: isEnabled,
             isLocked: isLocked,
-            generatesCages: generatesCages
+            generatesCages: generatesCages,
+            channelFormat: channelFormat ?? .stereo,
+            volumeDb: volumeDb ?? 0.0,
+            voiceIsolation: voiceIsolation ?? ClipVoiceIsolation()
         )
     }
 }
@@ -336,6 +345,7 @@ public struct TimelineModelData: Codable {
     public var secondaryDefaultScaling: ClipScalingMode?
     public var hybridViewerMode: HybridViewerMode?
     public var activeEditingSlot: TimelineResolutionSlot?
+    public var audioDuckingRules: [AudioDuckingRule]?
 
     public init(model: TimelineModel) {
         self.id = model.id
@@ -374,6 +384,7 @@ public struct TimelineModelData: Codable {
         self.secondaryDefaultScaling = (model.isHybridMode || model.secondaryDefaultScaling != .fill) ? model.secondaryDefaultScaling : nil
         self.hybridViewerMode = (model.isHybridMode && model.hybridViewerMode != .primary) ? model.hybridViewerMode : nil
         self.activeEditingSlot = (model.isHybridMode && model.activeEditingSlot != .primary) ? model.activeEditingSlot : nil
+        self.audioDuckingRules = model.audioDuckingRules.isEmpty ? nil : model.audioDuckingRules
     }
 
     public func toModel(mediaItems: [UUID: MediaItem]) -> TimelineModel {
@@ -402,6 +413,7 @@ public struct TimelineModelData: Codable {
         model.linkedAISelectionId = linkedAISelectionId
         model.videoTracks = videoTracks.map { $0.toTrack(mediaItems: mediaItems) }
         model.audioTracks = audioTracks.map { $0.toTrack(mediaItems: mediaItems) }
+        model.audioDuckingRules = audioDuckingRules ?? []
         if isSel {
             model.videoTracks = Array(model.videoTracks.prefix(1))
             model.audioTracks = Array(model.audioTracks.prefix(1))

@@ -113,7 +113,10 @@ public final class VoiceIsolationEngine: @unchecked Sendable {
 
     /// Ricerca sincrona veloce dello stem `.caf` già pronto su disco che copra l'intera porzione `[sourceIn, sourceOut]` della clip.
     public func cachedStem(for clip: TimelineClip) -> CachedVoiceIsolationStem? {
-        let vi = clip.voiceIsolation
+        cachedStem(for: clip, effectiveVI: clip.voiceIsolation)
+    }
+
+    public func cachedStem(for clip: TimelineClip, effectiveVI vi: ClipVoiceIsolation) -> CachedVoiceIsolationStem? {
         guard vi.isEnabled else { return nil }
         let url = sourceAudioURL(for: clip)
         guard let fp = sourceFingerprint(for: url) else { return nil }
@@ -124,10 +127,13 @@ public final class VoiceIsolationEngine: @unchecked Sendable {
 
     /// Stato live della clip per Inspector e badge Timeline.
     public func clipState(for clip: TimelineClip) -> VoiceIsolationClipState {
-        let vi = clip.voiceIsolation
+        clipState(for: clip, effectiveVI: clip.voiceIsolation)
+    }
+
+    public func clipState(for clip: TimelineClip, effectiveVI vi: ClipVoiceIsolation) -> VoiceIsolationClipState {
         guard vi.isEnabled else { return .idle }
 
-        if let ready = cachedStem(for: clip) {
+        if let ready = cachedStem(for: clip, effectiveVI: vi) {
             return .ready(cacheURL: ready.fileURL)
         }
 
@@ -175,7 +181,10 @@ public final class VoiceIsolationEngine: @unchecked Sendable {
 
     /// Lookup ultra-leggero in memoria per il badge in timeline (zero `fileExists()` durante lo scroll).
     public func badgeState(for clip: TimelineClip) -> VoiceIsolationClipState {
-        let vi = clip.voiceIsolation
+        badgeState(for: clip, effectiveVI: clip.voiceIsolation)
+    }
+
+    public func badgeState(for clip: TimelineClip, effectiveVI vi: ClipVoiceIsolation) -> VoiceIsolationClipState {
         guard vi.isEnabled else { return .idle }
 
         if let dlProg = modelDownloadProgress, vi.engine == .deepFilterNet3 {
@@ -230,7 +239,10 @@ public final class VoiceIsolationEngine: @unchecked Sendable {
 
     /// Avvia in background la generazione dello stem isolato `.caf` (deduplicata per chiave cache).
     public func ensureProcessed(for clip: TimelineClip, forceRecompute: Bool = false) {
-        let vi = clip.voiceIsolation
+        ensureProcessed(for: clip, effectiveVI: clip.voiceIsolation, forceRecompute: forceRecompute)
+    }
+
+    public func ensureProcessed(for clip: TimelineClip, effectiveVI vi: ClipVoiceIsolation, forceRecompute: Bool = false) {
         guard vi.isActive else { return }
 
         if vi.engine == .appleNeural && !AppleSoundIsolationProcessor.isAvailable {
@@ -248,12 +260,56 @@ public final class VoiceIsolationEngine: @unchecked Sendable {
             return
         }
 
-        let key = makeJobKey(for: clip, sourceURL: url, fingerprint: fp)
+        let key = makeJobKey(for: clip, engine: vi.engine, sourceURL: url, fingerprint: fp)
         if !forceRecompute, findCoveringStem(fingerprint: fp, engine: vi.engine, startSec: max(0.0, CMTimeGetSeconds(clip.sourceIn)), endSec: max(0.0, CMTimeGetSeconds(clip.sourceOut))) != nil {
             return
         }
 
         _ = startOrJoinJob(key: key, sourceURL: url, clipName: clip.mediaItem.name, forceRecompute: forceRecompute)
+    }
+
+    @discardableResult
+    public func ensureProcessedAsync(
+        for clip: TimelineClip,
+        effectiveVI vi: ClipVoiceIsolation,
+        forceRecompute: Bool = false
+    ) async throws -> URL? {
+        guard vi.isActive else { return nil }
+        if vi.engine == .appleNeural && !AppleSoundIsolationProcessor.isAvailable {
+            throw AppleSoundIsolationError.unavailableOnHardware
+        }
+        if vi.engine == .deepFilterNet3 && !DeepFilterNet3ModelManager.shared.isModelInstalled {
+            throw DeepFilterNet3Error.modelMissing
+        }
+        let url = sourceAudioURL(for: clip)
+        guard FileManager.default.fileExists(atPath: url.path),
+              let fp = sourceFingerprint(for: url) else {
+            throw VoiceIsolationEngineError.sourceMissing(clip.mediaItem.name)
+        }
+        let sIn = max(0.0, CMTimeGetSeconds(clip.sourceIn))
+        let sOut = max(sIn, CMTimeGetSeconds(clip.sourceOut))
+        if !forceRecompute, let existing = findCoveringStem(fingerprint: fp, engine: vi.engine, startSec: sIn, endSec: sOut) {
+            return existing.fileURL
+        }
+        let key = makeJobKey(for: clip, engine: vi.engine, sourceURL: url, fingerprint: fp)
+        let task = startOrJoinJob(key: key, sourceURL: url, clipName: clip.mediaItem.name, forceRecompute: forceRecompute)
+        return try await task.value
+    }
+
+    public func missingAudioCacheClips(in timeline: TimelineModel) -> [(clip: TimelineClip, track: TimelineTrack, effectiveVI: ClipVoiceIsolation)] {
+        var missing: [(clip: TimelineClip, track: TimelineTrack, effectiveVI: ClipVoiceIsolation)] = []
+        for track in timeline.audioTracks where track.isEnabled {
+            for clip in track.clips where clip.isEnabled && !clip.isOrphan {
+                let effVI = timeline.effectiveVoiceIsolation(for: clip, on: track)
+                guard effVI.isActive else { continue }
+                let url = sourceAudioURL(for: clip)
+                guard FileManager.default.fileExists(atPath: url.path) else { continue }
+                if cachedStem(for: clip, effectiveVI: effVI) == nil {
+                    missing.append((clip: clip, track: track, effectiveVI: effVI))
+                }
+            }
+        }
+        return missing
     }
 
     public func cancelProcessing(for clip: TimelineClip) {
@@ -264,7 +320,7 @@ public final class VoiceIsolationEngine: @unchecked Sendable {
 
         lock.lock()
         var tasksToCancel: [Task<URL, Error>] = []
-        for (key, task) in activeTasks where key.fingerprint == fp && key.engine == clip.voiceIsolation.engine {
+        for (key, task) in activeTasks where key.fingerprint == fp {
             if Double(key.startMs) / 1000.0 <= sIn + 0.02 && Double(key.endMs) / 1000.0 >= sOut - 0.02 {
                 cancelledKeys.insert(key)
                 tasksToCancel.append(task)
@@ -340,8 +396,9 @@ public final class VoiceIsolationEngine: @unchecked Sendable {
         var seenKeys: Set<JobKey> = []
 
         for track in timeline.audioTracks where track.isEnabled {
-            for clip in track.clips where clip.isEnabled && !clip.isOrphan && clip.voiceIsolation.isActive {
-                let vi = clip.voiceIsolation
+            for clip in track.clips where clip.isEnabled && !clip.isOrphan {
+                let vi = timeline.effectiveVoiceIsolation(for: clip, on: track)
+                guard vi.isActive else { continue }
                 let url = sourceAudioURL(for: clip)
                 guard FileManager.default.fileExists(atPath: url.path) else {
                     throw VoiceIsolationEngineError.sourceMissing(clip.mediaItem.name)
@@ -360,7 +417,7 @@ public final class VoiceIsolationEngine: @unchecked Sendable {
                 if findCoveringStem(fingerprint: fp, engine: vi.engine, startSec: sIn, endSec: sOut) != nil {
                     continue
                 }
-                let key = makeJobKey(for: clip, sourceURL: url, fingerprint: fp)
+                let key = makeJobKey(for: clip, engine: vi.engine, sourceURL: url, fingerprint: fp)
                 if seenKeys.insert(key).inserted {
                     uniqueJobs.append((key, url, clip.mediaItem.name))
                 }
@@ -388,6 +445,75 @@ public final class VoiceIsolationEngine: @unchecked Sendable {
     }
 
     // MARK: - Cache Maintenance
+
+    public func cacheStats(forProjectMediaURLs urls: Set<URL>) -> (projectBytes: Int64, projectCount: Int, totalBytes: Int64, totalCount: Int) {
+        var projectFPs: Set<String> = []
+        for u in urls where FileManager.default.fileExists(atPath: u.path) {
+            if let fp = sourceFingerprint(for: u) {
+                projectFPs.insert(fp)
+            }
+        }
+        var projBytes: Int64 = 0
+        var projCount = 0
+        var totBytes: Int64 = 0
+        var totCount = 0
+        let fm = FileManager.default
+        if let files = try? fm.contentsOfDirectory(
+            at: cacheDirectory,
+            includingPropertiesForKeys: [.fileSizeKey],
+            options: [.skipsHiddenFiles]
+        ) {
+            for f in files where f.pathExtension.lowercased() == "caf" {
+                let sz = Int64((try? f.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
+                totBytes += sz
+                totCount += 1
+                let name = f.deletingPathExtension().lastPathComponent
+                let parts = name.split(separator: "_")
+                if parts.count >= 2 && projectFPs.contains(String(parts[1])) {
+                    projBytes += sz
+                    projCount += 1
+                }
+            }
+        }
+        return (projBytes, projCount, totBytes, totCount)
+    }
+
+    public func clearCache(forProjectMediaURLs urls: Set<URL>) {
+        var projectFPs: Set<String> = []
+        for u in urls where FileManager.default.fileExists(atPath: u.path) {
+            if let fp = sourceFingerprint(for: u) {
+                projectFPs.insert(fp)
+            }
+        }
+        guard !projectFPs.isEmpty else { return }
+
+        lock.lock()
+        var toCancel: [Task<URL, Error>] = []
+        for (key, task) in activeTasks where projectFPs.contains(key.fingerprint) {
+            cancelledKeys.insert(key)
+            toCancel.append(task)
+            activeTasks.removeValue(forKey: key)
+            jobProgress.removeValue(forKey: key)
+        }
+        for bKey in Array(indexedStems.keys) {
+            if let fp = bKey.split(separator: "|").first, projectFPs.contains(String(fp)) {
+                indexedStems.removeValue(forKey: bKey)
+            }
+        }
+        lock.unlock()
+        toCancel.forEach { $0.cancel() }
+
+        let fm = FileManager.default
+        if let files = try? fm.contentsOfDirectory(at: cacheDirectory, includingPropertiesForKeys: nil) {
+            for f in files where f.pathExtension.lowercased() == "caf" {
+                let parts = f.deletingPathExtension().lastPathComponent.split(separator: "_")
+                if parts.count >= 2 && projectFPs.contains(String(parts[1])) {
+                    try? fm.removeItem(at: f)
+                }
+            }
+        }
+        postStateNotification(fingerprint: nil, engine: .appleNeural, stemReady: false)
+    }
 
     public func clearCache() {
         lock.lock()
@@ -782,7 +908,7 @@ public final class VoiceIsolationEngine: @unchecked Sendable {
 
     // MARK: - Cache Indexing & Fingerprinting
 
-    private func makeJobKey(for clip: TimelineClip, sourceURL: URL, fingerprint: String) -> JobKey {
+    private func makeJobKey(for clip: TimelineClip, engine: VoiceIsolationEngineMode, sourceURL: URL, fingerprint: String) -> JobKey {
         let assetDur = max(0.1, CMTimeGetSeconds(clip.mediaItem.duration))
         let srcIn = max(0.0, CMTimeGetSeconds(clip.sourceIn))
         let srcOut = min(assetDur, max(srcIn + 0.05, CMTimeGetSeconds(clip.sourceOut)))
@@ -798,7 +924,7 @@ public final class VoiceIsolationEngine: @unchecked Sendable {
         }
         return JobKey(
             fingerprint: fingerprint,
-            engine: clip.voiceIsolation.engine,
+            engine: engine,
             startMs: Int64((rangeStart * 1000.0).rounded()),
             endMs: Int64((rangeEnd * 1000.0).rounded())
         )

@@ -30,6 +30,8 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner, NSDraggingSou
     public var onRevealInMediaPoolRequested: ((MediaItem) -> Void)?
     public var onRestoreDiscardedClips: ((Set<UUID>) -> Void)?
     public var onSelectionChanged: (() -> Void)?
+    public var onAudioTrackSelected: ((Int?) -> Void)?
+    public var onAudioTrackFormatChanged: ((Int, AudioTrackChannelFormat) -> Void)?
     public var canStartCrossTimelineDragOutAtScreenPoint: ((NSPoint) -> Bool)?
 
     public var selectedAlbumBlockId: String? = nil
@@ -248,6 +250,9 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner, NSDraggingSou
 
     public var widthConstraint: NSLayoutConstraint?
 
+    private var cacheAnimTimer: Timer?
+    private var cacheStripePhase: CGFloat = 0.0
+
     private let playheadContainerLayer = CALayer()
     private let playheadLineLayer = CALayer()
     private let playheadHandleLayer = CALayer()
@@ -293,6 +298,50 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner, NSDraggingSou
             name: TimelineModel.selectionChangedNotification,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(onBackgroundJobsChanged(_:)),
+            name: BackgroundJobsManager.stateChangedNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(onAudioDuckerStateChanged(_:)),
+            name: AudioDuckerEngine.stateChangedNotification,
+            object: nil
+        )
+        syncCacheAnimationTimer()
+    }
+
+    @objc private func onBackgroundJobsChanged(_ notification: Notification) {
+        syncCacheAnimationTimer()
+        needsDisplay = true
+    }
+
+    @objc private func onAudioDuckerStateChanged(_ notification: Notification) {
+        needsDisplay = true
+    }
+
+    private func syncCacheAnimationTimer() {
+        let needsAnim = BackgroundJobsManager.shared.hasAnyCachingAudio
+        if needsAnim && cacheAnimTimer == nil {
+            let t = Timer(timeInterval: 1.0 / 15.0, repeats: true) { [weak self] _ in
+                guard let self = self else { return }
+                if !BackgroundJobsManager.shared.hasAnyCachingAudio {
+                    self.cacheAnimTimer?.invalidate()
+                    self.cacheAnimTimer = nil
+                    self.needsDisplay = true
+                    return
+                }
+                self.cacheStripePhase = (self.cacheStripePhase + 1.8).truncatingRemainder(dividingBy: 18.0)
+                self.needsDisplay = true
+            }
+            RunLoop.main.add(t, forMode: .common)
+            cacheAnimTimer = t
+        } else if !needsAnim && cacheAnimTimer != nil {
+            cacheAnimTimer?.invalidate()
+            cacheAnimTimer = nil
+        }
     }
 
     @objc private func onModelSelectionChanged(_ notification: Notification) {
@@ -305,6 +354,8 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner, NSDraggingSou
     }
 
     deinit {
+        cacheAnimTimer?.invalidate()
+        cacheAnimTimer = nil
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -1387,9 +1438,16 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner, NSDraggingSou
         let effectiveEnabled = isTrackEnabled && clip.isEnabled
 
         // Clip background (selection does NOT alter fill color; custom colorTag overrides priority/default)
+        let effVI = isVideo ? ClipVoiceIsolation() : model.effectiveVoiceIsolation(for: clip)
+        let isAudioCaching: Bool = !isVideo && (
+            BackgroundJobsManager.shared.isClipCaching(clip.id) ||
+            BackgroundJobsManager.shared.isTrackCaching(clip.trackIndex)
+        )
         let baseColor: NSColor
         if isOffline {
             baseColor = NSColor(calibratedRed: 0.65, green: 0.15, blue: 0.15, alpha: 1.0)
+        } else if isAudioCaching {
+            baseColor = NSColor(calibratedRed: 0.56, green: 0.11, blue: 0.13, alpha: 1.0)
         } else if !effectiveEnabled {
             baseColor = NSColor(calibratedWhite: 0.16, alpha: 0.52)
         } else if isTrackLocked {
@@ -1411,9 +1469,65 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner, NSDraggingSou
         ctx.addPath(path)
         ctx.fillPath()
 
+        // Animated diagonal working stripes while audio cache (VI / Ducker) is rendering
+        if isAudioCaching {
+            ctx.saveGState()
+            ctx.addPath(path)
+            ctx.clip()
+            ctx.setStrokeColor(NSColor(calibratedRed: 1.0, green: 0.42, blue: 0.38, alpha: 0.28).cgColor)
+            ctx.setLineWidth(5.0)
+            let stripeStep: CGFloat = 18.0
+            let startSX = max(rect.minX - rect.height, visibleRect.minX - stripeStep * 2)
+            let endSX = min(rect.maxX + rect.height, visibleRect.maxX + stripeStep * 2)
+            let firstIdx = Int(floor((startSX - rect.minX) / stripeStep)) - 1
+            let lastIdx = Int(ceil((endSX - rect.minX) / stripeStep)) + 1
+            var stripePts: [CGPoint] = []
+            for k in firstIdx...lastIdx {
+                let sx = rect.minX + CGFloat(k) * stripeStep + cacheStripePhase
+                stripePts.append(CGPoint(x: sx, y: rect.maxY + 2))
+                stripePts.append(CGPoint(x: sx + rect.height, y: rect.minY - 2))
+            }
+            if !stripePts.isEmpty {
+                ctx.strokeLineSegments(between: stripePts)
+            }
+            ctx.restoreGState()
+        }
+
         // Audio Waveform rendering ONLY when track height >= defaultAudioRowHeight (hides below current default height)
         if !isVideo && effectiveEnabled && !isOffline && trackHeight >= defaultAudioRowHeight - 0.5 {
             drawWaveform(for: clip, displayStart: displayStart, in: rect, ctx: ctx)
+        }
+
+        // Subtle amber Auto-Ducker gain envelope curve on target music clips
+        if !isVideo && effectiveEnabled && !isOffline && !isAudioCaching && w > 18 && height >= 20,
+           let duckEnv = AudioDuckerEngine.shared.cachedEnvelope(for: model, targetTrackId: clip.trackIndex),
+           !duckEnv.points.isEmpty {
+            let clipEndSec = startSec + durSec
+            let minVisSec = max(startSec, Double(visibleRect.minX - headerWidth) / max(0.01, pixelsPerSecond))
+            let maxVisSec = min(clipEndSec, Double(visibleRect.maxX - headerWidth) / max(0.01, pixelsPerSecond))
+            if maxVisSec > minVisSec {
+                func envY(_ db: Double) -> CGFloat {
+                    let norm = max(0.0, min(1.0, -db / 30.0))
+                    return rect.minY + 4.0 + CGFloat(norm) * max(2.0, rect.height - 8.0)
+                }
+                let envPath = CGMutablePath()
+                let x0 = headerWidth + CGFloat(minVisSec * pixelsPerSecond)
+                envPath.move(to: CGPoint(x: x0, y: envY(duckEnv.gainDb(at: minVisSec))))
+                for pt in duckEnv.points where pt.timeSec > minVisSec && pt.timeSec < maxVisSec {
+                    let px = headerWidth + CGFloat(pt.timeSec * pixelsPerSecond)
+                    envPath.addLine(to: CGPoint(x: px, y: envY(pt.gainDb)))
+                }
+                let x1 = headerWidth + CGFloat(maxVisSec * pixelsPerSecond)
+                envPath.addLine(to: CGPoint(x: x1, y: envY(duckEnv.gainDb(at: maxVisSec))))
+                ctx.saveGState()
+                ctx.addPath(path)
+                ctx.clip()
+                ctx.setStrokeColor(NSColor(calibratedRed: 1.0, green: 0.72, blue: 0.22, alpha: 0.85).cgColor)
+                ctx.setLineWidth(1.5)
+                ctx.addPath(envPath)
+                ctx.strokePath()
+                ctx.restoreGState()
+            }
         }
 
         // Audio & Video Fade In / Fade Out visual overlays & corner handles (timeline-only)
@@ -1658,8 +1772,20 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner, NSDraggingSou
             }
         }
 
-        if !isVideo && clip.voiceIsolation.isActive && w > 40 {
-            let viState = VoiceIsolationEngine.shared.badgeState(for: clip)
+        if isAudioCaching && w > 42 {
+            let cText = "CACHE…"
+            let cSize = (cText as NSString).size(withAttributes: Self.badgeWhiteAttrs)
+            if badgeX - (cSize.width + 6) > x + 4 {
+                badgeX -= (cSize.width + 6)
+                let badgeRect = CGRect(x: badgeX, y: y + 2, width: cSize.width + 6, height: 12)
+                ctx.setFillColor(NSColor.systemRed.withAlphaComponent(0.95).cgColor)
+                ctx.addPath(CGPath(roundedRect: badgeRect, cornerWidth: 2, cornerHeight: 2, transform: nil))
+                ctx.fillPath()
+                (cText as NSString).draw(at: CGPoint(x: badgeX + 3, y: y + 2), withAttributes: Self.badgeWhiteAttrs)
+                badgeX -= 3
+            }
+        } else if !isVideo && effVI.isActive && w > 40 {
+            let viState = VoiceIsolationEngine.shared.badgeState(for: clip, effectiveVI: effVI)
             let viText: String
             let viBg: CGColor
             switch viState {
@@ -1670,7 +1796,7 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner, NSDraggingSou
                 viText = "VI!"
                 viBg = NSColor.systemRed.withAlphaComponent(0.88).cgColor
             case .ready, .idle:
-                viText = clip.voiceIsolation.engine.badgeText
+                viText = effVI.engine.badgeText
                 viBg = NSColor(calibratedRed: 0.08, green: 0.62, blue: 0.74, alpha: 0.92).cgColor
             }
             let vSize = (viText as NSString).size(withAttributes: Self.badgeWhiteAttrs)
@@ -2272,7 +2398,17 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner, NSDraggingSou
         for track in model.audioTracks {
             let trackH = heightForAudioTrack(track.id)
             let trackY = yForAudioTrack(track.id, sepY: sepY)
-            drawTrackHeaderItem(name: track.name, isVideo: false, isLocked: track.isLocked, isEnabled: track.isEnabled, originX: originX, y: trackY, height: trackH, ctx: ctx)
+            drawTrackHeaderItem(
+                name: track.name,
+                isVideo: false,
+                isLocked: track.isLocked,
+                isEnabled: track.isEnabled,
+                originX: originX,
+                y: trackY,
+                height: trackH,
+                ctx: ctx,
+                audioTrack: track
+            )
         }
 
         // Divisore centrale visibile anche nella colonna header (tra Video e Audio)
@@ -2295,7 +2431,25 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner, NSDraggingSou
     private static let muteActiveIcon = Lucide.image(.letterM, size: 13, color: .systemRed)
     private static let muteInactiveIcon = Lucide.image(.letterM, size: 13, color: NSColor(calibratedWhite: 0.45, alpha: 1.0))
 
-    private func drawTrackHeaderItem(name: String, isVideo: Bool, isLocked: Bool, isEnabled: Bool, originX: CGFloat, y: CGFloat, height: CGFloat, ctx: CGContext) {
+    private func drawTrackHeaderItem(
+        name: String,
+        isVideo: Bool,
+        isLocked: Bool,
+        isEnabled: Bool,
+        originX: CGFloat,
+        y: CGFloat,
+        height: CGFloat,
+        ctx: CGContext,
+        audioTrack: TimelineTrack? = nil
+    ) {
+        let isAudioSelected = (!isVideo && audioTrack != nil && model.selectedAudioTrackId == audioTrack?.id)
+        if isAudioSelected {
+            ctx.setFillColor(NSColor.systemCyan.withAlphaComponent(0.14).cgColor)
+            ctx.fill(CGRect(x: originX, y: y, width: headerWidth, height: height))
+            ctx.setFillColor(NSColor.systemCyan.cgColor)
+            ctx.fill(CGRect(x: originX, y: y, width: 3.0, height: height))
+        }
+
         let borderY = isVideo ? y : (y + height)
         ctx.setStrokeColor(NSColor(calibratedWhite: 0.18, alpha: 1.0).cgColor)
         ctx.setLineWidth(1.0)
@@ -2304,23 +2458,66 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner, NSDraggingSou
             CGPoint(x: originX + headerWidth, y: borderY)
         ])
 
-        (name as NSString).draw(at: CGPoint(x: originX + 8, y: y + (height - 14) / 2), withAttributes: Self.trackHeaderNameAttrs)
+        let nameY = (!isVideo && height >= 36) ? (y + 5) : (y + (height - 14) / 2)
+        (name as NSString).draw(at: CGPoint(x: originX + 8, y: nameY), withAttributes: Self.trackHeaderNameAttrs)
 
         if !model.isSelection {
             let lockImg = isLocked ? Self.lockActiveIcon : Self.lockInactiveIcon
-            let lockRect = NSRect(x: originX + 42, y: y + (height - 13) / 2, width: 13, height: 13)
+            let lockRect = NSRect(x: originX + 42, y: nameY + 1, width: 13, height: 13)
             lockImg.draw(in: lockRect, from: .zero, operation: .sourceOver, fraction: 1.0, respectFlipped: true, hints: nil)
         }
 
         if isVideo {
             let eyeImg = isEnabled ? Self.eyeActiveIcon : Self.eyeInactiveIcon
-            let eyeRect = NSRect(x: originX + 74, y: y + (height - 14) / 2, width: 14, height: 14)
+            let eyeRect = NSRect(x: originX + 74, y: nameY, width: 14, height: 14)
             eyeImg.draw(in: eyeRect, from: .zero, operation: .sourceOver, fraction: 1.0, respectFlipped: true, hints: nil)
         } else {
             // Audio track: M letter icon — red when muted (!isEnabled), greyed out otherwise
             let muteImg = isEnabled ? Self.muteInactiveIcon : Self.muteActiveIcon
-            let muteRect = NSRect(x: originX + 74, y: y + (height - 13) / 2, width: 13, height: 13)
+            let muteRect = NSRect(x: originX + 74, y: nameY + 1, width: 13, height: 13)
             muteImg.draw(in: muteRect, from: .zero, operation: .sourceOver, fraction: 1.0, respectFlipped: true, hints: nil)
+
+            // Compact bottom metadata pills: channel format + VI / DK / SC
+            if let tr = audioTrack, height >= 36 {
+                var px = originX + 8
+                let py = y + height - 15
+                let fmtAttrs: [NSAttributedString.Key: Any] = [
+                    .font: VisionFont.tabular(size: 8.5, weight: .semibold),
+                    .foregroundColor: NSColor(calibratedWhite: 0.72, alpha: 1.0)
+                ]
+                let fmtStr = tr.channelFormat.shortTag
+                let fmtSize = (fmtStr as NSString).size(withAttributes: fmtAttrs)
+                let fmtRect = CGRect(x: px, y: py, width: fmtSize.width + 6, height: 12)
+                ctx.setFillColor(NSColor(calibratedWhite: 0.14, alpha: 1.0).cgColor)
+                ctx.addPath(CGPath(roundedRect: fmtRect, cornerWidth: 2, cornerHeight: 2, transform: nil))
+                ctx.fillPath()
+                (fmtStr as NSString).draw(at: CGPoint(x: px + 3, y: py + 0.5), withAttributes: fmtAttrs)
+                px += fmtRect.width + 3
+
+                func drawTinyPill(_ txt: String, bg: NSColor) {
+                    let attrs: [NSAttributedString.Key: Any] = [
+                        .font: VisionFont.tabular(size: 8.0, weight: .bold),
+                        .foregroundColor: NSColor.black
+                    ]
+                    let s = (txt as NSString).size(withAttributes: attrs)
+                    guard px + s.width + 6 <= originX + headerWidth - 4 else { return }
+                    let r = CGRect(x: px, y: py, width: s.width + 6, height: 12)
+                    ctx.setFillColor(bg.cgColor)
+                    ctx.addPath(CGPath(roundedRect: r, cornerWidth: 2, cornerHeight: 2, transform: nil))
+                    ctx.fillPath()
+                    (txt as NSString).draw(at: CGPoint(x: px + 3, y: py + 1), withAttributes: attrs)
+                    px += r.width + 3
+                }
+
+                if tr.voiceIsolation.isActive {
+                    drawTinyPill("VI", bg: .systemCyan)
+                }
+                if model.activeDuckingRule(forTargetTrackId: tr.id) != nil {
+                    drawTinyPill("DK", bg: BackgroundJobsManager.shared.isTrackCaching(tr.id) ? .systemRed : .systemOrange)
+                } else if model.isSourceTrackInAnyActiveDucker(trackId: tr.id) {
+                    drawTinyPill("SC", bg: .systemTeal)
+                }
+            }
         }
     }
 
@@ -2973,6 +3170,14 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner, NSDraggingSou
                         model.toggleTrackEnabled(id: track.id, isVideo: false)
                         needsDisplay = true
                         notifyModified("Muta/Attiva Traccia A\(track.id + 1)")
+                        return
+                    } else {
+                        // Select the audio track for Inspector (Volume, Track VI, Channel Format, Auto-Ducker)
+                        model.selectedAudioTrackId = track.id
+                        model.selectedClipIds = []
+                        onAudioTrackSelected?(track.id)
+                        onSelectionChanged?()
+                        needsDisplay = true
                         return
                     }
                 }
@@ -4505,6 +4710,31 @@ public final class TimelineCanvasView: NSView, NSViewToolTipOwner, NSDraggingSou
             })
             trackItems.append(.separator)
         }
+        if !model.isSelection, let t = clickedTrack, !t.isVideo {
+            let currentFmt = model.audioTracks.first(where: { $0.id == t.trackId })?.channelFormat ?? .stereo
+            trackItems.append(.action(
+                title: "Ispeziona Traccia A\(t.trackId + 1)",
+                icon: .slidersHorizontal,
+                iconColor: .systemCyan
+            ) { [weak self] in
+                guard let self = self else { return }
+                self.model.selectedAudioTrackId = t.trackId
+                self.model.selectedClipIds = []
+                self.onAudioTrackSelected?(t.trackId)
+                self.onSelectionChanged?()
+                self.needsDisplay = true
+            })
+            let fmtSubmenu: [VisionMenuItem] = AudioTrackChannelFormat.allCases.map { fmt in
+                .action(
+                    title: fmt.displayName,
+                    isSelected: fmt == currentFmt
+                ) { [weak self] in
+                    self?.onAudioTrackFormatChanged?(t.trackId, fmt)
+                }
+            }
+            trackItems.append(.submenu(title: "Formato Canali (A\(t.trackId + 1))", icon: .volume2, items: fmtSubmenu))
+            trackItems.append(.separator)
+        }
         if !model.isSelection, let t = clickedTrack, let trackItem = makeTrackCageMenuItem(isVideo: t.isVideo, trackId: t.trackId) {
             trackItems.append(trackItem)
             trackItems.append(.separator)
@@ -5584,6 +5814,8 @@ public final class TimelineViewController: NSViewController {
     public var onTimelineGridToggleClicked: (() -> Void)?
     public var onRestoreDiscardedClips: ((Set<UUID>) -> Void)?
     public var onSelectionChanged: (() -> Void)?
+    public var onAudioTrackSelected: ((Int?) -> Void)?
+    public var onAudioTrackFormatChanged: ((Int, AudioTrackChannelFormat) -> Void)?
     public var canStartCrossTimelineDragOutAtScreenPoint: ((NSPoint) -> Bool)?
 
     private var canvasView: TimelineCanvasView!
@@ -5709,6 +5941,12 @@ public final class TimelineViewController: NSViewController {
         }
         canvasView.onSelectionChanged = { [weak self] in
             self?.onSelectionChanged?()
+        }
+        canvasView.onAudioTrackSelected = { [weak self] trackId in
+            self?.onAudioTrackSelected?(trackId)
+        }
+        canvasView.onAudioTrackFormatChanged = { [weak self] trackId, fmt in
+            self?.onAudioTrackFormatChanged?(trackId, fmt)
         }
         canvasView.canStartCrossTimelineDragOutAtScreenPoint = { [weak self] pt in
             self?.canStartCrossTimelineDragOutAtScreenPoint?(pt) ?? false

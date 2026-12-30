@@ -438,6 +438,35 @@ public final class ThumbnailCache: @unchecked Sendable {
         return nil
     }
 
+    public func diskCacheSizeBytes() -> Int64 {
+        let fm = FileManager.default
+        guard let urls = try? fm.contentsOfDirectory(
+            at: cacheDir,
+            includingPropertiesForKeys: [.fileSizeKey],
+            options: [.skipsHiddenFiles]
+        ) else { return 0 }
+        var total: Int64 = 0
+        for u in urls {
+            total += Int64((try? u.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
+        }
+        return total
+    }
+
+    public func clearDiskCache() {
+        stateLock.lock()
+        ramCache.removeAllObjects()
+        lutRamCache.removeAllObjects()
+        hoverRamCache.removeAllObjects()
+        failedKeys.removeAll()
+        stateLock.unlock()
+        let fm = FileManager.default
+        if let urls = try? fm.contentsOfDirectory(at: cacheDir, includingPropertiesForKeys: nil) {
+            for u in urls {
+                try? fm.removeItem(at: u)
+            }
+        }
+    }
+
     public func invalidate(url: URL) {
         let baseKey = cacheKey(url: url, seconds: nil)
         stateLock.lock()

@@ -194,13 +194,55 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
     public var onCommittedStabilizationEdit: ((String) -> Void)?
     public var onHybridEditingSlotChanged: ((TimelineResolutionSlot) -> Void)?
     public var onVoiceIsolationChanged: (([UUID], Bool) -> Void)?
+    public var onAudioTrackChanged: ((Int, Bool) -> Void)?
+    public var onAudioDuckerChanged: ((Bool) -> Void)?
     public var onCloseRequested: (() -> Void)?
 
     private var activeTab: InspectorTab = .video
+    private var isTrackAudioMode: Bool = false
     private var lastAutoTabSelectionKey: String = ""
     private let videoTabBtn = FlatButton(title: "Video")
     private let colorTabBtn = FlatButton(title: "Colore")
     private let audioTabBtn = FlatButton(title: "Audio")
+    private let audioClipModeBtn = FlatButton(title: "Clip")
+    private let audioTrackModeBtn = FlatButton(title: "Traccia")
+    private let audioSubModeRow = NSStackView()
+    private let trackAudioControlsStack = NSStackView()
+
+    // Track-level audio controls
+    private let trFormatButtons: [FlatButton] = AudioTrackChannelFormat.allCases.map { FlatButton(title: $0.shortButtonTitle) }
+    private let trVolumeValueLabel = NSTextField(labelWithString: "0.0 dB")
+    private let trVolumeSlider = VisionSlider(value: 0.0, minValue: -60.0, maxValue: 12.0, defaultValue: 0.0)
+    private let trMuteButton = FlatButton(title: "Muta")
+    private let trResetVolumeButton = FlatButton(title: "")
+
+    private let trVIToggleButton = FlatButton(title: "")
+    private let trVIResetButton = FlatButton(title: "")
+    private let trVIEngineDropdown = VisionDropdownButton()
+    private let trVIIntensityLabel = NSTextField(labelWithString: "85%")
+    private let trVIIntensitySlider = VisionSlider(value: 85.0, minValue: 0.0, maxValue: 100.0, defaultValue: 85.0)
+    private let trVIStatusLabel = NSTextField(wrappingLabelWithString: "")
+
+    private let duckToggleButton = FlatButton(title: "")
+    private let duckResetButton = FlatButton(title: "")
+    private let duckTargetsRow = NSStackView()
+    private let duckSourcesRow = NSStackView()
+    private let duckAmountSlider = VisionSlider(value: -14.0, minValue: -30.0, maxValue: -1.0, defaultValue: -14.0)
+    private let duckAmountLabel = NSTextField(labelWithString: "-14 dB")
+    private let duckSensSlider = VisionSlider(value: -34.0, minValue: -55.0, maxValue: -12.0, defaultValue: -34.0)
+    private let duckSensLabel = NSTextField(labelWithString: "-34 dB")
+    private let duckShortSlider = VisionSlider(value: 5.5, minValue: 1.0, maxValue: 12.0, defaultValue: 5.5)
+    private let duckShortLabel = NSTextField(labelWithString: "5.5 s")
+    private let duckLongSlider = VisionSlider(value: 14.0, minValue: 8.0, maxValue: 30.0, defaultValue: 14.0)
+    private let duckLongLabel = NSTextField(labelWithString: "14.0 s")
+    private let duckPartialSlider = VisionSlider(value: 25.0, minValue: 0.0, maxValue: 60.0, defaultValue: 25.0)
+    private let duckPartialLabel = NSTextField(labelWithString: "25%")
+    private let duckStatusLabel = NSTextField(wrappingLabelWithString: "")
+    private let duckRecomputeBtn = FlatButton(title: "Ricalcola")
+    private var activeTrackIdForInspector: Int? = nil
+    private var editingDuckRule: AudioDuckingRule? = nil
+    private var duckTargetBtns: [Int: FlatButton] = [:]
+    private var duckSourceBtns: [Int: FlatButton] = [:]
     private let clipNameLabel = NSTextField(labelWithString: "Nessuna clip selezionata")
     private let clipInfoLabel = NSTextField(labelWithString: "")
 
@@ -461,6 +503,27 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         controlsStack.alignment = .leading
         controlsStack.spacing = 10
 
+        trackAudioControlsStack.translatesAutoresizingMaskIntoConstraints = false
+        trackAudioControlsStack.orientation = .vertical
+        trackAudioControlsStack.alignment = .leading
+        trackAudioControlsStack.spacing = 8
+        trackAudioControlsStack.isHidden = true
+
+        audioSubModeRow.translatesAutoresizingMaskIntoConstraints = false
+        audioSubModeRow.orientation = .horizontal
+        audioSubModeRow.distribution = .fillEqually
+        audioSubModeRow.spacing = 6
+        audioClipModeBtn.font = VisionFont.ui(size: 10, weight: .semibold)
+        audioTrackModeBtn.font = VisionFont.ui(size: 10, weight: .semibold)
+        audioClipModeBtn.target = self
+        audioClipModeBtn.action = #selector(onAudioClipModeClicked)
+        audioTrackModeBtn.target = self
+        audioTrackModeBtn.action = #selector(onAudioTrackModeClicked)
+        audioSubModeRow.addArrangedSubview(audioClipModeBtn)
+        audioSubModeRow.addArrangedSubview(audioTrackModeBtn)
+        audioSubModeRow.isHidden = true
+        root.addSubview(audioSubModeRow)
+
         colorControlsStack.translatesAutoresizingMaskIntoConstraints = false
         colorControlsStack.orientation = .vertical
         colorControlsStack.alignment = .leading
@@ -516,6 +579,7 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         root.addSubview(vectorscopeCard)
 
         docView.addSubview(controlsStack)
+        docView.addSubview(trackAudioControlsStack)
         docView.addSubview(colorControlsStack)
         docView.addSubview(videoControlsStack)
         docView.addSubview(emptyHintLabel)
@@ -523,6 +587,7 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
 
         setupVectorscopeCard()
         setupControls()
+        setupTrackAudioControls()
         setupColorControls()
         setupVideoControls()
         setupResolveConfigCard()
@@ -610,7 +675,12 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
             clipInfoLabel.leadingAnchor.constraint(equalTo: leftDivider.trailingAnchor, constant: 10),
             clipInfoLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -10),
 
-            contentScroll.topAnchor.constraint(equalTo: clipInfoLabel.bottomAnchor, constant: 8),
+            audioSubModeRow.topAnchor.constraint(equalTo: clipInfoLabel.bottomAnchor, constant: 6),
+            audioSubModeRow.leadingAnchor.constraint(equalTo: leftDivider.trailingAnchor, constant: 10),
+            audioSubModeRow.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -10),
+            audioSubModeRow.heightAnchor.constraint(equalToConstant: 20),
+
+            contentScroll.topAnchor.constraint(equalTo: audioSubModeRow.bottomAnchor, constant: 6),
             contentScroll.leadingAnchor.constraint(equalTo: leftDivider.trailingAnchor),
             contentScroll.trailingAnchor.constraint(equalTo: root.trailingAnchor),
 
@@ -626,6 +696,10 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
             controlsStack.leadingAnchor.constraint(equalTo: docView.leadingAnchor, constant: 10),
             controlsStack.trailingAnchor.constraint(equalTo: docView.trailingAnchor, constant: -10),
 
+            trackAudioControlsStack.topAnchor.constraint(equalTo: docView.topAnchor, constant: 2),
+            trackAudioControlsStack.leadingAnchor.constraint(equalTo: docView.leadingAnchor, constant: 10),
+            trackAudioControlsStack.trailingAnchor.constraint(equalTo: docView.trailingAnchor, constant: -10),
+
             videoControlsStack.topAnchor.constraint(equalTo: docView.topAnchor, constant: 2),
             videoControlsStack.leadingAnchor.constraint(equalTo: docView.leadingAnchor, constant: 10),
             videoControlsStack.trailingAnchor.constraint(equalTo: docView.trailingAnchor, constant: -10),
@@ -638,6 +712,7 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
             emptyHintLabel.leadingAnchor.constraint(equalTo: docView.leadingAnchor, constant: 10),
             emptyHintLabel.trailingAnchor.constraint(equalTo: docView.trailingAnchor, constant: -10),
             docView.bottomAnchor.constraint(greaterThanOrEqualTo: controlsStack.bottomAnchor, constant: 12),
+            docView.bottomAnchor.constraint(greaterThanOrEqualTo: trackAudioControlsStack.bottomAnchor, constant: 12),
             docView.bottomAnchor.constraint(greaterThanOrEqualTo: videoControlsStack.bottomAnchor, constant: 12),
 
             resolveConfigCard.topAnchor.constraint(greaterThanOrEqualTo: colorControlsStack.bottomAnchor, constant: 10),
@@ -1830,29 +1905,38 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         activeTargetClipIds = audioClips.map(\.id)
         activeTargetVideoClipIds = videoClips.map(\.id)
 
-        // Auto-select tab based on clip selection type:
-        // - In Colore workspace: always stay on Colore.
-        // - In Montaggio: video-only -> Video, audio-only -> Audio, video+audio -> keep last selected tab.
+        // Auto-select tab based on selection type (track header OR clips):
         if isColoreMode {
             activeTab = .color
         } else {
-            let selKey = model.selectedClipIds.map(\.uuidString).sorted().joined(separator: ",")
+            let trackSel = model.selectedAudioTrackId.map { "TRK:\($0)" } ?? ""
+            let clipSel = model.selectedClipIds.map(\.uuidString).sorted().joined(separator: ",")
+            let selKey = "\(trackSel)|\(clipSel)"
             if selKey != lastAutoTabSelectionKey {
                 lastAutoTabSelectionKey = selKey
-                let hasVid = !videoClips.isEmpty
-                let hasAud = !audioClips.isEmpty
-                if hasVid && !hasAud {
-                    activeTab = .video
-                } else if hasAud && !hasVid {
+                if model.selectedAudioTrackId != nil && model.selectedClipIds.isEmpty {
                     activeTab = .audio
+                    isTrackAudioMode = true
+                } else {
+                    if !model.selectedClipIds.isEmpty {
+                        isTrackAudioMode = false
+                    }
+                    let hasVid = !videoClips.isEmpty
+                    let hasAud = !audioClips.isEmpty
+                    if hasVid && !hasAud {
+                        activeTab = .video
+                    } else if hasAud && !hasVid {
+                        activeTab = .audio
+                    }
                 }
-                // hasVid && hasAud: intentionally keep the last selected tab
             }
         }
         updateTabButtonsUI()
+        audioSubModeRow.isHidden = (activeTab != .audio)
         vectorscopeCard.isHidden = !isColoreMode
 
         if activeTab == .video {
+            trackAudioControlsStack.isHidden = true
             colorControlsStack.isHidden = true
             controlsStack.isHidden = true
             resolveConfigCard.isHidden = true
@@ -2004,6 +2088,37 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         colorControlsStack.isHidden = true
         resolveConfigCard.isHidden = true
 
+        let resolvedTrackId: Int? = model.selectedAudioTrackId
+            ?? audioClips.first?.trackIndex
+            ?? model.audioTracks.first?.id
+        activeTrackIdForInspector = resolvedTrackId
+        audioClipModeBtn.isAccentActive = !isTrackAudioMode
+        audioTrackModeBtn.isAccentActive = isTrackAudioMode
+        if let tid = resolvedTrackId, let tr = model.audioTracks.first(where: { $0.id == tid }) {
+            audioTrackModeBtn.title = "Traccia \(tr.name)"
+        } else {
+            audioTrackModeBtn.title = "Traccia"
+        }
+
+        if isTrackAudioMode {
+            controlsStack.isHidden = true
+            guard let tid = resolvedTrackId,
+                  let track = model.audioTracks.first(where: { $0.id == tid }) else {
+                trackAudioControlsStack.isHidden = true
+                emptyHintLabel.stringValue = "Seleziona l'intestazione di una traccia audio (es. A1, A2, A4) per regolare formato canali, volume, isolamento vocale AI e Auto-Ducker."
+                emptyHintLabel.isHidden = false
+                clipNameLabel.stringValue = "Nessuna traccia audio"
+                clipInfoLabel.stringValue = ""
+                return
+            }
+            emptyHintLabel.isHidden = true
+            trackAudioControlsStack.isHidden = false
+            refreshTrackAudioUI(track: track, model: model)
+            return
+        }
+
+        trackAudioControlsStack.isHidden = true
+
         guard let first = audioClips.first else {
             controlsStack.isHidden = true
             emptyHintLabel.stringValue = "Seleziona una o più clip audio in timeline (oppure una clip video con audio collegato) per regolare volume, isolamento vocale AI e dissolvenze.\n\nTutte le regolazioni vengono esportate in DaVinci Resolve Studio (Volume dB, Fade In/Out, Voice Isolation)."
@@ -2069,6 +2184,676 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
     @objc private func onAudioTabClicked() {
         activeTab = .audio
         refreshFromModel()
+    }
+
+    @objc private func onAudioClipModeClicked() {
+        isTrackAudioMode = false
+        refreshFromModel()
+    }
+
+    @objc private func onAudioTrackModeClicked() {
+        isTrackAudioMode = true
+        refreshFromModel()
+    }
+
+    // MARK: - Track Audio & Organic Auto-Ducker Inspector
+
+    private func setupTrackAudioControls() {
+        // 1) Channel Format card
+        let fmtCard = NSView()
+        fmtCard.translatesAutoresizingMaskIntoConstraints = false
+        fmtCard.wantsLayer = true
+        fmtCard.layer?.backgroundColor = NSColor(calibratedWhite: 0.078, alpha: 1.0).cgColor
+        fmtCard.layer?.borderColor = NSColor(calibratedWhite: 0.140, alpha: 1.0).cgColor
+        fmtCard.layer?.borderWidth = 1.0
+        fmtCard.layer?.cornerRadius = 6
+
+        let fmtTitle = NSTextField(labelWithString: "FORMATO CANALI TRACCIA")
+        fmtTitle.translatesAutoresizingMaskIntoConstraints = false
+        fmtTitle.font = VisionFont.ui(size: 9.5, weight: .bold)
+        fmtTitle.textColor = NSColor(calibratedWhite: 0.62, alpha: 1.0)
+        fmtTitle.alignment = .center
+        fmtCard.addSubview(fmtTitle)
+
+        for (idx, btn) in trFormatButtons.enumerated() {
+            btn.tag = idx
+            btn.font = VisionFont.ui(size: 10, weight: .semibold)
+            btn.activeTintColor = .systemCyan
+            btn.target = self
+            btn.action = #selector(onTrackFormatClicked(_:))
+        }
+        let fmtRow = NSStackView(views: trFormatButtons)
+        fmtRow.translatesAutoresizingMaskIntoConstraints = false
+        fmtRow.orientation = .horizontal
+        fmtRow.distribution = .fillEqually
+        fmtRow.spacing = 4
+        fmtCard.addSubview(fmtRow)
+
+        NSLayoutConstraint.activate([
+            fmtTitle.topAnchor.constraint(equalTo: fmtCard.topAnchor, constant: 8),
+            fmtTitle.leadingAnchor.constraint(equalTo: fmtCard.leadingAnchor, constant: 10),
+            fmtTitle.trailingAnchor.constraint(equalTo: fmtCard.trailingAnchor, constant: -10),
+            fmtRow.topAnchor.constraint(equalTo: fmtTitle.bottomAnchor, constant: 6),
+            fmtRow.leadingAnchor.constraint(equalTo: fmtCard.leadingAnchor, constant: 10),
+            fmtRow.trailingAnchor.constraint(equalTo: fmtCard.trailingAnchor, constant: -10),
+            fmtRow.bottomAnchor.constraint(equalTo: fmtCard.bottomAnchor, constant: -8),
+            fmtRow.heightAnchor.constraint(equalToConstant: 22)
+        ])
+
+        // 2) Track Volume card
+        let volCard = makeSectionCard(
+            title: "VOLUME TRACCIA",
+            valueLabel: trVolumeValueLabel,
+            slider: trVolumeSlider,
+            resetButton: trResetVolumeButton,
+            extraButton: trMuteButton
+        )
+        trVolumeSlider.isContinuous = true
+        trVolumeSlider.target = self
+        trVolumeSlider.action = #selector(onTrackVolumeSliderChanged(_:))
+        trResetVolumeButton.toolTip = "Ripristina 0.0 dB sulla traccia"
+        trResetVolumeButton.target = self
+        trResetVolumeButton.action = #selector(onTrackVolumeResetClicked)
+        trMuteButton.font = VisionFont.ui(size: 10, weight: .semibold)
+        trMuteButton.target = self
+        trMuteButton.action = #selector(onTrackMuteClicked)
+
+        // 3) Track Voice Isolation card
+        let viCard = NSView()
+        viCard.translatesAutoresizingMaskIntoConstraints = false
+        viCard.wantsLayer = true
+        viCard.layer?.backgroundColor = NSColor(calibratedWhite: 0.078, alpha: 1.0).cgColor
+        viCard.layer?.borderColor = NSColor(calibratedWhite: 0.140, alpha: 1.0).cgColor
+        viCard.layer?.borderWidth = 1.0
+        viCard.layer?.cornerRadius = 6
+
+        trVIToggleButton.translatesAutoresizingMaskIntoConstraints = false
+        trVIToggleButton.title = ""
+        trVIToggleButton.image = Lucide.template(.power, size: 12)
+        trVIToggleButton.imagePosition = .imageOnly
+        trVIToggleButton.isBoxless = true
+        trVIToggleButton.activeTintColor = .systemRed
+        trVIToggleButton.toolTip = "Attiva/Disattiva isolamento vocale su TUTTE le clip della traccia"
+        trVIToggleButton.target = self
+        trVIToggleButton.action = #selector(onTrackVIToggleClicked)
+        viCard.addSubview(trVIToggleButton)
+
+        let trVITitle = NSTextField(labelWithString: "ISOLAMENTO VOCALE TRACCIA")
+        trVITitle.translatesAutoresizingMaskIntoConstraints = false
+        trVITitle.font = VisionFont.ui(size: 9.5, weight: .bold)
+        trVITitle.textColor = NSColor(calibratedWhite: 0.62, alpha: 1.0)
+        trVITitle.alignment = .center
+        viCard.addSubview(trVITitle)
+
+        trVIResetButton.translatesAutoresizingMaskIntoConstraints = false
+        styleResetIconButton(trVIResetButton, toolTip: "Ripristina isolamento vocale traccia")
+        trVIResetButton.target = self
+        trVIResetButton.action = #selector(onTrackVIResetClicked)
+        viCard.addSubview(trVIResetButton)
+
+        let trEngLbl = NSTextField(labelWithString: "Motore")
+        trEngLbl.translatesAutoresizingMaskIntoConstraints = false
+        trEngLbl.font = VisionFont.ui(size: 9.5, weight: .medium)
+        trEngLbl.textColor = NSColor(calibratedWhite: 0.68, alpha: 1.0)
+        viCard.addSubview(trEngLbl)
+
+        trVIEngineDropdown.translatesAutoresizingMaskIntoConstraints = false
+        for mode in VoiceIsolationEngineMode.allCases {
+            trVIEngineDropdown.addItem(withTitle: mode.displayName)
+        }
+        trVIEngineDropdown.onSelectionChanged = { [weak self] idx, _ in
+            self?.onTrackVIEngineSelected(index: idx)
+        }
+        viCard.addSubview(trVIEngineDropdown)
+
+        let trIntLbl = NSTextField(labelWithString: "Intensità")
+        trIntLbl.translatesAutoresizingMaskIntoConstraints = false
+        trIntLbl.font = VisionFont.ui(size: 9.5, weight: .medium)
+        trIntLbl.textColor = NSColor(calibratedWhite: 0.68, alpha: 1.0)
+        viCard.addSubview(trIntLbl)
+
+        trVIIntensitySlider.translatesAutoresizingMaskIntoConstraints = false
+        trVIIntensitySlider.controlSize = .small
+        trVIIntensitySlider.isContinuous = true
+        trVIIntensitySlider.target = self
+        trVIIntensitySlider.action = #selector(onTrackVIIntensityChanged(_:))
+        viCard.addSubview(trVIIntensitySlider)
+
+        trVIIntensityLabel.translatesAutoresizingMaskIntoConstraints = false
+        trVIIntensityLabel.font = VisionFont.tabular(size: 9.5, weight: .semibold)
+        trVIIntensityLabel.alignment = .right
+        viCard.addSubview(trVIIntensityLabel)
+
+        trVIStatusLabel.translatesAutoresizingMaskIntoConstraints = false
+        trVIStatusLabel.font = VisionFont.ui(size: 9.5, weight: .regular)
+        trVIStatusLabel.textColor = NSColor(calibratedWhite: 0.60, alpha: 1.0)
+        viCard.addSubview(trVIStatusLabel)
+
+        NSLayoutConstraint.activate([
+            trVITitle.topAnchor.constraint(equalTo: viCard.topAnchor, constant: 8),
+            trVITitle.centerXAnchor.constraint(equalTo: viCard.centerXAnchor),
+            trVITitle.leadingAnchor.constraint(greaterThanOrEqualTo: trVIToggleButton.trailingAnchor, constant: 4),
+            trVITitle.trailingAnchor.constraint(lessThanOrEqualTo: trVIResetButton.leadingAnchor, constant: -4),
+
+            trVIToggleButton.centerYAnchor.constraint(equalTo: trVITitle.centerYAnchor),
+            trVIToggleButton.leadingAnchor.constraint(equalTo: viCard.leadingAnchor, constant: 6),
+            trVIToggleButton.widthAnchor.constraint(equalToConstant: 20),
+            trVIToggleButton.heightAnchor.constraint(equalToConstant: 18),
+
+            trVIResetButton.centerYAnchor.constraint(equalTo: trVITitle.centerYAnchor),
+            trVIResetButton.trailingAnchor.constraint(equalTo: viCard.trailingAnchor, constant: -6),
+            trVIResetButton.widthAnchor.constraint(equalToConstant: 20),
+            trVIResetButton.heightAnchor.constraint(equalToConstant: 18),
+
+            trEngLbl.topAnchor.constraint(equalTo: trVITitle.bottomAnchor, constant: 10),
+            trEngLbl.leadingAnchor.constraint(equalTo: viCard.leadingAnchor, constant: 10),
+            trEngLbl.widthAnchor.constraint(equalToConstant: 48),
+
+            trVIEngineDropdown.centerYAnchor.constraint(equalTo: trEngLbl.centerYAnchor),
+            trVIEngineDropdown.leadingAnchor.constraint(equalTo: trEngLbl.trailingAnchor, constant: 4),
+            trVIEngineDropdown.trailingAnchor.constraint(equalTo: viCard.trailingAnchor, constant: -10),
+            trVIEngineDropdown.heightAnchor.constraint(equalToConstant: 20),
+
+            trIntLbl.topAnchor.constraint(equalTo: trEngLbl.bottomAnchor, constant: 10),
+            trIntLbl.leadingAnchor.constraint(equalTo: viCard.leadingAnchor, constant: 10),
+            trIntLbl.widthAnchor.constraint(equalToConstant: 48),
+
+            trVIIntensitySlider.centerYAnchor.constraint(equalTo: trIntLbl.centerYAnchor),
+            trVIIntensitySlider.leadingAnchor.constraint(equalTo: trIntLbl.trailingAnchor, constant: 4),
+            trVIIntensitySlider.trailingAnchor.constraint(equalTo: trVIIntensityLabel.leadingAnchor, constant: -4),
+            trVIIntensitySlider.heightAnchor.constraint(equalToConstant: 16),
+
+            trVIIntensityLabel.centerYAnchor.constraint(equalTo: trIntLbl.centerYAnchor),
+            trVIIntensityLabel.trailingAnchor.constraint(equalTo: viCard.trailingAnchor, constant: -10),
+            trVIIntensityLabel.widthAnchor.constraint(equalToConstant: 34),
+
+            trVIStatusLabel.topAnchor.constraint(equalTo: trIntLbl.bottomAnchor, constant: 8),
+            trVIStatusLabel.leadingAnchor.constraint(equalTo: viCard.leadingAnchor, constant: 10),
+            trVIStatusLabel.trailingAnchor.constraint(equalTo: viCard.trailingAnchor, constant: -10),
+            trVIStatusLabel.bottomAnchor.constraint(equalTo: viCard.bottomAnchor, constant: -8)
+        ])
+
+        // 4) Organic Post-VI Auto-Ducker card
+        let duckCard = NSView()
+        duckCard.translatesAutoresizingMaskIntoConstraints = false
+        duckCard.wantsLayer = true
+        duckCard.layer?.backgroundColor = NSColor(calibratedWhite: 0.078, alpha: 1.0).cgColor
+        duckCard.layer?.borderColor = NSColor(calibratedWhite: 0.140, alpha: 1.0).cgColor
+        duckCard.layer?.borderWidth = 1.0
+        duckCard.layer?.cornerRadius = 6
+
+        duckToggleButton.translatesAutoresizingMaskIntoConstraints = false
+        duckToggleButton.title = ""
+        duckToggleButton.image = Lucide.template(.power, size: 12)
+        duckToggleButton.imagePosition = .imageOnly
+        duckToggleButton.isBoxless = true
+        duckToggleButton.activeTintColor = .systemRed
+        duckToggleButton.toolTip = "Attiva/Disattiva Auto-Ducker organico su questo gruppo tracce"
+        duckToggleButton.target = self
+        duckToggleButton.action = #selector(onDuckToggleClicked)
+        duckCard.addSubview(duckToggleButton)
+
+        let duckTitle = NSTextField(labelWithString: "AUTO-DUCKER ORGANICO")
+        duckTitle.translatesAutoresizingMaskIntoConstraints = false
+        duckTitle.font = VisionFont.ui(size: 9.5, weight: .bold)
+        duckTitle.textColor = NSColor(calibratedWhite: 0.62, alpha: 1.0)
+        duckTitle.alignment = .center
+        duckCard.addSubview(duckTitle)
+
+        duckResetButton.translatesAutoresizingMaskIntoConstraints = false
+        styleResetIconButton(duckResetButton, toolTip: "Ripristina parametri Auto-Ducker")
+        duckResetButton.target = self
+        duckResetButton.action = #selector(onDuckResetClicked)
+        duckCard.addSubview(duckResetButton)
+
+        let targetsTitle = NSTextField(labelWithString: "Applica a (Bus Musica)")
+        targetsTitle.translatesAutoresizingMaskIntoConstraints = false
+        targetsTitle.font = VisionFont.ui(size: 9.5, weight: .semibold)
+        targetsTitle.textColor = NSColor(calibratedWhite: 0.72, alpha: 1.0)
+        duckCard.addSubview(targetsTitle)
+
+        duckTargetsRow.translatesAutoresizingMaskIntoConstraints = false
+        duckTargetsRow.orientation = .horizontal
+        duckTargetsRow.distribution = .fillEqually
+        duckTargetsRow.spacing = 4
+        duckCard.addSubview(duckTargetsRow)
+
+        let sourcesTitle = NSTextField(labelWithString: "Ascolta (Sorgenti Post-VI)")
+        sourcesTitle.translatesAutoresizingMaskIntoConstraints = false
+        sourcesTitle.font = VisionFont.ui(size: 9.5, weight: .semibold)
+        sourcesTitle.textColor = NSColor(calibratedWhite: 0.72, alpha: 1.0)
+        duckCard.addSubview(sourcesTitle)
+
+        duckSourcesRow.translatesAutoresizingMaskIntoConstraints = false
+        duckSourcesRow.orientation = .horizontal
+        duckSourcesRow.distribution = .fillEqually
+        duckSourcesRow.spacing = 4
+        duckCard.addSubview(duckSourcesRow)
+
+        let makeDuckSliderRow = { (label: String, slider: VisionSlider, valueLbl: NSTextField, action: Selector) -> NSView in
+            let row = NSView()
+            row.translatesAutoresizingMaskIntoConstraints = false
+            let lbl = NSTextField(labelWithString: label)
+            lbl.translatesAutoresizingMaskIntoConstraints = false
+            lbl.font = VisionFont.ui(size: 9.5, weight: .medium)
+            lbl.textColor = NSColor(calibratedWhite: 0.68, alpha: 1.0)
+            row.addSubview(lbl)
+            slider.translatesAutoresizingMaskIntoConstraints = false
+            slider.controlSize = .small
+            slider.isContinuous = true
+            slider.target = self
+            slider.action = action
+            slider.onDragEnded = { [weak self] in self?.commitDuckRuleChange(recompute: true) }
+            row.addSubview(slider)
+            valueLbl.translatesAutoresizingMaskIntoConstraints = false
+            valueLbl.font = VisionFont.tabular(size: 9.5, weight: .semibold)
+            valueLbl.alignment = .right
+            row.addSubview(valueLbl)
+            NSLayoutConstraint.activate([
+                row.heightAnchor.constraint(equalToConstant: 18),
+                lbl.leadingAnchor.constraint(equalTo: row.leadingAnchor),
+                lbl.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+                lbl.widthAnchor.constraint(equalToConstant: 72),
+                slider.leadingAnchor.constraint(equalTo: lbl.trailingAnchor, constant: 4),
+                slider.trailingAnchor.constraint(equalTo: valueLbl.leadingAnchor, constant: -4),
+                slider.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+                slider.heightAnchor.constraint(equalToConstant: 16),
+                valueLbl.trailingAnchor.constraint(equalTo: row.trailingAnchor),
+                valueLbl.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+                valueLbl.widthAnchor.constraint(equalToConstant: 42)
+            ])
+            return row
+        }
+
+        let rAmount = makeDuckSliderRow("Riduzione", duckAmountSlider, duckAmountLabel, #selector(onDuckAmountChanged))
+        let rSens = makeDuckSliderRow("Sensibilità", duckSensSlider, duckSensLabel, #selector(onDuckSensChanged))
+        let rShort = makeDuckSliderRow("Pausa Breve", duckShortSlider, duckShortLabel, #selector(onDuckShortChanged))
+        let rLong = makeDuckSliderRow("Pausa Lunga", duckLongSlider, duckLongLabel, #selector(onDuckLongChanged))
+        let rPartial = makeDuckSliderRow("Respiro Medie", duckPartialSlider, duckPartialLabel, #selector(onDuckPartialChanged))
+
+        let slidersStack = NSStackView(views: [rAmount, rSens, rShort, rLong, rPartial])
+        slidersStack.translatesAutoresizingMaskIntoConstraints = false
+        slidersStack.orientation = .vertical
+        slidersStack.alignment = .leading
+        slidersStack.spacing = 6
+        duckCard.addSubview(slidersStack)
+        for v in [rAmount, rSens, rShort, rLong, rPartial] {
+            v.widthAnchor.constraint(equalTo: slidersStack.widthAnchor).isActive = true
+        }
+
+        duckStatusLabel.translatesAutoresizingMaskIntoConstraints = false
+        duckStatusLabel.font = VisionFont.ui(size: 9.5, weight: .regular)
+        duckStatusLabel.textColor = NSColor(calibratedWhite: 0.60, alpha: 1.0)
+        duckCard.addSubview(duckStatusLabel)
+
+        duckRecomputeBtn.translatesAutoresizingMaskIntoConstraints = false
+        duckRecomputeBtn.font = VisionFont.ui(size: 10.5, weight: .semibold)
+        duckRecomputeBtn.target = self
+        duckRecomputeBtn.action = #selector(onDuckRecomputeClicked)
+        duckCard.addSubview(duckRecomputeBtn)
+
+        NSLayoutConstraint.activate([
+            duckTitle.topAnchor.constraint(equalTo: duckCard.topAnchor, constant: 8),
+            duckTitle.centerXAnchor.constraint(equalTo: duckCard.centerXAnchor),
+            duckTitle.leadingAnchor.constraint(greaterThanOrEqualTo: duckToggleButton.trailingAnchor, constant: 4),
+            duckTitle.trailingAnchor.constraint(lessThanOrEqualTo: duckResetButton.leadingAnchor, constant: -4),
+
+            duckToggleButton.centerYAnchor.constraint(equalTo: duckTitle.centerYAnchor),
+            duckToggleButton.leadingAnchor.constraint(equalTo: duckCard.leadingAnchor, constant: 6),
+            duckToggleButton.widthAnchor.constraint(equalToConstant: 20),
+            duckToggleButton.heightAnchor.constraint(equalToConstant: 18),
+
+            duckResetButton.centerYAnchor.constraint(equalTo: duckTitle.centerYAnchor),
+            duckResetButton.trailingAnchor.constraint(equalTo: duckCard.trailingAnchor, constant: -6),
+            duckResetButton.widthAnchor.constraint(equalToConstant: 20),
+            duckResetButton.heightAnchor.constraint(equalToConstant: 18),
+
+            targetsTitle.topAnchor.constraint(equalTo: duckTitle.bottomAnchor, constant: 10),
+            targetsTitle.leadingAnchor.constraint(equalTo: duckCard.leadingAnchor, constant: 10),
+            targetsTitle.trailingAnchor.constraint(equalTo: duckCard.trailingAnchor, constant: -10),
+
+            duckTargetsRow.topAnchor.constraint(equalTo: targetsTitle.bottomAnchor, constant: 4),
+            duckTargetsRow.leadingAnchor.constraint(equalTo: duckCard.leadingAnchor, constant: 10),
+            duckTargetsRow.trailingAnchor.constraint(equalTo: duckCard.trailingAnchor, constant: -10),
+            duckTargetsRow.heightAnchor.constraint(equalToConstant: 22),
+
+            sourcesTitle.topAnchor.constraint(equalTo: duckTargetsRow.bottomAnchor, constant: 8),
+            sourcesTitle.leadingAnchor.constraint(equalTo: duckCard.leadingAnchor, constant: 10),
+            sourcesTitle.trailingAnchor.constraint(equalTo: duckCard.trailingAnchor, constant: -10),
+
+            duckSourcesRow.topAnchor.constraint(equalTo: sourcesTitle.bottomAnchor, constant: 4),
+            duckSourcesRow.leadingAnchor.constraint(equalTo: duckCard.leadingAnchor, constant: 10),
+            duckSourcesRow.trailingAnchor.constraint(equalTo: duckCard.trailingAnchor, constant: -10),
+            duckSourcesRow.heightAnchor.constraint(equalToConstant: 22),
+
+            slidersStack.topAnchor.constraint(equalTo: duckSourcesRow.bottomAnchor, constant: 10),
+            slidersStack.leadingAnchor.constraint(equalTo: duckCard.leadingAnchor, constant: 10),
+            slidersStack.trailingAnchor.constraint(equalTo: duckCard.trailingAnchor, constant: -10),
+
+            duckStatusLabel.topAnchor.constraint(equalTo: slidersStack.bottomAnchor, constant: 8),
+            duckStatusLabel.leadingAnchor.constraint(equalTo: duckCard.leadingAnchor, constant: 10),
+            duckStatusLabel.trailingAnchor.constraint(equalTo: duckCard.trailingAnchor, constant: -10),
+
+            duckRecomputeBtn.topAnchor.constraint(equalTo: duckStatusLabel.bottomAnchor, constant: 6),
+            duckRecomputeBtn.leadingAnchor.constraint(equalTo: duckCard.leadingAnchor, constant: 10),
+            duckRecomputeBtn.trailingAnchor.constraint(equalTo: duckCard.trailingAnchor, constant: -10),
+            duckRecomputeBtn.heightAnchor.constraint(equalToConstant: 22),
+            duckRecomputeBtn.bottomAnchor.constraint(equalTo: duckCard.bottomAnchor, constant: -8)
+        ])
+
+        for v in [fmtCard, volCard, viCard, duckCard] {
+            trackAudioControlsStack.addArrangedSubview(v)
+            v.widthAnchor.constraint(equalTo: trackAudioControlsStack.widthAnchor).isActive = true
+        }
+    }
+
+    private func refreshTrackAudioUI(track: TimelineTrack, model: TimelineModel) {
+        isRefreshingUI = true
+        defer { isRefreshingUI = false }
+
+        clipNameLabel.stringValue = "Traccia Audio \(track.name)"
+        let clipCount = track.clips.count
+        let stateTag = track.isEnabled ? "" : " • MUTA"
+        clipInfoLabel.stringValue = "\(track.channelFormat.displayName) • \(clipCount) clip\(stateTag)"
+
+        for (idx, fmt) in AudioTrackChannelFormat.allCases.enumerated() where idx < trFormatButtons.count {
+            trFormatButtons[idx].isAccentActive = (track.channelFormat == fmt)
+        }
+
+        trVolumeSlider.doubleValue = max(-60.0, min(12.0, track.volumeDb))
+        if track.volumeDb <= -59.5 {
+            trVolumeValueLabel.stringValue = "−∞ dB"
+            trVolumeValueLabel.textColor = .systemRed
+            trMuteButton.isAccentActive = true
+        } else {
+            trVolumeValueLabel.stringValue = String(format: "%+.1f dB", track.volumeDb)
+            trVolumeValueLabel.textColor = abs(track.volumeDb) > 0.05 ? .systemCyan : .white
+            trMuteButton.isAccentActive = false
+        }
+
+        let vi = track.voiceIsolation
+        trVIToggleButton.image = Lucide.template(.power, size: 12)
+        trVIToggleButton.isAccentActive = vi.isEnabled
+        if let engIdx = VoiceIsolationEngineMode.allCases.firstIndex(of: vi.engine) {
+            trVIEngineDropdown.selectItem(at: engIdx)
+        }
+        let pct = vi.clampedIntensity * 100.0
+        trVIIntensitySlider.doubleValue = pct
+        trVIIntensityLabel.stringValue = String(format: "%.0f%%", pct)
+        trVIIntensityLabel.textColor = vi.isActive ? .systemCyan : .white
+
+        if vi.isActive {
+            let validClips = track.clips.filter { $0.isEnabled && !$0.isOrphan }
+            let cachedCount = validClips.filter {
+                let eff = model.effectiveVoiceIsolation(for: $0, on: track)
+                return VoiceIsolationEngine.shared.cachedStem(for: $0, effectiveVI: eff) != nil
+            }.count
+            if validClips.isEmpty {
+                trVIStatusLabel.stringValue = "Attivo sulla traccia (nessuna clip audio)."
+            } else if cachedCount == validClips.count {
+                trVIStatusLabel.stringValue = "Cache pronta: \(cachedCount)/\(validClips.count) clip."
+            } else {
+                trVIStatusLabel.stringValue = "Elaborazione cache: \(cachedCount)/\(validClips.count) clip pronte..."
+            }
+        } else {
+            trVIStatusLabel.stringValue = "Applica l'isolamento vocale a tutte le clip della traccia."
+        }
+
+        // Auto-Ducker rule bound to this track (or draft rule if none exists yet)
+        let rule = model.duckingRule(forTargetTrackId: track.id)
+            ?? (editingDuckRule?.targetTrackIds.contains(track.id) == true ? editingDuckRule : nil)
+            ?? AudioDuckingRule(isEnabled: false, targetTrackIds: [track.id], sourceTrackIds: [])
+        editingDuckRule = rule
+
+        duckToggleButton.image = Lucide.template(.power, size: 12)
+        duckToggleButton.isAccentActive = rule.isEnabled
+
+        // Rebuild dynamic track pill buttons
+        for v in duckTargetsRow.arrangedSubviews { duckTargetsRow.removeArrangedSubview(v); v.removeFromSuperview() }
+        for v in duckSourcesRow.arrangedSubviews { duckSourcesRow.removeArrangedSubview(v); v.removeFromSuperview() }
+        duckTargetBtns.removeAll()
+        duckSourceBtns.removeAll()
+
+        let tracks = model.audioTracks
+        for tr in tracks {
+            let tBtn = FlatButton(title: tr.name)
+            tBtn.tag = tr.id
+            tBtn.font = VisionFont.ui(size: 9.5, weight: .semibold)
+            tBtn.activeTintColor = .systemOrange
+            tBtn.isAccentActive = rule.targetTrackIds.contains(tr.id)
+            tBtn.toolTip = "Raggruppa \(tr.name) nel bus musica duckato"
+            tBtn.target = self
+            tBtn.action = #selector(onDuckTargetPillClicked(_:))
+            duckTargetBtns[tr.id] = tBtn
+            duckTargetsRow.addArrangedSubview(tBtn)
+
+            let hasVI = tr.voiceIsolation.isActive || tr.clips.contains { $0.voiceIsolation.isActive }
+            let sTitle = hasVI ? "\(tr.name)•" : tr.name
+            let sBtn = FlatButton(title: sTitle)
+            sBtn.tag = tr.id
+            sBtn.font = VisionFont.ui(size: 9.5, weight: .semibold)
+            sBtn.activeTintColor = .systemTeal
+            sBtn.isAccentActive = rule.sourceTrackIds.contains(tr.id)
+            sBtn.isEnabled = !rule.targetTrackIds.contains(tr.id)
+            sBtn.toolTip = hasVI
+                ? "Ascolta \(tr.name) (post-Voice Isolation attivo)"
+                : "Ascolta \(tr.name) come sorgente parlato"
+            sBtn.target = self
+            sBtn.action = #selector(onDuckSourcePillClicked(_:))
+            duckSourceBtns[tr.id] = sBtn
+            duckSourcesRow.addArrangedSubview(sBtn)
+        }
+
+        duckAmountSlider.doubleValue = rule.clampedDuckAmountDb
+        duckAmountLabel.stringValue = String(format: "%.0f dB", rule.clampedDuckAmountDb)
+        duckSensSlider.doubleValue = rule.clampedSensitivityDb
+        duckSensLabel.stringValue = String(format: "%.0f dB", rule.clampedSensitivityDb)
+        duckShortSlider.doubleValue = rule.clampedShortPauseHoldSeconds
+        duckShortLabel.stringValue = String(format: "%.1f s", rule.clampedShortPauseHoldSeconds)
+        duckLongSlider.doubleValue = rule.clampedLongPauseFullLiftSeconds
+        duckLongLabel.stringValue = String(format: "%.1f s", rule.clampedLongPauseFullLiftSeconds)
+        duckPartialSlider.doubleValue = rule.clampedPartialLiftPercent * 100.0
+        duckPartialLabel.stringValue = String(format: "%.0f%%", rule.clampedPartialLiftPercent * 100.0)
+
+        if !rule.isEnabled {
+            duckStatusLabel.stringValue = "Disattivo — raggruppa le tracce musica e scegli le sorgenti parlato."
+        } else if rule.sourceTrackIds.isEmpty {
+            duckStatusLabel.stringValue = "Seleziona almeno una traccia sorgente (es. A2, A3)."
+        } else if BackgroundJobsManager.shared.isTrackCaching(track.id) {
+            duckStatusLabel.stringValue = "Analisi post-VI in corso..."
+        } else if let env = AudioDuckerEngine.shared.cachedEnvelope(for: rule, in: model) {
+            let tg = rule.targetTrackIds.map { "A\($0 + 1)" }.joined(separator: "+")
+            duckStatusLabel.stringValue = "Pronto (\(tg)): \(env.speechIntervalCount) segmenti parlato."
+        } else {
+            duckStatusLabel.stringValue = "In attesa di calcolo envelope..."
+        }
+    }
+
+    private func commitDuckRuleChange(recompute: Bool) {
+        guard !isRefreshingUI, let model = timelineModel, var rule = editingDuckRule else { return }
+        if rule.isEnabled || model.duckingRule(forTargetTrackId: activeTrackIdForInspector ?? -1) != nil {
+            model.upsertDuckingRule(rule)
+            rule = model.duckingRule(forTargetTrackId: activeTrackIdForInspector ?? rule.targetTrackIds.first ?? 0) ?? rule
+            editingDuckRule = rule
+            onAudioDuckerChanged?(recompute)
+            refreshFromModel()
+        }
+    }
+
+    @objc private func onTrackFormatClicked(_ sender: NSButton) {
+        guard let model = timelineModel, let tid = activeTrackIdForInspector else { return }
+        let cases = AudioTrackChannelFormat.allCases
+        guard sender.tag >= 0 && sender.tag < cases.count else { return }
+        if model.setAudioTrackChannelFormat(trackId: tid, format: cases[sender.tag]) {
+            onAudioTrackChanged?(tid, true)
+            refreshFromModel()
+        }
+    }
+
+    @objc private func onTrackVolumeSliderChanged(_ sender: VisionSlider) {
+        guard !isRefreshingUI, let model = timelineModel, let tid = activeTrackIdForInspector else { return }
+        if model.setAudioTrackVolumeDb(trackId: tid, volumeDb: sender.doubleValue) {
+            onAudioTrackChanged?(tid, true)
+            if sender.doubleValue <= -59.5 {
+                trVolumeValueLabel.stringValue = "−∞ dB"
+                trVolumeValueLabel.textColor = .systemRed
+            } else {
+                trVolumeValueLabel.stringValue = String(format: "%+.1f dB", sender.doubleValue)
+                trVolumeValueLabel.textColor = abs(sender.doubleValue) > 0.05 ? .systemCyan : .white
+            }
+        }
+    }
+
+    @objc private func onTrackVolumeResetClicked() {
+        guard let model = timelineModel, let tid = activeTrackIdForInspector else { return }
+        if model.setAudioTrackVolumeDb(trackId: tid, volumeDb: 0.0) {
+            onAudioTrackChanged?(tid, true)
+            refreshFromModel()
+        }
+    }
+
+    @objc private func onTrackMuteClicked() {
+        guard let model = timelineModel, let tid = activeTrackIdForInspector,
+              let tr = model.audioTracks.first(where: { $0.id == tid }) else { return }
+        let nextDb = tr.volumeDb <= -59.5 ? 0.0 : -60.0
+        if model.setAudioTrackVolumeDb(trackId: tid, volumeDb: nextDb) {
+            onAudioTrackChanged?(tid, true)
+            refreshFromModel()
+        }
+    }
+
+    @objc private func onTrackVIToggleClicked() {
+        guard let model = timelineModel, let tid = activeTrackIdForInspector,
+              let tr = model.audioTracks.first(where: { $0.id == tid }) else { return }
+        if model.setAudioTrackVoiceIsolation(trackId: tid, isEnabled: !tr.voiceIsolation.isEnabled) {
+            onAudioTrackChanged?(tid, true)
+            refreshFromModel()
+        }
+    }
+
+    @objc private func onTrackVIResetClicked() {
+        guard let model = timelineModel, let tid = activeTrackIdForInspector else { return }
+        if model.setAudioTrackVoiceIsolation(trackId: tid, isEnabled: false, engine: .appleNeural, intensity: 0.85) {
+            onAudioTrackChanged?(tid, true)
+            refreshFromModel()
+        }
+    }
+
+    private func onTrackVIEngineSelected(index: Int) {
+        guard !isRefreshingUI, let model = timelineModel, let tid = activeTrackIdForInspector else { return }
+        let modes = VoiceIsolationEngineMode.allCases
+        guard index >= 0 && index < modes.count else { return }
+        if model.setAudioTrackVoiceIsolation(trackId: tid, engine: modes[index]) {
+            onAudioTrackChanged?(tid, true)
+            refreshFromModel()
+        }
+    }
+
+    @objc private func onTrackVIIntensityChanged(_ sender: VisionSlider) {
+        guard !isRefreshingUI, let model = timelineModel, let tid = activeTrackIdForInspector else { return }
+        let pct = max(0.0, min(100.0, sender.doubleValue))
+        trVIIntensityLabel.stringValue = String(format: "%.0f%%", pct)
+        if model.setAudioTrackVoiceIsolation(trackId: tid, intensity: pct / 100.0) {
+            onAudioTrackChanged?(tid, false)
+        }
+    }
+
+    @objc private func onDuckToggleClicked() {
+        guard let model = timelineModel, var rule = editingDuckRule else { return }
+        rule.isEnabled.toggle()
+        editingDuckRule = rule
+        model.upsertDuckingRule(rule)
+        onAudioDuckerChanged?(true)
+        refreshFromModel()
+    }
+
+    @objc private func onDuckResetClicked() {
+        guard let model = timelineModel, let tid = activeTrackIdForInspector else { return }
+        if let existing = model.duckingRule(forTargetTrackId: tid) {
+            model.removeDuckingRule(id: existing.id)
+        }
+        editingDuckRule = AudioDuckingRule(isEnabled: false, targetTrackIds: [tid], sourceTrackIds: [])
+        onAudioDuckerChanged?(true)
+        refreshFromModel()
+    }
+
+    @objc private func onDuckTargetPillClicked(_ sender: NSButton) {
+        guard var rule = editingDuckRule, let tid = activeTrackIdForInspector else { return }
+        let clicked = sender.tag
+        if rule.targetTrackIds.contains(clicked) {
+            if rule.targetTrackIds.count > 1 {
+                rule.targetTrackIds.removeAll { $0 == clicked }
+            } else {
+                // Keep at least the currently inspected track in target group
+                rule.targetTrackIds = [tid]
+            }
+        } else {
+            rule.targetTrackIds.append(clicked)
+            rule.targetTrackIds = Array(Set(rule.targetTrackIds)).sorted()
+            rule.sourceTrackIds.removeAll { $0 == clicked }
+        }
+        editingDuckRule = rule
+        commitDuckRuleChange(recompute: true)
+        refreshFromModel()
+    }
+
+    @objc private func onDuckSourcePillClicked(_ sender: NSButton) {
+        guard var rule = editingDuckRule else { return }
+        let clicked = sender.tag
+        guard !rule.targetTrackIds.contains(clicked) else { return }
+        if rule.sourceTrackIds.contains(clicked) {
+            rule.sourceTrackIds.removeAll { $0 == clicked }
+        } else {
+            rule.sourceTrackIds.append(clicked)
+            rule.sourceTrackIds = Array(Set(rule.sourceTrackIds)).sorted()
+        }
+        editingDuckRule = rule
+        commitDuckRuleChange(recompute: true)
+        refreshFromModel()
+    }
+
+    @objc private func onDuckAmountChanged(_ sender: VisionSlider) {
+        guard !isRefreshingUI, var rule = editingDuckRule else { return }
+        rule.duckAmountDb = sender.doubleValue
+        editingDuckRule = rule
+        duckAmountLabel.stringValue = String(format: "%.0f dB", rule.clampedDuckAmountDb)
+    }
+
+    @objc private func onDuckSensChanged(_ sender: VisionSlider) {
+        guard !isRefreshingUI, var rule = editingDuckRule else { return }
+        rule.sensitivityDb = sender.doubleValue
+        editingDuckRule = rule
+        duckSensLabel.stringValue = String(format: "%.0f dB", rule.clampedSensitivityDb)
+    }
+
+    @objc private func onDuckShortChanged(_ sender: VisionSlider) {
+        guard !isRefreshingUI, var rule = editingDuckRule else { return }
+        rule.shortPauseHoldSeconds = sender.doubleValue
+        if rule.longPauseFullLiftSeconds < rule.shortPauseHoldSeconds + 1.0 {
+            rule.longPauseFullLiftSeconds = min(30.0, rule.shortPauseHoldSeconds + 1.0)
+            duckLongSlider.doubleValue = rule.longPauseFullLiftSeconds
+            duckLongLabel.stringValue = String(format: "%.1f s", rule.longPauseFullLiftSeconds)
+        }
+        editingDuckRule = rule
+        duckShortLabel.stringValue = String(format: "%.1f s", rule.clampedShortPauseHoldSeconds)
+    }
+
+    @objc private func onDuckLongChanged(_ sender: VisionSlider) {
+        guard !isRefreshingUI, var rule = editingDuckRule else { return }
+        rule.longPauseFullLiftSeconds = max(rule.shortPauseHoldSeconds + 1.0, sender.doubleValue)
+        editingDuckRule = rule
+        duckLongLabel.stringValue = String(format: "%.1f s", rule.clampedLongPauseFullLiftSeconds)
+    }
+
+    @objc private func onDuckPartialChanged(_ sender: VisionSlider) {
+        guard !isRefreshingUI, var rule = editingDuckRule else { return }
+        rule.partialLiftPercent = sender.doubleValue / 100.0
+        editingDuckRule = rule
+        duckPartialLabel.stringValue = String(format: "%.0f%%", rule.clampedPartialLiftPercent * 100.0)
+    }
+
+    @objc private func onDuckRecomputeClicked() {
+        commitDuckRuleChange(recompute: true)
     }
 
     private func updateColorReadouts(
