@@ -252,6 +252,281 @@ public struct ClipTransform: Codable, Hashable, Sendable {
         return min(1.55, scale)
     }
 
+    /// Zoom minimo cumulativo per nascondere bordi neri di Pitch/Yaw/Rotazione tenendo conto
+    /// di `scalingMode`, `zoomX/Y`, `position`, `anchor`, `flip` ed eventuale `extraBaseZoom`.
+    /// Se il contenuto copre già il viewport logico, restituisce `1.0` (zero crop ridondante).
+    public func cumulativeAutoZoomFactor(
+        orientedSize: CGSize,
+        logicalSize: CGSize,
+        extraBaseZoom: Double = 1.0
+    ) -> Double {
+        guard autoPerspectiveZoom, (hasPerspective || abs(rotationDegrees) > 0.05) else {
+            return 1.0
+        }
+        let w = max(1.0, Double(orientedSize.width))
+        let h = max(1.0, Double(orientedSize.height))
+        let lw = max(1.0, Double(logicalSize.width))
+        let lh = max(1.0, Double(logicalSize.height))
+
+        let (baseSX, baseSY) = Self.baseScales(mode: scalingMode, orientedW: w, orientedH: h, logicalW: lw, logicalH: lh)
+        let invPersp: [Double]?
+        if hasPerspective {
+            let c = perspectiveCorners(for: CGSize(width: w, height: h))
+            invPersp = Self.solveHomography(
+                src: [c.tl, c.tr, c.bl, c.br],
+                dst: [
+                    CGPoint(x: 0.0, y: h),
+                    CGPoint(x: w, y: h),
+                    CGPoint(x: 0.0, y: 0.0),
+                    CGPoint(x: w, y: 0.0)
+                ]
+            )
+        } else {
+            invPersp = nil
+        }
+
+        let probePts: [CGPoint] = [
+            CGPoint(x: 0.0, y: 0.0), CGPoint(x: lw * 0.5, y: 0.0), CGPoint(x: lw, y: 0.0),
+            CGPoint(x: 0.0, y: lh * 0.5),                         CGPoint(x: lw, y: lh * 0.5),
+            CGPoint(x: 0.0, y: lh), CGPoint(x: lw * 0.5, y: lh),   CGPoint(x: lw, y: lh)
+        ]
+
+        let minX = w * 0.001
+        let maxX = w * 0.999
+        let minY = h * 0.001
+        let maxY = h * 0.999
+
+        let safeBaseExtra = max(0.05, extraBaseZoom.isFinite ? extraBaseZoom : 1.0)
+        func fits(_ candAutoZoom: Double) -> Bool {
+            let invT = makeLogicalTransform(
+                orientedW: w,
+                orientedH: h,
+                logicalW: lw,
+                logicalH: lh,
+                baseScaleX: baseSX,
+                baseScaleY: baseSY,
+                extraZoom: candAutoZoom * safeBaseExtra
+            ).inverted()
+
+            for p in probePts {
+                let u = p.applying(invT)
+                let ux = Double(u.x)
+                let uy = Double(u.y)
+                if ux < minX || ux > maxX || uy < minY || uy > maxY {
+                    return false
+                }
+                if let hp = invPersp {
+                    guard let s = Self.applyHomography(hp, x: ux, y: uy) else {
+                        return false
+                    }
+                    if s.x < minX || s.x > maxX || s.y < minY || s.y > maxY {
+                        return false
+                    }
+                }
+            }
+            return true
+        }
+
+        if fits(1.0) { return 1.0 }
+        var lo = 1.0
+        var hi = 1.55
+        if !fits(hi) { return hi }
+        for _ in 0..<14 {
+            let mid = 0.5 * (lo + hi)
+            if fits(mid) {
+                hi = mid
+            } else {
+                lo = mid
+            }
+        }
+        return hi
+    }
+
+    /// Bounding box normalizzato top-down `[0, 1]²` della porzione effettivamente visibile del sorgente
+    /// nel viewport logico (inclusi `scalingMode`, `zoomX/Y`, `extraZoom`, `position`, `anchor`, `flip`, `rotationDegrees`).
+    public func effectiveVisibleSourceRect(
+        orientedSize: CGSize,
+        logicalSize: CGSize,
+        extraZoom: Double = 1.0
+    ) -> CGRect {
+        let w = max(1.0, Double(orientedSize.width))
+        let h = max(1.0, Double(orientedSize.height))
+        let lw = max(1.0, Double(logicalSize.width))
+        let lh = max(1.0, Double(logicalSize.height))
+        let (baseSX, baseSY) = Self.baseScales(mode: scalingMode, orientedW: w, orientedH: h, logicalW: lw, logicalH: lh)
+        let safeExtra = max(0.05, extraZoom.isFinite ? extraZoom : 1.0)
+
+        let invT = makeLogicalTransform(
+            orientedW: w,
+            orientedH: h,
+            logicalW: lw,
+            logicalH: lh,
+            baseScaleX: baseSX,
+            baseScaleY: baseSY,
+            extraZoom: safeExtra
+        ).inverted()
+
+        let corners: [CGPoint] = [
+            CGPoint(x: 0.0, y: 0.0),
+            CGPoint(x: lw, y: 0.0),
+            CGPoint(x: 0.0, y: lh),
+            CGPoint(x: lw, y: lh)
+        ]
+
+        var minU = Double.greatestFiniteMagnitude
+        var maxU = -Double.greatestFiniteMagnitude
+        var minV = Double.greatestFiniteMagnitude
+        var maxV = -Double.greatestFiniteMagnitude
+
+        for c in corners {
+            let s = c.applying(invT)
+            // CoreImage bottom-left -> normalized top-down [0, 1]²
+            let u = Double(s.x) / w
+            let v = 1.0 - (Double(s.y) / h)
+            if u < minU { minU = u }
+            if u > maxU { maxU = u }
+            if v < minV { minV = v }
+            if v > maxV { maxV = v }
+        }
+
+        let x0 = max(0.0, min(0.95, minU))
+        let y0 = max(0.0, min(0.95, minV))
+        let x1 = max(x0 + 0.05, min(1.0, maxU))
+        let y1 = max(y0 + 0.05, min(1.0, maxV))
+        return CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
+    }
+
+    private func makeLogicalTransform(
+        orientedW: Double,
+        orientedH: Double,
+        logicalW: Double,
+        logicalH: Double,
+        baseScaleX: Double,
+        baseScaleY: Double,
+        extraZoom: Double
+    ) -> CGAffineTransform {
+        let zx = zoomX * extraZoom * (flipHorizontal ? -1.0 : 1.0)
+        let zy = zoomY * extraZoom * (flipVertical ? -1.0 : 1.0)
+        let rotRad = rotationDegrees * .pi / 180.0
+
+        var logicalT = CGAffineTransform(translationX: -orientedW * 0.5, y: -orientedH * 0.5)
+        logicalT = logicalT.concatenating(CGAffineTransform(scaleX: baseScaleX, y: baseScaleY))
+        if anchorX != 0 || anchorY != 0 {
+            logicalT = logicalT.concatenating(CGAffineTransform(translationX: -anchorX, y: -anchorY))
+        }
+        if zx != 1.0 || zy != 1.0 {
+            logicalT = logicalT.concatenating(CGAffineTransform(scaleX: zx, y: zy))
+        }
+        if rotRad != 0 {
+            logicalT = logicalT.concatenating(CGAffineTransform(rotationAngle: rotRad))
+        }
+        logicalT = logicalT.concatenating(CGAffineTransform(
+            translationX: anchorX + positionX + logicalW * 0.5,
+            y: anchorY + positionY + logicalH * 0.5
+        ))
+        return logicalT
+    }
+
+    private static func baseScales(
+        mode: ClipScalingMode,
+        orientedW: Double,
+        orientedH: Double,
+        logicalW: Double,
+        logicalH: Double
+    ) -> (Double, Double) {
+        let fitX = logicalW / orientedW
+        let fitY = logicalH / orientedH
+        switch mode {
+        case .fit:
+            let s = min(fitX, fitY)
+            return (s, s)
+        case .fill:
+            let s = max(fitX, fitY)
+            return (s, s)
+        case .crop:
+            return (1.0, 1.0)
+        case .stretch:
+            return (fitX, fitY)
+        }
+    }
+
+    /// Risolve l'omografia 3×3 row-major (`h[8] = 1`) che mappa 4 punti sorgente nei 4 punti destinazione.
+    private static func solveHomography(src: [CGPoint], dst: [CGPoint]) -> [Double]? {
+        guard src.count == 4, dst.count == 4 else { return nil }
+        var mat = [Double](repeating: 0.0, count: 64)
+        var rhs = [Double](repeating: 0.0, count: 8)
+        for i in 0..<4 {
+            let x = Double(src[i].x)
+            let y = Double(src[i].y)
+            let u = Double(dst[i].x)
+            let v = Double(dst[i].y)
+
+            let r0 = i * 2
+            mat[r0 * 8 + 0] = x
+            mat[r0 * 8 + 1] = y
+            mat[r0 * 8 + 2] = 1.0
+            mat[r0 * 8 + 6] = -u * x
+            mat[r0 * 8 + 7] = -u * y
+            rhs[r0] = u
+
+            let r1 = i * 2 + 1
+            mat[r1 * 8 + 3] = x
+            mat[r1 * 8 + 4] = y
+            mat[r1 * 8 + 5] = 1.0
+            mat[r1 * 8 + 6] = -v * x
+            mat[r1 * 8 + 7] = -v * y
+            rhs[r1] = v
+        }
+
+        let n = 8
+        for col in 0..<n {
+            var pivotRow = col
+            var maxAbs = abs(mat[col * n + col])
+            for r in (col + 1)..<n {
+                let val = abs(mat[r * n + col])
+                if val > maxAbs {
+                    maxAbs = val
+                    pivotRow = r
+                }
+            }
+            guard maxAbs > 1e-12 else { return nil }
+            if pivotRow != col {
+                for c in col..<n {
+                    mat.swapAt(col * n + c, pivotRow * n + c)
+                }
+                rhs.swapAt(col, pivotRow)
+            }
+            let piv = mat[col * n + col]
+            for r in (col + 1)..<n {
+                let factor = mat[r * n + col] / piv
+                mat[r * n + col] = 0.0
+                for c in (col + 1)..<n {
+                    mat[r * n + c] -= factor * mat[col * n + c]
+                }
+                rhs[r] -= factor * rhs[col]
+            }
+        }
+        var h8 = [Double](repeating: 0.0, count: n)
+        for r in stride(from: n - 1, through: 0, by: -1) {
+            var sum = rhs[r]
+            for c in (r + 1)..<n {
+                sum -= mat[r * n + c] * h8[c]
+            }
+            h8[r] = sum / mat[r * n + r]
+        }
+        if h8.contains(where: { !$0.isFinite }) { return nil }
+        return [h8[0], h8[1], h8[2], h8[3], h8[4], h8[5], h8[6], h8[7], 1.0]
+    }
+
+    private static func applyHomography(_ h: [Double], x: Double, y: Double) -> (x: Double, y: Double)? {
+        let den = h[6] * x + h[7] * y + h[8]
+        guard abs(den) > 1e-9 else { return nil }
+        let nx = (h[0] * x + h[1] * y + h[2]) / den
+        let ny = (h[3] * x + h[4] * y + h[5]) / den
+        guard nx.isFinite && ny.isFinite else { return nil }
+        return (nx, ny)
+    }
+
     public mutating func clampValues() {
         zoomX = max(0.05, min(10.0, zoomX.isFinite ? zoomX : 1.0))
         zoomY = max(0.05, min(10.0, zoomY.isFinite ? zoomY : 1.0))

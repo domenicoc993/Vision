@@ -376,6 +376,8 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
     private let posYField = InspectorNumberField(value: 0.0, min: -2000.0, max: 2000.0, defaultValue: 0.0, stepPerPixel: 2.0, format: "%.0f", suffix: " px")
 
     private let rotField = InspectorNumberField(value: 0.0, min: -180.0, max: 180.0, defaultValue: 0.0, stepPerPixel: 0.5, format: "%.1f", suffix: "°")
+    private let autoRotateBtn = FlatButton(title: "Auto")
+    private var autoRotateTask: Task<Void, Never>? = nil
 
     private let anchorXField = InspectorNumberField(value: 0.0, min: -1000.0, max: 1000.0, defaultValue: 0.0, stepPerPixel: 1.5, format: "%.0f", suffix: " px")
     private let anchorYField = InspectorNumberField(value: 0.0, min: -1000.0, max: 1000.0, defaultValue: 0.0, stepPerPixel: 1.5, format: "%.0f", suffix: " px")
@@ -402,7 +404,7 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
     private let stabResetBtn = FlatButton(title: "")
     private var stabModeButtons: [VideoStabilizationMode: FlatButton] = [:]
     private let stabCameraLockBtn = FlatButton(title: "Camera Lock")
-    private let stabZoomBtn = FlatButton(title: "Zoom Auto-Crop")
+    private let stabZoomBtn = FlatButton(title: "Auto-Crop (Cumul.)")
 
     private let stabCropRatioValueLabel = NSTextField(labelWithString: "0.85")
     private let stabCropRatioSlider = VisionSlider(value: 0.85, minValue: 0.50, maxValue: 0.98, defaultValue: 0.85)
@@ -431,7 +433,7 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
     private let perspectivePitchLabel = NSTextField(labelWithString: "0.0°")
     private let perspectiveYawSlider = VisionSlider(value: 0.0, minValue: -15.0, maxValue: 15.0, defaultValue: 0.0)
     private let perspectiveYawLabel = NSTextField(labelWithString: "0.0°")
-    private let perspectiveAutoZoomCheck = FlatButton(title: "Auto-Zoom bordi")
+    private let perspectiveAutoZoomCheck = FlatButton(title: "Auto-Crop (Cumulativo)")
     private let perspectiveAutoBtn = FlatButton(title: "Auto")
     private let perspectiveResetBtn = FlatButton(title: "")
     private let perspectiveStatusLabel = NSTextField(labelWithString: "")
@@ -4385,18 +4387,38 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         rotLbl.translatesAutoresizingMaskIntoConstraints = false
         rotLbl.font = VisionFont.ui(size: 9.5, weight: .medium)
         rotLbl.textColor = NSColor(calibratedWhite: 0.66, alpha: 1.0)
+        autoRotateBtn.translatesAutoresizingMaskIntoConstraints = false
+        autoRotateBtn.image = Lucide.template(.wandSparkles, size: 11)
+        autoRotateBtn.imagePosition = .imageLeading
+        autoRotateBtn.font = VisionFont.ui(size: 9.5, weight: .semibold)
+        autoRotateBtn.activeTintColor = .systemCyan
+        autoRotateBtn.toolTip = "Auto-Rotazione sul frame visibile: rileva orizzonte o linee e allinea (toggle OFF azzera)"
+        autoRotateBtn.target = self
+        autoRotateBtn.action = #selector(onAutoRotateToggled)
         rotField.translatesAutoresizingMaskIntoConstraints = false
         rotRow.addSubview(rotLbl)
+        rotRow.addSubview(autoRotateBtn)
         rotRow.addSubview(rotField)
         NSLayoutConstraint.activate([
             rotRow.heightAnchor.constraint(equalToConstant: 21),
             rotLbl.leadingAnchor.constraint(equalTo: rotRow.leadingAnchor),
             rotLbl.centerYAnchor.constraint(equalTo: rotRow.centerYAnchor),
+            autoRotateBtn.trailingAnchor.constraint(equalTo: rotField.leadingAnchor, constant: -6),
+            autoRotateBtn.centerYAnchor.constraint(equalTo: rotRow.centerYAnchor),
+            autoRotateBtn.widthAnchor.constraint(equalToConstant: 56),
+            autoRotateBtn.heightAnchor.constraint(equalToConstant: 20),
             rotField.trailingAnchor.constraint(equalTo: rotRow.trailingAnchor),
             rotField.centerYAnchor.constraint(equalTo: rotRow.centerYAnchor),
             rotField.heightAnchor.constraint(equalToConstant: 20),
-            rotField.widthAnchor.constraint(equalToConstant: 78)
+            rotField.widthAnchor.constraint(equalToConstant: 72)
         ])
+
+        perspectiveAutoZoomCheck.translatesAutoresizingMaskIntoConstraints = false
+        perspectiveAutoZoomCheck.font = VisionFont.ui(size: 10, weight: .semibold)
+        perspectiveAutoZoomCheck.activeTintColor = .systemCyan
+        perspectiveAutoZoomCheck.toolTip = "Auto-Crop cumulativo per Rotazione, Prospettiva e Zoom: croppa solo il minimo necessario senza sovrapporre crop già presenti"
+        perspectiveAutoZoomCheck.target = self
+        perspectiveAutoZoomCheck.action = #selector(onPerspectiveAutoZoomToggled)
 
         let anchorPairRow = makePairedFieldRow(leftLabel: "Anchor X", leftField: anchorXField, rightLabel: "Y", rightField: anchorYField)
 
@@ -4413,7 +4435,7 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         flipRow.spacing = 6
 
         // Exact requested order inside TRASFORMAZIONE:
-        // Scaling, Zoom, Pos, Anchor, Rotazione, Orientamento, Prospettiva, Flip H/V
+        // Scaling, Zoom, Pos, Anchor, Rotazione (+ Auto-Rotate), Auto-Crop (Cumulativo), Orientamento, Prospettiva, Flip H/V
         let makeSep = { () -> NSView in
             let s = NSView()
             s.translatesAutoresizingMaskIntoConstraints = false
@@ -4422,10 +4444,11 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
             s.heightAnchor.constraint(equalToConstant: 1).isActive = true
             return s
         }
-        for view in [scalingRow, makeSep(), zoomPairRow, posPairRow, anchorPairRow, rotRow, makeSep(), orientationSection, makeSep(), makePerspectiveCard(), makeSep(), flipRow] {
+        for view in [scalingRow, makeSep(), zoomPairRow, posPairRow, anchorPairRow, rotRow, perspectiveAutoZoomCheck, makeSep(), orientationSection, makeSep(), makePerspectiveCard(), makeSep(), flipRow] {
             transformBody.addArrangedSubview(view)
             view.widthAnchor.constraint(equalTo: transformBody.widthAnchor, constant: -20).isActive = true
         }
+        perspectiveAutoZoomCheck.heightAnchor.constraint(equalToConstant: 22).isActive = true
         flipRow.heightAnchor.constraint(equalToConstant: 22).isActive = true
 
         // 4) Collapsible Crop Card (title "RITAGLIO", click title to toggle; no chevron)
@@ -4617,14 +4640,6 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         perspectiveYawLabel.alignment = .right
         card.addSubview(perspectiveYawLabel)
 
-        perspectiveAutoZoomCheck.translatesAutoresizingMaskIntoConstraints = false
-        perspectiveAutoZoomCheck.font = VisionFont.ui(size: 10, weight: .semibold)
-        perspectiveAutoZoomCheck.activeTintColor = .systemCyan
-        perspectiveAutoZoomCheck.toolTip = "Zoom automatico per eliminare eventuali bordi neri introdotti da Pitch/Yaw"
-        perspectiveAutoZoomCheck.target = self
-        perspectiveAutoZoomCheck.action = #selector(onPerspectiveAutoZoomToggled)
-        card.addSubview(perspectiveAutoZoomCheck)
-
         perspectiveStatusLabel.translatesAutoresizingMaskIntoConstraints = false
         perspectiveStatusLabel.font = VisionFont.ui(size: 9.0, weight: .regular)
         perspectiveStatusLabel.textColor = NSColor(calibratedWhite: 0.56, alpha: 1.0)
@@ -4672,12 +4687,7 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
             perspectiveYawLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor),
             perspectiveYawLabel.widthAnchor.constraint(equalToConstant: 36),
 
-            perspectiveAutoZoomCheck.topAnchor.constraint(equalTo: perspectiveYawSlider.bottomAnchor, constant: 7),
-            perspectiveAutoZoomCheck.leadingAnchor.constraint(equalTo: card.leadingAnchor),
-            perspectiveAutoZoomCheck.trailingAnchor.constraint(equalTo: card.trailingAnchor),
-            perspectiveAutoZoomCheck.heightAnchor.constraint(equalToConstant: 22),
-
-            perspectiveStatusLabel.topAnchor.constraint(equalTo: perspectiveAutoZoomCheck.bottomAnchor, constant: 3),
+            perspectiveStatusLabel.topAnchor.constraint(equalTo: perspectiveYawSlider.bottomAnchor, constant: 6),
             perspectiveStatusLabel.leadingAnchor.constraint(equalTo: card.leadingAnchor),
             perspectiveStatusLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor),
             perspectiveStatusLabel.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -2)
@@ -4811,17 +4821,109 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         }
     }
 
+    private func visibleSourceTimesMap(for clips: [TimelineClip], playhead: CMTime?) -> [UUID: Double] {
+        guard let playhead = playhead, playhead.isValid, playhead.isNumeric else { return [:] }
+        let playheadSec = CMTimeGetSeconds(playhead)
+        var map: [UUID: Double] = [:]
+        for clip in clips {
+            let srcIn = max(0.0, CMTimeGetSeconds(clip.sourceIn))
+            let srcOut = max(srcIn, CMTimeGetSeconds(clip.sourceOut))
+            let speed = max(0.05, clip.speed.isFinite ? clip.speed : 1.0)
+            let tlStart = CMTimeGetSeconds(clip.timelineStart)
+            let tlDur = (srcOut - srcIn) / speed
+            if playheadSec >= tlStart && playheadSec <= tlStart + tlDur {
+                let srcTime = srcIn + (playheadSec - tlStart) * speed
+                map[clip.id] = max(srcIn, min(srcOut, srcTime))
+            }
+        }
+        return map
+    }
+
+    @objc private func onAutoRotateToggled() {
+        guard let model = timelineModel else { return }
+        if autoRotateBtn.isAccentActive {
+            mutateAndCommitVideoTransform(title: "Disattiva Auto-Rotazione") {
+                $0.rotationDegrees = 0.0
+            }
+            perspectiveStatusLabel.textColor = NSColor(calibratedWhite: 0.56, alpha: 1.0)
+            perspectiveStatusLabel.stringValue = "Rotazione azzerata"
+            return
+        }
+
+        guard autoRotateTask == nil else { return }
+        let playhead = currentPlayheadProvider?()
+        let clips = model.resolvedInspectorVideoClips(playhead: playhead)
+        guard !clips.isEmpty else { return }
+        let timeMap = visibleSourceTimesMap(for: clips, playhead: playhead)
+        let slot = currentVideoSlot
+        autoRotateBtn.isEnabled = false
+        perspectiveStatusLabel.stringValue = clips.count == 1 ? "Orizzonte…" : "Orizzonte 0/\(clips.count)…"
+        perspectiveStatusLabel.textColor = .systemCyan
+
+        autoRotateTask = Task.detached(priority: .userInitiated) { [weak self] in
+            let suggestions = await PerspectiveAutoLevelEngine.analyzeBatch(
+                clips: clips,
+                sourceTimesByClipId: timeMap
+            ) { cur, total, _ in
+                if total > 1 {
+                    DispatchQueue.main.async {
+                        self?.perspectiveStatusLabel.stringValue = "Orizzonte \(cur)/\(total)…"
+                    }
+                }
+            }
+            await MainActor.run {
+                guard let self = self else { return }
+                self.autoRotateTask = nil
+                self.autoRotateBtn.isEnabled = true
+                var changedIds: [UUID] = []
+                var lastDeg: Double = 0.0
+                for s in suggestions where s.confidence >= 0.12 && abs(s.rotationDegrees) >= 0.25 {
+                    let changed = model.setVideoTransform(clipIds: [s.clipId], slot: slot, notify: false) {
+                        $0.rotationDegrees = s.rotationDegrees
+                    }
+                    if changed {
+                        changedIds.append(s.clipId)
+                        lastDeg = s.rotationDegrees
+                    }
+                }
+                if !changedIds.isEmpty {
+                    model.onModelChanged?()
+                    self.onLiveTransformPreviewChanged?(changedIds, slot)
+                    self.refreshFromModel()
+                    (self.onCommittedTransformEdit ?? self.onCommittedEdit)?(
+                        changedIds.count == 1 ? "Auto-Rotazione" : "Auto-Rotazione (\(changedIds.count) clip)"
+                    )
+                }
+                if changedIds.isEmpty {
+                    self.perspectiveStatusLabel.textColor = .systemOrange
+                    self.perspectiveStatusLabel.stringValue = "Già allineato"
+                } else if changedIds.count == 1 {
+                    self.perspectiveStatusLabel.textColor = .systemGreen
+                    self.perspectiveStatusLabel.stringValue = String(format: "Orizzonte %+.1f°", lastDeg)
+                } else {
+                    self.perspectiveStatusLabel.textColor = .systemGreen
+                    self.perspectiveStatusLabel.stringValue = "Orizzonte OK (\(changedIds.count))"
+                }
+            }
+        }
+    }
+
     @objc private func onPerspectiveAutoClicked() {
         guard perspectiveAutoTask == nil, let model = timelineModel else { return }
-        let clips = model.resolvedInspectorVideoClips(playhead: currentPlayheadProvider?())
+        let playhead = currentPlayheadProvider?()
+        let clips = model.resolvedInspectorVideoClips(playhead: playhead)
         guard !clips.isEmpty else { return }
+        let timeMap = visibleSourceTimesMap(for: clips, playhead: playhead)
         let slot = currentVideoSlot
         perspectiveAutoBtn.isEnabled = false
         perspectiveStatusLabel.stringValue = "Analisi 0/\(clips.count)..."
         perspectiveStatusLabel.textColor = .systemCyan
 
         perspectiveAutoTask = Task.detached(priority: .userInitiated) { [weak self] in
-            let suggestions = await PerspectiveAutoLevelEngine.analyzeBatch(clips: clips) { cur, total, _ in
+            let suggestions = await PerspectiveAutoLevelEngine.analyzeBatch(
+                clips: clips,
+                sourceTimesByClipId: timeMap
+            ) { cur, total, _ in
                 DispatchQueue.main.async {
                     self?.perspectiveStatusLabel.stringValue = "\(cur)/\(total)..."
                 }
@@ -4836,7 +4938,6 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
                         $0.rotationDegrees = s.rotationDegrees
                         $0.perspectivePitch = s.perspectivePitch
                         $0.perspectiveYaw = s.perspectiveYaw
-                        $0.autoPerspectiveZoom = true
                     }
                     if changed { changedIds.append(s.clipId) }
                 }
@@ -4896,6 +4997,7 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         if !posXField.isScrubbing { posXField.value = t.positionX }
         if !posYField.isScrubbing { posYField.value = t.positionY }
         if !rotField.isScrubbing { rotField.value = t.rotationDegrees }
+        autoRotateBtn.isAccentActive = abs(t.rotationDegrees) > 0.05
         if !anchorXField.isScrubbing { anchorXField.value = t.anchorX }
         if !anchorYField.isScrubbing { anchorYField.value = t.anchorY }
         if !cropLeftField.isScrubbing { cropLeftField.value = t.cropLeft }
@@ -5260,7 +5362,7 @@ public final class AudioInspectorViewController: NSViewController, NSTextFieldDe
         stabCameraLockBtn.action = #selector(onStabCameraLockClicked)
 
         stabZoomBtn.font = VisionFont.ui(size: 10, weight: .semibold)
-        stabZoomBtn.toolTip = "Zoom automatico anti-bordi neri (consapevole di R1/R2)"
+        stabZoomBtn.toolTip = "Auto-Crop stabilizzazione cumulativo: riusa il margine di Zoom/Fill/Rotazione già presente per evitare doppio crop"
         stabZoomBtn.target = self
         stabZoomBtn.action = #selector(onStabZoomClicked)
 

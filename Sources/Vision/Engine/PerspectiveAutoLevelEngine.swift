@@ -1,12 +1,13 @@
 import AVFoundation
+import AppleVisionBridge
 import CoreGraphics
 import CoreImage
 import CoreMedia
 import Foundation
 
-/// Analizzatore locale ultra-rapido del primo frame di una clip per auto-raddrizzamento:
-/// stima in modo morbido e prudente:
-/// - `rotationDegrees`: inclinazione media di pareti verticali / orizzonte (clamp ±10°).
+/// Analizzatore locale ultra-rapido del frame visibile (o primo frame) di una clip per auto-raddrizzamento:
+/// fonde `VNDetectHorizonRequest` (orizzonte nativo Apple Vision) con linee strutturali Sobel (verticali sx/dx + orizzontali alto/centro/basso):
+/// - `rotationDegrees`: inclinazione orizzonte / pareti verticali (clamp ±12°).
 /// - `perspectivePitch`: convergenza verticale (sx vs dx) per raddrizzare linee cadenti (clamp ±10°).
 /// - `perspectiveYaw`: convergenza orizzontale (alto vs basso) per pareti riprese di sbieco (clamp ±8°).
 public enum PerspectiveAutoLevelEngine {
@@ -20,7 +21,11 @@ public enum PerspectiveAutoLevelEngine {
         public let edgeCount: Int
     }
 
-    public static func analyzeClip(_ clip: TimelineClip, preferProxy: Bool = true) -> Suggestion? {
+    public static func analyzeClip(
+        _ clip: TimelineClip,
+        atSourceTimeSeconds: Double? = nil,
+        preferProxy: Bool = true
+    ) -> Suggestion? {
         let url: URL
         if preferProxy, clip.mediaItem.hasProxy, let pURL = clip.mediaItem.proxyURL,
            FileManager.default.fileExists(atPath: pURL.path) {
@@ -39,13 +44,27 @@ public enum PerspectiveAutoLevelEngine {
         gen.requestedTimeToleranceAfter = CMTime(seconds: 0.15, preferredTimescale: 600)
 
         let tStart = max(0.0, CMTimeGetSeconds(clip.sourceIn))
-        guard let rawCG = try? gen.copyCGImage(at: CMTime(seconds: tStart + 0.04, preferredTimescale: 600), actualTime: nil) else {
+        let tEnd = max(tStart, CMTimeGetSeconds(clip.sourceOut))
+        let sampleSec: Double
+        if let requested = atSourceTimeSeconds, requested.isFinite {
+            sampleSec = max(tStart, min(max(tStart, tEnd - 0.02), requested))
+        } else {
+            sampleSec = min(max(tStart, tEnd - 0.02), tStart + 0.04)
+        }
+        guard let rawCG = try? gen.copyCGImage(at: CMTime(seconds: sampleSec, preferredTimescale: 600), actualTime: nil) else {
             return nil
         }
         let cg = rotateIfNeeded(rawCG, orientation: clip.orientation) ?? rawCG
         let w = cg.width
         let h = cg.height
         guard w >= 48 && h >= 48 else { return nil }
+
+        // 1) Rilevamento orizzonte nativo Apple Vision (VNHorizonObservation)
+        var horizonRad: Double = 0.0
+        var horizonConf: Float = 0.0
+        let hasHorizonRaw = VisionBridgeDetectHorizonAngle(cg, &horizonRad, &horizonConf)
+        let visionDeg = hasHorizonRaw ? (horizonRad * 180.0 / .pi) : 0.0
+        let hasValidHorizon = hasHorizonRaw && horizonRad.isFinite && horizonConf >= 0.35 && abs(visionDeg) <= 15.0
 
         // Grayscale luminance buffer (origin top-left)
         var gray = [UInt8](repeating: 0, count: w * h)
@@ -64,11 +83,12 @@ public enum PerspectiveAutoLevelEngine {
         var leftVertAngles: [(angle: Double, weight: Double)] = []
         var rightVertAngles: [(angle: Double, weight: Double)] = []
         var topHorizAngles: [(angle: Double, weight: Double)] = []
+        var centerHorizAngles: [(angle: Double, weight: Double)] = []
         var bottomHorizAngles: [(angle: Double, weight: Double)] = []
 
         let marginX = max(4, w / 24)
         let marginY = max(4, h / 24)
-        let magThreshold = 42.0 // Strong edges only (walls, pillars, doors, windows, frames)
+        let magThreshold = 42.0 // Strong edges only (walls, pillars, doors, windows, horizons)
 
         for y in marginY..<(h - marginY) {
             let rowPrev = (y - 1) * w
@@ -130,6 +150,9 @@ public enum PerspectiveAutoLevelEngine {
                     } else if ny > 0.58 {
                         bottomHorizAngles.append((devFromHoriz, mag))
                     }
+                    if ny >= 0.25 && ny <= 0.75 {
+                        centerHorizAngles.append((devFromHoriz, mag))
+                    }
                 }
             }
         }
@@ -137,7 +160,7 @@ public enum PerspectiveAutoLevelEngine {
         let totalVert = leftVertAngles.count + rightVertAngles.count
         let totalHoriz = topHorizAngles.count + bottomHorizAngles.count
         let totalEdges = totalVert + totalHoriz
-        guard totalEdges >= 140 else {
+        if totalEdges < 140 && !hasValidHorizon {
             return Suggestion(
                 clipId: clip.id,
                 clipName: clip.mediaItem.name,
@@ -153,9 +176,10 @@ public enum PerspectiveAutoLevelEngine {
         let medL = weightedMedian(leftVertAngles)
         let medR = weightedMedian(rightVertAngles)
         let medT = weightedMedian(topHorizAngles)
+        let medC = weightedMedian(centerHorizAngles)
         let medB = weightedMedian(bottomHorizAngles)
 
-        // Roll: average tilt of both vertical sides (if present) and horizontal sides (if present)
+        // Roll: average tilt of both vertical sides (if present) and horizontal bands (including center horizon!)
         var rollEstimates: [(val: Double, w: Double)] = []
         if let l = medL, let r = medR, leftVertAngles.count >= 40, rightVertAngles.count >= 40 {
             rollEstimates.append(((l + r) * 0.5, 1.4))
@@ -167,13 +191,36 @@ public enum PerspectiveAutoLevelEngine {
         if let t = medT, let b = medB, topHorizAngles.count >= 40, bottomHorizAngles.count >= 40 {
             rollEstimates.append(((t + b) * 0.5, 1.1))
         }
+        if let c = medC, centerHorizAngles.count >= 50 {
+            rollEstimates.append((c, 1.25))
+        }
 
-        let rawRoll: Double
-        if !rollEstimates.isEmpty {
+        let hasSobelRoll = !rollEstimates.isEmpty
+        let sobelRollCorrection: Double
+        let sobelRollWeight: Double
+        if hasSobelRoll {
             let wSum = rollEstimates.reduce(0.0) { $0 + $1.w }
-            rawRoll = rollEstimates.reduce(0.0) { $0 + $1.val * $1.w } / wSum
+            let rawRoll = rollEstimates.reduce(0.0) { $0 + $1.val * $1.w } / wSum
+            sobelRollCorrection = -rawRoll
+            sobelRollWeight = wSum
         } else {
-            rawRoll = 0.0
+            sobelRollCorrection = 0.0
+            sobelRollWeight = 0.0
+        }
+
+        // Fusione Vision Horizon + Sobel
+        let fusedRollCorrection: Double
+        if hasValidHorizon && hasSobelRoll {
+            let vWeight = Double(horizonConf) * 2.2
+            if abs(visionDeg - sobelRollCorrection) <= 6.0 {
+                fusedRollCorrection = (visionDeg * vWeight + sobelRollCorrection * sobelRollWeight) / (vWeight + sobelRollWeight)
+            } else {
+                fusedRollCorrection = horizonConf >= 0.55 ? visionDeg : sobelRollCorrection
+            }
+        } else if hasValidHorizon {
+            fusedRollCorrection = visionDeg
+        } else {
+            fusedRollCorrection = sobelRollCorrection
         }
 
         // Pitch (vertical keystone): difference between left vertical lean and right vertical lean
@@ -191,12 +238,14 @@ public enum PerspectiveAutoLevelEngine {
         }
 
         // Gentle organic damping + deadzone so already-good shots are left alone!
-        let conf = max(0.0, min(1.0, Double(totalEdges) / 1800.0))
-        let damp = 0.72 * max(0.35, conf)
+        let sobelConf = max(0.0, min(1.0, Double(totalEdges) / 1800.0))
+        let conf = hasValidHorizon ? max(sobelConf, Double(horizonConf)) : sobelConf
+        let rollDamp = hasValidHorizon ? max(0.75, Double(horizonConf)) : (0.78 * max(0.40, sobelConf))
+        let perspDamp = 0.72 * max(0.35, sobelConf)
 
-        let finalRoll = abs(rawRoll) > 0.35 ? max(-10.0, min(10.0, -rawRoll * damp)) : 0.0
-        let finalPitch = abs(rawPitch) > 0.80 ? max(-10.0, min(10.0, rawPitch * damp)) : 0.0
-        let finalYaw = abs(rawYaw) > 0.90 ? max(-8.0, min(8.0, rawYaw * damp)) : 0.0
+        let finalRoll = abs(fusedRollCorrection) > 0.25 ? max(-12.0, min(12.0, fusedRollCorrection * rollDamp)) : 0.0
+        let finalPitch = abs(rawPitch) > 0.80 ? max(-10.0, min(10.0, rawPitch * perspDamp)) : 0.0
+        let finalYaw = abs(rawYaw) > 0.90 ? max(-8.0, min(8.0, rawYaw * perspDamp)) : 0.0
 
         return Suggestion(
             clipId: clip.id,
@@ -211,13 +260,14 @@ public enum PerspectiveAutoLevelEngine {
 
     public static func analyzeBatch(
         clips: [TimelineClip],
+        sourceTimesByClipId: [UUID: Double] = [:],
         progress: (@Sendable (Int, Int, String) -> Void)? = nil
     ) async -> [Suggestion] {
         var out: [Suggestion] = []
         for (idx, clip) in clips.enumerated() {
             if Task.isCancelled { break }
             progress?(idx + 1, clips.count, clip.mediaItem.name)
-            if let s = analyzeClip(clip) {
+            if let s = analyzeClip(clip, atSourceTimeSeconds: sourceTimesByClipId[clip.id]) {
                 out.append(s)
             }
         }

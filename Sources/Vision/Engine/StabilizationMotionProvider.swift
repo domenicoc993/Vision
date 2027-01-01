@@ -140,22 +140,23 @@ public protocol StabilizationMotionProvider: Sendable {
 }
 
 /// Provider pixel-based ad alta precisione:
-/// Pyramidal KLT Forward-Backward (`16×9` Shi-Tomasi stratificato) + fusione automatica
-/// Apple Vision `VNGenerateOpticalFlowRequest` su scene con poca texture + RANSAC multi-modello + MeshFlow ASAP.
+/// Apple Vision `VNGenerateOpticalFlowRequest` (High accuracy) fuso con Pyramidal KLT Forward-Backward (`16×9` Shi-Tomasi stratificato)
+/// + esclusione automatica soggetti in primo piano (`VNGeneratePersonSegmentationRequest`) + RANSAC multi-modello + MeshFlow ASAP.
 public final class PixelOpticalFlowMotionProvider: StabilizationMotionProvider, @unchecked Sendable {
-    public let providerIdentifier = "pixel_klt_fb_vision_of_v1"
+    public let providerIdentifier = "pixel_dense_of_person_mask_v2"
 
     public static let meshCols = 16
     public static let meshRows = 9
     private static let vertexCols = meshCols + 1 // 17
     private static let vertexRows = meshRows + 1 // 10
     private static let vertexCount = vertexCols * vertexRows // 170
-    private static let targetAnalysisWidth = 640
+    private static let targetAnalysisWidth = 960
     private static let pyramidLevels = 4
     private static let kltHalfWin = 3
     private static let kltIterations = 10
     private static let fbErrorThreshold: Float = 1.15
-    private static let visionFallbackThreshold = 60
+    private static let personMaskCoverageLimit: Float = 0.72
+    private static let personMaskThreshold: UInt8 = 140
 
     public init() {}
 
@@ -163,6 +164,24 @@ public final class PixelOpticalFlowMotionProvider: StabilizationMotionProvider, 
         let width: Int
         let height: Int
         let data: [Float]
+    }
+
+    private struct PersonMask {
+        let width: Int
+        let height: Int
+        let data: [UInt8]
+        let coverageRatio: Float
+
+        var shouldFilterForeground: Bool {
+            width > 4 && height > 4 && coverageRatio < personMaskCoverageLimit
+        }
+
+        func isForeground(u: Float, v: Float) -> Bool {
+            guard shouldFilterForeground else { return false }
+            let x = max(0, min(width - 1, Int(u * Float(width))))
+            let y = max(0, min(height - 1, Int(v * Float(height))))
+            return data[y * width + x] >= personMaskThreshold
+        }
     }
 
     private struct Correspondence {
@@ -232,6 +251,7 @@ public final class PixelOpticalFlowMotionProvider: StabilizationMotionProvider, 
 
         var prevPB: CVPixelBuffer? = nil
         var prevPyramid: [GrayFrame]? = nil
+        var prevPersonMask: PersonMask? = nil
         var frameIdx = 0
         var lastReported = -1.0
 
@@ -267,6 +287,12 @@ public final class PixelOpticalFlowMotionProvider: StabilizationMotionProvider, 
 
             let gray = Self.extractLuminance(from: scaledPB, width: analysisW, height: analysisH)
             let currPyramid = Self.buildPyramid(base: gray, levels: Self.pyramidLevels)
+            let currPersonMask: PersonMask?
+            if frameIdx % 2 == 0 {
+                currPersonMask = Self.extractPersonMask(from: scaledPB)
+            } else {
+                currPersonMask = prevPersonMask
+            }
 
             if frameIdx == 0 {
                 motionFrames.append(StabilizationMotionFrame(timestamp: ts))
@@ -277,6 +303,7 @@ public final class PixelOpticalFlowMotionProvider: StabilizationMotionProvider, 
                     currPB: scaledPB,
                     prevPyramid: pPrevPyr,
                     currPyramid: currPyramid,
+                    personMask: prevPersonMask,
                     width: analysisW,
                     height: analysisH
                 )
@@ -285,6 +312,7 @@ public final class PixelOpticalFlowMotionProvider: StabilizationMotionProvider, 
 
             prevPB = scaledPB
             prevPyramid = currPyramid
+            prevPersonMask = currPersonMask
             frameIdx += 1
 
             let frac = min(0.98, Double(frameIdx) / estimatedFrames)
@@ -420,7 +448,40 @@ public final class PixelOpticalFlowMotionProvider: StabilizationMotionProvider, 
         return pyr
     }
 
-    // MARK: - Core Motion Estimation (KLT FB + Vision Optical Flow + Multi-Model RANSAC + MeshFlow)
+    // MARK: - Foreground Person Segmentation Mask
+
+    private static func extractPersonMask(from pb: CVPixelBuffer) -> PersonMask? {
+        guard let maskPB = VisionBridgeCreatePersonMask(pb) else {
+            return nil
+        }
+        let mw = CVPixelBufferGetWidth(maskPB)
+        let mh = CVPixelBufferGetHeight(maskPB)
+        guard mw > 4, mh > 4 else { return nil }
+
+        CVPixelBufferLockBaseAddress(maskPB, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(maskPB, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(maskPB) else { return nil }
+        let bpr = CVPixelBufferGetBytesPerRow(maskPB)
+        let ptr = base.assumingMemoryBound(to: UInt8.self)
+
+        var data = [UInt8](repeating: 0, count: mw * mh)
+        var fgCount = 0
+        for y in 0..<mh {
+            let srcRow = y * bpr
+            let dstRow = y * mw
+            for x in 0..<mw {
+                let v = ptr[srcRow + x]
+                data[dstRow + x] = v
+                if v >= personMaskThreshold {
+                    fgCount += 1
+                }
+            }
+        }
+        let coverage = Float(fgCount) / Float(max(1, mw * mh))
+        return PersonMask(width: mw, height: mh, data: data, coverageRatio: coverage)
+    }
+
+    // MARK: - Core Motion Estimation (Vision High Dense OF + KLT FB + Person Mask + Multi-Model RANSAC + MeshFlow)
 
     private static func estimateMotionFrame(
         timestamp: Double,
@@ -428,16 +489,27 @@ public final class PixelOpticalFlowMotionProvider: StabilizationMotionProvider, 
         currPB: CVPixelBuffer,
         prevPyramid: [GrayFrame],
         currPyramid: [GrayFrame],
+        personMask: PersonMask?,
         width: Int,
         height: Int
     ) -> StabilizationMotionFrame {
+        let wF = Float(width)
+        let hF = Float(height)
+        let aspect = wF / hF
+        let invW = 1.0 / wF
+        let invH = 1.0 / hF
+
         let basePrev = prevPyramid[0]
         let corners = detectStratifiedCorners(in: basePrev, cols: meshCols, rows: meshRows, perCell: 3)
 
         var matches: [Correspondence] = []
-        matches.reserveCapacity(corners.count)
+        matches.reserveCapacity(corners.count + meshCols * meshRows)
+        var kltCellCounts = [Int](repeating: 0, count: meshCols * meshRows)
 
         for pt in corners {
+            if let mask = personMask, mask.isForeground(u: pt.x * invW, v: pt.y * invH) {
+                continue
+            }
             guard let fwd = trackPyramidalLK(prevPyramid: prevPyramid, currPyramid: currPyramid, x: pt.x, y: pt.y),
                   let bwd = trackPyramidalLK(prevPyramid: currPyramid, currPyramid: prevPyramid, x: fwd.x, y: fwd.y) else {
                 continue
@@ -445,33 +517,33 @@ public final class PixelOpticalFlowMotionProvider: StabilizationMotionProvider, 
             let fbErr = hypot(bwd.x - pt.x, bwd.y - pt.y)
             if fbErr <= fbErrorThreshold && fwd.x >= 2 && fwd.x < Float(width - 2) && fwd.y >= 2 && fwd.y < Float(height - 2) {
                 matches.append(Correspondence(x0: pt.x, y0: pt.y, x1: fwd.x, y1: fwd.y))
+                let cc = max(0, min(meshCols - 1, Int(pt.x * invW * Float(meshCols))))
+                let cr = max(0, min(meshRows - 1, Int(pt.y * invH * Float(meshRows))))
+                kltCellCounts[cr * meshCols + cc] += 1
             }
         }
 
-        // Fusione automatica con Apple Vision Dense Optical Flow su scene povere di texture / bokeh / sfocato.
-        if matches.count < visionFallbackThreshold {
-            let visionMatches = sampleVisionOpticalFlow(
-                prevPB: prevPB,
-                currPB: currPB,
-                prevBase: prevPyramid[0],
-                currBase: currPyramid[0],
-                width: width,
-                height: height
-            )
-            if visionMatches.count > matches.count {
-                matches.append(contentsOf: visionMatches)
+        // Fusione primaria con Apple Vision Dense Optical Flow (High accuracy) filtrato dalla maschera foreground.
+        let visionMatches = sampleVisionOpticalFlow(
+            prevPB: prevPB,
+            currPB: currPB,
+            prevBase: prevPyramid[0],
+            currBase: currPyramid[0],
+            personMask: personMask,
+            width: width,
+            height: height
+        )
+        for vm in visionMatches {
+            let cc = max(0, min(meshCols - 1, Int(vm.x0 * invW * Float(meshCols))))
+            let cr = max(0, min(meshRows - 1, Int(vm.y0 * invH * Float(meshRows))))
+            if kltCellCounts[cr * meshCols + cc] < 2 || matches.count < 120 {
+                matches.append(vm)
             }
         }
 
         guard matches.count >= 4 else {
             return StabilizationMotionFrame(timestamp: timestamp, inlierRatio: 0.0)
         }
-
-        let wF = Float(width)
-        let hF = Float(height)
-        let aspect = wF / hF
-        let invW = 1.0 / wF
-        let invH = 1.0 / hF
 
         // Spazio centrato isotropo (unità = altezza frame): u_iso = (u - 0.5) * aspect, v_iso = (v - 0.5)
         let srcIso = matches.map { SIMD2<Float>(($0.x0 * invW - 0.5) * aspect, $0.y0 * invH - 0.5) }
@@ -747,17 +819,18 @@ public final class PixelOpticalFlowMotionProvider: StabilizationMotionProvider, 
         return top + (bot - top) * fy
     }
 
-    // MARK: - Apple Vision Dense Optical Flow Fusion Fallback
+    // MARK: - Apple Vision Dense Optical Flow Primary Fusion (High Accuracy)
 
     private static func sampleVisionOpticalFlow(
         prevPB: CVPixelBuffer,
         currPB: CVPixelBuffer,
         prevBase: GrayFrame,
         currBase: GrayFrame,
+        personMask: PersonMask?,
         width: Int,
         height: Int
     ) -> [Correspondence] {
-        guard let flowPB = VisionBridgeCreateDenseOpticalFlow(prevPB, currPB) else {
+        guard let flowPB = VisionBridgeCreateDenseOpticalFlowEx(prevPB, currPB, 2) else {
             return []
         }
         let fw = CVPixelBufferGetWidth(flowPB)
@@ -779,6 +852,9 @@ public final class PixelOpticalFlowMotionProvider: StabilizationMotionProvider, 
             let rowPtr = base.advanced(by: fy * bpr).assumingMemoryBound(to: Float.self)
             for c in 0..<meshCols {
                 let u = (Float(c) + 0.5) / Float(meshCols)
+                if let mask = personMask, mask.isForeground(u: u, v: v) {
+                    continue
+                }
                 let fx = min(fw - 1, max(0, Int(u * Float(fw))))
                 let dxFlow = rowPtr[fx * 2]
                 let dyFlow = rowPtr[fx * 2 + 1]

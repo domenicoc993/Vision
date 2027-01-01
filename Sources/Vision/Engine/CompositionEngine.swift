@@ -352,6 +352,9 @@ public final class VisionLUTCompositor: NSObject, AVVideoCompositing, @unchecked
         let orientedW = max(1.0, entry.size.width)
         let orientedH = max(1.0, entry.size.height)
 
+        let orientedSize = CGSize(width: orientedW, height: orientedH)
+        let autoZoom = CGFloat(t.cumulativeAutoZoomFactor(orientedSize: orientedSize, logicalSize: logicalSize))
+
         // 0. Stabilizzazione video non-distruttiva 16-bit (skip per immagini statiche)
         if !seg.isStillImage {
             let stab = isOfflineExport
@@ -363,22 +366,11 @@ public final class VisionLUTCompositor: NSObject, AVVideoCompositing, @unchecked
                 let speedFactor = seg.speed > 0.0 ? seg.speed : 1.0
                 let srcTimeSec = seg.sourceInSeconds + elapsedTL * speedFactor
 
-                let preFitX = lw / orientedW
-                let preFitY = lh / orientedH
-                let visibleSourceRect: CGRect
-                switch t.scalingMode {
-                case .fill:
-                    let s = max(preFitX, preFitY)
-                    let visW = min(1.0, Double(lw / max(1.0, orientedW * s)))
-                    let visH = min(1.0, Double(lh / max(1.0, orientedH * s)))
-                    visibleSourceRect = CGRect(x: (1.0 - visW) * 0.5, y: (1.0 - visH) * 0.5, width: visW, height: visH)
-                case .crop:
-                    let visW = min(1.0, Double(lw / orientedW))
-                    let visH = min(1.0, Double(lh / orientedH))
-                    visibleSourceRect = CGRect(x: (1.0 - visW) * 0.5, y: (1.0 - visH) * 0.5, width: visW, height: visH)
-                case .fit, .stretch:
-                    visibleSourceRect = CGRect(x: 0.0, y: 0.0, width: 1.0, height: 1.0)
-                }
+                let visibleSourceRect = t.effectiveVisibleSourceRect(
+                    orientedSize: orientedSize,
+                    logicalSize: logicalSize,
+                    extraZoom: Double(autoZoom)
+                )
 
                 if let warp = VideoStabilizationEngine.shared.solvedFrameWarp(
                     for: seg.clipID,
@@ -412,7 +404,7 @@ public final class VisionLUTCompositor: NSObject, AVVideoCompositing, @unchecked
 
         // 1b. Prospettiva (Pitch / Yaw) in spazio upright prima del transform finale
         if t.hasPerspective, let pFilter = CIFilter(name: "CIPerspectiveTransform") {
-            let corners = t.perspectiveCorners(for: CGSize(width: orientedW, height: orientedH))
+            let corners = t.perspectiveCorners(for: orientedSize)
             pFilter.setValue(img, forKey: kCIInputImageKey)
             pFilter.setValue(CIVector(cgPoint: corners.tl), forKey: "inputTopLeft")
             pFilter.setValue(CIVector(cgPoint: corners.tr), forKey: "inputTopRight")
@@ -446,7 +438,6 @@ public final class VisionLUTCompositor: NSObject, AVVideoCompositing, @unchecked
         }
 
         // 3. Transform utente in spazio bottom-left (coerente con Resolve: +X destra, +Y su, +angle antiorario)
-        let autoZoom = CGFloat(t.autoZoomScaleFactor(for: CGSize(width: orientedW, height: orientedH)))
         let segDurSec = max(0.001, CMTimeGetSeconds(CMTimeSubtract(seg.end, seg.start)))
         let segElapsed = max(0.0, CMTimeGetSeconds(CMTimeSubtract(compTime, seg.start)))
         let dynZoom = CGFloat(t.dynamicZoomFactor(atNormalizedProgress: segElapsed / segDurSec))

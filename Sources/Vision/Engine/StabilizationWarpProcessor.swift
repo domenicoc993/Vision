@@ -4,7 +4,7 @@ import CoreGraphics
 import Metal
 import simd
 
-/// Warping GPU non-distruttivo a 16-bit half-float (`RGBAh`) con interpolazione **Catmull-Rom Bicubic 4×4**
+/// Warping GPU non-distruttivo a 16-bit half-float (`RGBAh`) con interpolazione **Lanczos-3 (6×6) anti-ringing**
 /// per preservare massima nitidezza 4K 10-bit sia con omografia globale (`Perspective`/`Similarity`/`Translation`)
 /// sia con griglia elastica `16×9` (`MeshFlow Pro`).
 public final class StabilizationWarpProcessor: CIImageProcessorKernel {
@@ -72,18 +72,22 @@ public final class StabilizationWarpProcessor: CIImageProcessorKernel {
         float h22;
     };
 
-    inline float cubicWeight(float x) {
-        // Catmull-Rom (B = 0, C = 0.5)
+    inline float lanczos3Weight(float x) {
         float ax = fabs(x);
-        if (ax <= 1.0f) {
-            return (1.5f * ax - 2.5f) * ax * ax + 1.0f;
-        } else if (ax < 2.0f) {
-            return ((-0.5f * ax + 2.5f) * ax - 4.0f) * ax + 2.0f;
+        if (ax < 1e-5f) {
+            return 1.0f;
         }
-        return 0.0f;
+        if (ax >= 3.0f) {
+            return 0.0f;
+        }
+        const float pi = 3.14159265358979323846f;
+        float pix = pi * ax;
+        float sinc1 = sin(pix) / pix;
+        float sinc2 = sin(pix * (1.0f / 3.0f)) / (pix * (1.0f / 3.0f));
+        return sinc1 * sinc2;
     }
 
-    inline float4 sampleBicubic(
+    inline float4 sampleLanczos3(
         texture2d<float, access::read> tex,
         float px,
         float py,
@@ -97,20 +101,37 @@ public final class StabilizationWarpProcessor: CIImageProcessorKernel {
         float fx = px - float(ix);
         float fy = py - float(iy);
 
+        float wx[6];
+        float wy[6];
+        for (int k = 0; k < 6; k++) {
+            float d = float(k - 2);
+            wx[k] = lanczos3Weight(d - fx);
+            wy[k] = lanczos3Weight(d - fy);
+        }
+
         float4 acc = float4(0.0f);
         float wSum = 0.0f;
-        for (int j = -1; j <= 2; j++) {
-            int sy = clamp(iy + j, minY, maxY);
-            float wy = cubicWeight(float(j) - fy);
-            for (int i = -1; i <= 2; i++) {
-                int sx = clamp(ix + i, minX, maxX);
-                float wx = cubicWeight(float(i) - fx);
-                float wt = wx * wy;
-                acc += tex.read(uint2(uint(sx), uint(sy))) * wt;
+        float4 minCol = float4(1e10f);
+        float4 maxCol = float4(-1e10f);
+
+        for (int j = 0; j < 6; j++) {
+            int sy = clamp(iy + j - 2, minY, maxY);
+            float wRow = wy[j];
+            for (int i = 0; i < 6; i++) {
+                int sx = clamp(ix + i - 2, minX, maxX);
+                float4 s = tex.read(uint2(uint(sx), uint(sy)));
+                if (i >= 2 && i <= 3 && j >= 2 && j <= 3) {
+                    minCol = min(minCol, s);
+                    maxCol = max(maxCol, s);
+                }
+                float wt = wx[i] * wRow;
+                acc += s * wt;
                 wSum += wt;
             }
         }
-        return (wSum > 1e-6f) ? (acc / wSum) : float4(0.0f, 0.0f, 0.0f, 1.0f);
+        float4 res = (wSum > 1e-6f) ? (acc / wSum) : float4(0.0f, 0.0f, 0.0f, 1.0f);
+        // Anti-ringing soft clamp against local 2x2 neighborhood
+        return clamp(res, minCol - 0.02f, maxCol + 0.02f);
     }
 
     kernel void vision_stabilize_warp(
@@ -178,7 +199,7 @@ public final class StabilizationWarpProcessor: CIImageProcessorKernel {
         int maxSX = clamp(int(ceil(u.extMinX + extW - u.inMinX)) - 1, minSX, inW - 1);
         int minSY = clamp(int(floor(u.inMaxY - u.extMaxY)), 0, inH - 1);
         int maxSY = clamp(int(ceil(u.inMaxY - (u.extMaxY - extH))) - 1, minSY, inH - 1);
-        float4 color = sampleBicubic(inTex, px, py, minSX, maxSX, minSY, maxSY);
+        float4 color = sampleLanczos3(inTex, px, py, minSX, maxSX, minSY, maxSY);
         outTex.write(float4(max(color.rgb, 0.0f), 1.0f), gid);
     }
     """

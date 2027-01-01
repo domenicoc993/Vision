@@ -203,8 +203,8 @@ public enum StabilizationTrajectorySolver {
         if settings.mode == .meshFlowPro && rsFactor > 0.001 {
             var mdx = Array(repeating: [Float](repeating: 0, count: vCount), count: n)
             var mdy = Array(repeating: [Float](repeating: 0, count: vCount), count: n)
-            // Filtro temporale passa-alto sui residui locali: rimuove wobble Rolling Shutter senza trascinare oggetti reali.
-            let winRadius = max(2, Int((3.0 + smooth * 9.0).rounded()))
+            // Ottimizzazione temporale L1 sui residui locali: rimuove wobble Rolling Shutter senza effetto gommoso né trascinamento oggetti.
+            let localSmooth = min(1.0, smooth * 0.65)
             for vi in 0..<vCount {
                 var seriesX = [Double](repeating: 0, count: n)
                 var seriesY = [Double](repeating: 0, count: n)
@@ -215,13 +215,29 @@ public enum StabilizationTrajectorySolver {
                     seriesX[t] = seriesX[t - 1] * 0.90 + ix
                     seriesY[t] = seriesY[t - 1] * 0.90 + iy
                 }
-                let smoothX = fastGaussianSmooth(seriesX, radius: winRadius)
-                let smoothY = fastGaussianSmooth(seriesY, radius: winRadius)
+                let smoothX = solveL1Path(raw: seriesX, weights: conf, smooth: localSmooth)
+                let smoothY = solveL1Path(raw: seriesY, weights: conf, smooth: localSmooth)
                 for t in 0..<n {
                     let deltaX = Float((seriesX[t] - smoothX[t]) * Double(rsFactor))
                     let deltaY = Float((seriesY[t] - smoothY[t]) * Double(rsFactor))
                     mdx[t][vi] = max(-0.035, min(0.035, deltaX))
                     mdy[t][vi] = max(-0.035, min(0.035, deltaY))
+                }
+            }
+            // Coerenza per righe Rolling Shutter (15% verso la mediana orizzontale della riga) per pulire lo shear CMOS sui pan veloci.
+            var rowValues = [Float](repeating: 0, count: vCols)
+            for t in 0..<n {
+                for r in 0..<vRows {
+                    let rowBase = r * vCols
+                    for c in 0..<vCols {
+                        rowValues[c] = mdx[t][rowBase + c]
+                    }
+                    let sorted = rowValues.sorted()
+                    let rowMed = (vCols % 2 == 1) ? sorted[vCols / 2] : 0.5 * (sorted[vCols / 2 - 1] + sorted[vCols / 2])
+                    for c in 0..<vCols {
+                        let vi = rowBase + c
+                        mdx[t][vi] = mdx[t][vi] * 0.85 + rowMed * 0.15
+                    }
                 }
             }
             corrMeshDx = mdx
