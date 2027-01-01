@@ -353,6 +353,7 @@ public final class VisionLUTCompositor: NSObject, AVVideoCompositing, @unchecked
         let orientedH = max(1.0, entry.size.height)
 
         let orientedSize = CGSize(width: orientedW, height: orientedH)
+        let logicalSize = CGSize(width: lw, height: lh)
         let autoZoom = CGFloat(t.cumulativeAutoZoomFactor(orientedSize: orientedSize, logicalSize: logicalSize))
 
         // 0. Stabilizzazione video non-distruttiva 16-bit (skip per immagini statiche)
